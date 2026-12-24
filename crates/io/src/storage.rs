@@ -415,6 +415,14 @@ pub fn disposable_data_name(index: usize) -> String {
     format!("disposable-data-{index}.qcow2")
 }
 
+/// Whether a machine folder still holds a file of a disposable run. Reads names only.
+pub fn disposable_left(dir: &Path) -> bool {
+    [DISPOSABLE_SYSTEM.to_owned(), DISPOSABLE_VARS.to_owned(), DISPOSABLE_TPM.to_owned()]
+        .into_iter()
+        .chain((0..3).map(disposable_data_name))
+        .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
+}
+
 /// Private per-run disk and UEFI variable overlays for a disposable QEMU disk boot.
 pub struct DisposableOverlays {
     pub image: PathBuf,

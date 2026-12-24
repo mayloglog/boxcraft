@@ -424,18 +424,27 @@ mod qemu {
         pub fn is_disposable(&self, id: MachineId) -> bool {
             !self.native_disk(id) && self.instance(id).is_ok_and(|run| run.disposable && run.running())
         }
-        /// Discard leftover temporary overlays of a disposable QEMU disk session once its QEMU has stopped.
-        pub fn finish_disposable(&self, id: MachineId) {
+        /// Discard what a disposable QEMU disk session left once its QEMU has stopped. True when nothing
+        /// of one is left in the machine folder.
+        pub fn finish_disposable(&self, id: MachineId) -> bool {
             if self.native_disk(id) {
-                return;
+                return true;
             }
-            let Ok(dir) = self.disk_dir(id) else { return };
+            let Ok(dir) = self.disk_dir(id) else { return true };
+            if !storage::disposable_left(&dir) {
+                return true;
+            }
             if Instance::load(&dir, id).is_ok_and(|run| run.running()) {
-                return;
+                return false;
             }
-            if matches!(storage::clean_disposable(&dir), Ok(true)) {
+            // Taking the disk's lease discards a stopped run's files. A start holds that lease while it
+            // prepares its own, so the files of a start under way are never taken from under it.
+            drop(self.lease(id));
+            let gone = !storage::disposable_left(&dir);
+            if gone {
                 managed::log::record(&dir, &[], "Disposable session overlays discarded.");
             }
+            gone
         }
         /// A QEMU disk guest whose memory and devices wait in its folder. The next start resumes it.
         pub fn is_suspended(&self, id: MachineId) -> bool {
@@ -835,6 +844,8 @@ mod qemu {
             );
             if result.is_err() {
                 let _ = storage::clean_disposable(&lease.dir);
+            } else {
+                self.note_start(id);
             }
             #[cfg(windows)]
             if result.is_ok() {
@@ -1291,7 +1302,9 @@ mod unsupported {
         pub fn is_disposable(&self, _: MachineId) -> bool {
             false
         }
-        pub fn finish_disposable(&self, _: MachineId) {}
+        pub fn finish_disposable(&self, _: MachineId) -> bool {
+            true
+        }
         pub fn suspend(&self, _: MachineId) -> Result<(), String> {
             Err("Suspend to disk needs a QEMU disk guest, which this host does not run.".into())
         }

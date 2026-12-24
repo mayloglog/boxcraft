@@ -315,7 +315,7 @@ impl ToolbarState {
                 "boxcraft.start-disposable",
                 "Start disposable",
                 StartDisposable,
-                start && disk && !no_console && !suspended && MANAGED_DISK_HOST,
+                start && disk && !no_console && !suspended && MANAGED_DISK_HOST && !cfg!(target_os = "windows"),
             ),
             // Listed on every host. Where no guest outlives its console the item is off and says why.
             (
@@ -426,6 +426,9 @@ impl ToolbarState {
             Eject if !media => "No ISO is chosen.",
             StartDisposable if self.suspended => {
                 "This machine is suspended. Resume it normally or discard its saved state first."
+            }
+            StartDisposable if disk && cfg!(target_os = "windows") => {
+                "A disposable run of a QEMU disk needs a Linux or macOS host so far."
             }
             StartDisposable if disk && self.no_console => "Disposable disk runs are offered only for QEMU disks.",
             StartDisk | StartDisposable | StartBackground | Clone | Export if !disk => {
@@ -2567,7 +2570,7 @@ fn a_disposable_start_is_offered_for_a_powered_off_qemu_disk_and_says_why_elsewh
         state.context_menu_items().find(|item| item.1 == Command::StartDisposable).and_then(|item| item.2)
     };
     let off = ToolbarState { available: true, idle: true, disk: true, start: true, ..Default::default() };
-    assert_eq!(offered(off), MANAGED_DISK_HOST);
+    assert_eq!(offered(off), MANAGED_DISK_HOST && !cfg!(target_os = "windows"));
     // The row menu keeps the item, off, with the reason: another engine's disk, a saved state, a running guest.
     let other_engine = ToolbarState { no_console: true, ..off };
     let suspended = ToolbarState { suspended: true, ..off };

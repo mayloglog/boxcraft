@@ -1242,8 +1242,11 @@ impl Desktop {
                 } else if self.manager.is_suspended(active.id) {
                     drives::SUSPENDED.into()
                 } else if active.session.disposable() {
-                    self.manager.finish_disposable(active.id);
-                    "Disposable session ended. Disk, UEFI and TPM changes were discarded.".into()
+                    if self.manager.finish_disposable(active.id) {
+                        "Disposable session ended. Disk, UEFI and TPM changes were discarded.".into()
+                    } else {
+                        "Disposable session ended. Its temporary files could not be deleted yet. The machine's disks are unchanged, and the next start deletes them.".into()
+                    }
                 } else if active.session.has_disk() {
                     "Machine powered off. Changes are saved on the virtual disk.".into()
                 } else {
@@ -1252,7 +1255,7 @@ impl Desktop {
             }
             Ok(Some(status)) => {
                 if active.session.disposable() {
-                    self.manager.finish_disposable(active.id);
+                    let _ = self.manager.finish_disposable(active.id);
                 }
                 self.message = match active.start_error() {
                     Some(reason) => reason.to_owned(),

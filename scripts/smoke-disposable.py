@@ -131,8 +131,9 @@ def main() -> None:
             log = folder / "serial.log"
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
-                lines = [line for line in log.read_text(errors="replace").splitlines() if ">" in line]
-                if lines:
+                # The guest prints the first half before it writes, so only a finished line counts.
+                lines = [line for line in log.read_text(errors="replace").splitlines(keepends=True) if ">" in line]
+                if lines and lines[-1].endswith("\n"):
                     return lines[-1].strip()
                 time.sleep(0.2)
             raise AssertionError("The guest printed nothing on its serial port")
@@ -182,13 +183,19 @@ def main() -> None:
         assert leftovers() == [], leftovers()
         print("Disposable runs showed the guest its writes, kept both disks, and cleaned up after a kill.")
     finally:
-        if ident and library.is_file():
-            status = run("status", ident, check=False)
-            if status.returncode == 0 and json.loads(status.stdout)["state"] not in ("off", "interrupted"):
-                run("power", ident, "off", "--confirm", check=False)
-                time.sleep(1)
-        shutil.rmtree(work, ignore_errors=True)
-
+        # Deleting the library under a QEMU that still runs would leave nothing to stop it with.
+        stopped = ident is None or not library.is_file()
+        if not stopped:
+            run("power", ident, "off", "--confirm", check=False)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not stopped:
+                status = run("status", ident, check=False)
+                stopped = status.returncode == 0 and json.loads(status.stdout)["state"] in ("off", "interrupted")
+                time.sleep(0.2)
+        if stopped:
+            shutil.rmtree(work, ignore_errors=True)
+        else:
+            print(f"::warning::The guest could not be confirmed stopped. Its files are kept in {work}")
 
 if __name__ == "__main__":
     main()
