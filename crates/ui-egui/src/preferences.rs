@@ -11,7 +11,7 @@ use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
-use craft_ui::notices::Notice;
+use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::text::TextField;
@@ -40,7 +40,7 @@ pub(super) struct Panel {
     /// Why what the page holds now is not saved: a number out of range, until it is typed again.
     problem: String,
     /// Whether `problem` is a failed disk write rather than a refused draft. An unsaved choice
-    /// stays visible in the combo box so it can be retried.
+    /// stays visible in the combo box until it is saved or cancelled.
     save_failed: bool,
     /// The hardware field `problem` is about, shown under that field rather than at the top of the page.
     field: Option<usize>,
@@ -49,6 +49,11 @@ pub(super) struct Panel {
     confirm_restore: bool,
     /// Text in the display-language combo box, kept while the user types to filter options.
     language_text: String,
+    /// A language picked by the user that has not been confirmed written. Kept after a failed
+    /// save so the choice stays visible and can be retried or cancelled explicitly.
+    pending_language: Option<LanguageChoice>,
+    /// Retry the pending language on this pass after the user asked for it.
+    retry_language: bool,
 }
 
 fn language_label(choice: LanguageChoice) -> &'static str {
@@ -82,6 +87,8 @@ impl Panel {
             refused: String::new(),
             confirm_restore: false,
             language_text: String::new(),
+            pending_language: None,
+            retry_language: false,
         };
         panel.retype();
         panel
@@ -105,7 +112,19 @@ impl Panel {
         self.field = None;
         self.refused.clear();
         self.language_text = language_label(self.store.get().ui.language).to_owned();
+        self.pending_language = None;
+        self.retry_language = false;
         self.retype();
+    }
+
+    /// Discard an unsaved language choice and clear its failed-save warning.
+    fn cancel_language(&mut self) {
+        let saved = language_label(self.store.get().ui.language);
+        self.language_text = saved.to_owned();
+        self.pending_language = None;
+        self.retry_language = false;
+        self.problem.clear();
+        self.save_failed = false;
     }
 
     /// Save `next` when it differs. Returns `true` only when the value is confirmed written.
@@ -121,8 +140,12 @@ impl Panel {
         });
         match saved {
             Ok(changed) => {
-                self.problem.clear();
-                self.save_failed = false;
+                // An unchanged draft is not a resolution of a failed save: another category
+                // builds its draft from the saved values while a language choice stays pending.
+                if changed || self.pending_language.is_none() {
+                    self.problem.clear();
+                    self.save_failed = false;
+                }
                 if changed {
                     self.refused.clear();
                 }
@@ -347,12 +370,27 @@ impl Desktop {
         }
         // A refused hardware number is shown under its own field.
         let general = if self.preferences.field.is_none() { self.preferences.problem.as_str() } else { "" };
-        for problem in [general, self.preferences.refused.as_str()] {
+        let mut cancel_language = false;
+        for (index, problem) in [general, self.preferences.refused.as_str()].into_iter().enumerate() {
             if !problem.is_empty() {
-                Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
-                    .announce(Politeness::Assertive)
-                    .show(ui);
+                let mut notice =
+                    Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
+                        .announce(Politeness::Assertive);
+                if index == 0 && self.preferences.save_failed && self.preferences.pending_language.is_some() {
+                    notice = notice
+                        .action(NoticeAction::new(boxcraft_i18n::tr("Retry")))
+                        .action(NoticeAction::new(boxcraft_i18n::tr("Cancel")));
+                }
+                if let Some(action) = notice.show(ui).action {
+                    match action {
+                        0 => self.preferences.retry_language = true,
+                        _ => cancel_language = true,
+                    }
+                }
             }
+        }
+        if cancel_language {
+            self.preferences.cancel_language();
         }
         let current = self.preferences.get().clone();
         let mut draft = current.clone();
@@ -407,7 +445,7 @@ impl Desktop {
                         .into(),
                     ))
                     .show(ui, |ui, _| {
-                        ComboBox::new(
+                        let output = ComboBox::new(
                             boxcraft_i18n::tr("Display language"),
                             Bind::bound(&mut self.preferences.language_text),
                             &options,
@@ -415,11 +453,16 @@ impl Desktop {
                         .id_salt(boxcraft_i18n::tr("Display language"))
                         .sizing(Sizing::Fill)
                         .show(ui);
-                        if let Some(language) = LanguageChoice::ALL
-                            .into_iter()
-                            .find(|choice| language_label(*choice) == self.preferences.language_text)
-                        {
-                            draft.ui.language = language;
+                        // Only a fresh user edit is handed to the draft. Keeping an unsaved
+                        // choice on screen after a failed write must not retry it every frame.
+                        if !output.edit.events.is_empty() {
+                            let picked = LanguageChoice::ALL
+                                .into_iter()
+                                .find(|choice| language_label(*choice) == self.preferences.language_text);
+                            self.preferences.pending_language = picked.filter(|choice| *choice != current.ui.language);
+                            if let Some(language) = picked {
+                                draft.ui.language = language;
+                            }
                         }
                     });
                 ui.add_space(gaps(ui).section);
@@ -631,6 +674,13 @@ impl Desktop {
                 );
             }
         }
+        // A failed write is retried only when the user asks for it, from any category.
+        if self.preferences.retry_language {
+            self.preferences.retry_language = false;
+            if let Some(language) = self.preferences.pending_language {
+                draft.ui.language = language;
+            }
+        }
         // The typed numbers join the draft only when all three read as numbers, so one bad field names itself.
         let typed = self.preferences.typed.clone();
         let saved = [
@@ -666,10 +716,12 @@ impl Desktop {
             let saved_label = language_label(self.preferences.get().ui.language);
             if LanguageChoice::ALL.into_iter().any(|choice| language_label(choice) == self.preferences.language_text) {
                 self.preferences.language_text = saved_label.to_owned();
+                self.preferences.pending_language = None;
             }
         }
         // Only adopt a language that was confirmed written, so the UI never diverges from the file.
         if confirmed_save && self.preferences.get().ui.language != current.ui.language {
+            self.preferences.pending_language = None;
             boxcraft_i18n::init(self.preferences.get().ui.language.as_str());
             self.preferences.language_text = language_label(self.preferences.get().ui.language).to_owned();
             crate::install_host(ui.ctx());
@@ -706,8 +758,9 @@ fn hardware_refusal(key: &str, text: &str, why: &str) -> String {
         return boxcraft_i18n::tr("Type a whole number.").into();
     }
     let words = why.strip_prefix(key).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(why);
-    // The reader's own wording for a number wider than the field holds.
-    if words.starts_with(boxcraft_i18n::tr("invalid value")) {
+    // serde_json's integer-deserialization error is always English; match that, not the
+    // translated wording, and give the reader their own wording for a number too wide.
+    if words.starts_with("invalid value") {
         return boxcraft_i18n::tr("That number is too large.").into();
     }
     words.to_owned()
@@ -852,6 +905,44 @@ mod tests {
         });
         let saved = PreferenceStore::open_at(folder.path().join("preferences"));
         assert_eq!(*saved.get(), Preferences::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_draft_does_not_clear_a_failed_language_save_and_cancel_does() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let preferences = folder.path().join("preferences");
+        std::fs::create_dir_all(&preferences).unwrap();
+        let mut panel = Panel::new(PreferenceStore::open_at(&preferences));
+        let saved = panel.get().clone();
+        let mut next = saved.clone();
+        next.ui.language = LanguageChoice::ZhHans;
+        panel.language_text = language_label(LanguageChoice::ZhHans).to_owned();
+        panel.pending_language = Some(LanguageChoice::ZhHans);
+        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(!panel.apply(Ok(next)));
+        assert!(panel.save_failed && !panel.problem.is_empty());
+        assert_eq!(*panel.get(), saved);
+
+        // Another category builds an unchanged draft from the saved values; the pending choice is still unsaved.
+        assert!(!panel.apply(Ok(saved.clone())));
+        assert!(panel.save_failed && !panel.problem.is_empty());
+        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
+
+        panel.cancel_language();
+        assert!(!panel.save_failed && panel.problem.is_empty());
+        assert_eq!(panel.pending_language, None);
+        assert_eq!(panel.language_text, language_label(saved.ui.language));
+        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn an_integer_overflow_from_serde_is_reported_in_the_readers_words() {
+        let key = "new_machines.cpus";
+        let why = format!("{key}: invalid value: integer `65536`, expected u32");
+        assert_eq!(hardware_refusal(key, "65536", &why), boxcraft_i18n::tr("That number is too large."));
     }
 
     #[test]
