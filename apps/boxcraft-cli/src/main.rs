@@ -247,6 +247,9 @@ enum Command {
         /// Unlock an encrypted disk (Linux x86-64). Read one passphrase line from a pipe.
         #[arg(long)]
         passphrase_stdin: bool,
+        /// Run this QEMU disk against temporary disk, UEFI variable and TPM overlays that are discarded when the guest stops. Writable shared folders still write to the host.
+        #[arg(long, conflicts_with_all = ["installer", "passphrase_stdin"])]
+        disposable: bool,
     },
     /// Install a catalog image that has a guided recipe, or stock English (United States) Windows 11 media (x64 on Linux, Arm64 on an Apple silicon Mac), unattended onto a new disk. Read one password line from a pipe.
     Install {
@@ -1350,11 +1353,13 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             };
             json!({"id":id,"floppy":manager.floppy(id)?,"changed_in_running_guest":changed})
         }
-        Command::Start { id, installer, usb, gpu, passphrase_stdin } => {
+        Command::Start { id, installer, usb, gpu, passphrase_stdin, disposable } => {
             let manager = open()?;
             let devices = boxcraft_engine::Passthrough { usb, gpu };
-            let resumed = manager.is_suspended(id);
-            let session = if passphrase_stdin {
+            let resumed = !disposable && manager.is_suspended(id);
+            let session = if disposable {
+                manager.start_foreground_disposable(id, &devices)?
+            } else if passphrase_stdin {
                 manager.start_encrypted(id, installer.as_deref(), &devices, &passphrases(1)?[0])?
             } else {
                 manager.start_foreground(id, installer.as_deref(), &devices)?
@@ -1369,6 +1374,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                     );
                 }
                 session.wait()?;
+                if disposable {
+                    manager.finish_disposable(id);
+                }
             }
             if cfg!(target_os = "macos") {
                 eprintln!(
@@ -1377,12 +1385,16 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                      `boxcraft-cli power {id} shutdown` or `boxcraft-cli power {id} off --confirm`."
                 );
             }
-            let boot = match (resumed, &installer) {
-                (true, _) => "saved state",
-                (false, Some(_)) => "installer",
-                (false, None) => "disk",
+            let boot = match (disposable, resumed, &installer) {
+                (true, ..) => "disposable",
+                (false, true, _) => "saved state",
+                (false, false, Some(_)) => "installer",
+                (false, false, None) => "disk",
             };
             let mut result = json!({"id":id,"state":manager.machine_state(id)?,"boot":boot});
+            if disposable {
+                result["disposable"] = json!(true);
+            }
             if let Some(notice) = notice {
                 eprintln!("{notice}");
                 result["notice"] = json!(notice);
@@ -1521,7 +1533,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Memory { id, mib } => json!({"id":id,"target_mib":mib,"actual_mib":open()?.set_memory(id, mib)?}),
         Command::Status { id } => {
             let manager = open()?;
-            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk,"disk_bytes_on_host":manager.disk_usage(id).ok().map(|usage| usage.1)})
+            let state = manager.machine_state(id)?;
+            let mut status = json!({"id":id,"state":state,"install":manager.install_state(id),"disk":manager.get(id)?.disk,"disk_bytes_on_host":manager.disk_usage(id).ok().map(|usage| usage.1)});
+            if manager.is_disposable(id) {
+                status["disposable"] = json!(true);
+            }
+            status
         }
         Command::RemoteDisplay { id, port, address, expose_to_network, password_stdin, off } => {
             let mut manager = open()?;

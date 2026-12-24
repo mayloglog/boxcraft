@@ -407,6 +407,21 @@ pub fn free_bytes(folder: &Path) -> Option<u64> {
     }
 }
 
+pub const DISPOSABLE_SYSTEM: &str = "disposable-system.qcow2";
+pub const DISPOSABLE_VARS: &str = "disposable-vars.fd";
+pub const DISPOSABLE_TPM: &str = "disposable-tpm";
+
+pub fn disposable_data_name(index: usize) -> String {
+    format!("disposable-data-{index}.qcow2")
+}
+
+/// Private per-run disk and UEFI variable overlays for a disposable QEMU disk boot.
+pub struct DisposableOverlays {
+    pub image: PathBuf,
+    pub data: Vec<PathBuf>,
+    pub efi: Option<(PathBuf, PathBuf)>,
+}
+
 /// Create the disk of the host's own engine: a raw image for Apple's framework, a VHDX for Hyper-V.
 #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
 pub use native::allocate as allocate_native;
@@ -417,12 +432,17 @@ pub use native::disk_busy;
 #[cfg(qcow_store)]
 pub use platform::free_space;
 #[cfg(qcow_store)]
-pub use platform::{add_data_disk, allocate_encrypted, grow, is_encrypted, recrypt, set_secure_boot};
+pub use platform::{
+    add_data_disk, allocate_encrypted, clean_disposable, grow, is_encrypted, prepare_disposable, recrypt,
+    set_secure_boot,
+};
 pub use platform::{
     allocate, apply_restored_hardware, copy_disk, deletable_unlisted, delete_unlisted, directory, engine, folder_disk,
     hold_for_removal, import_disk, lease, open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware,
     pending_clone, purge_snapshot_meta,
 };
+#[cfg(not(qcow_store))]
+pub use platform::{clean_disposable, prepare_disposable};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "storage/apple.rs"]
@@ -446,6 +466,12 @@ mod platform {
     }
     pub fn purge_snapshot_meta(_: &Path, _: &str) -> Result<(), Error> {
         Ok(())
+    }
+    pub fn clean_disposable(_: &Path) -> Result<bool, Error> {
+        Ok(false)
+    }
+    pub fn prepare_disposable(_: &DiskLease) -> Result<super::DisposableOverlays, Error> {
+        unsupported()
     }
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
         unsupported()
@@ -1904,6 +1930,7 @@ mod platform {
         if lock.0.metadata()?.len() > 4096 {
             return Err(Error::Disk("Oversized disk metadata".into()));
         }
+        clean_disposable(&dir)?;
         tx::recover(&dir)?;
         if grow_from.is_none() && machine.disk.is_some() {
             tx::check_restored_hardware(path, &dir, machine.id, &machine.config)?;
@@ -2029,6 +2056,138 @@ mod platform {
 
     pub fn purge_snapshot_meta(dir: &Path, name: &str) -> Result<(), Error> {
         tx::purge_snapshot_meta(dir, name)
+    }
+
+    fn remove_disposable_files(dir: &Path) -> Result<bool, Error> {
+        let mut removed = false;
+        let mut files = vec![dir.join(super::DISPOSABLE_SYSTEM), dir.join(super::DISPOSABLE_VARS)];
+        for index in 0..3 {
+            files.push(dir.join(super::disposable_data_name(index)));
+        }
+        for path in files {
+            match fs::symlink_metadata(&path) {
+                Ok(md) => {
+                    if md.file_type().is_symlink() || !md.is_file() || !os::owned(&md) {
+                        return Err(Error::Disk(format!(
+                            "Unexpected disposable entry at {}. Move it out and retry.",
+                            path.display()
+                        )));
+                    }
+                    fs::remove_file(&path)?;
+                    removed = true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let tpm = dir.join(super::DISPOSABLE_TPM);
+        match fs::symlink_metadata(&tpm) {
+            Ok(md) => {
+                if md.file_type().is_symlink() || !md.is_dir() || !os::owned(&md) {
+                    return Err(Error::Disk(format!("Unexpected disposable TPM directory at {}.", tpm.display())));
+                }
+                for entry in fs::read_dir(&tpm)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    let child_md = fs::symlink_metadata(&path)?;
+                    if child_md.file_type().is_symlink() || !child_md.is_file() || !os::owned(&child_md) {
+                        return Err(Error::Disk(format!(
+                            "Unexpected entry inside disposable TPM directory at {}.",
+                            path.display()
+                        )));
+                    }
+                    fs::remove_file(&path)?;
+                }
+                fs::remove_dir(&tpm)?;
+                removed = true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if removed {
+            os::sync_dir(dir)?;
+        }
+        Ok(removed)
+    }
+
+    /// Remove any leftover disposable overlays once no QEMU process holds the disposable system
+    /// image's write lock. If a disposable guest is still running, `qemu-img info` (without `-U`)
+    /// fails with `IN_USE` so offline disk operations never modify the base disk underneath it.
+    pub fn clean_disposable(dir: &Path) -> Result<bool, Error> {
+        let system = dir.join(super::DISPOSABLE_SYSTEM);
+        if system.try_exists()? {
+            private_file(&system)?;
+            command(&["info", "--output=json", "-f", "qcow2"], &system)?;
+        }
+        remove_disposable_files(dir)
+    }
+
+    /// Create fresh private QCOW2 overlays for the system disk and attached data disks, plus private
+    /// copies of UEFI `vars.fd` and `tpm/` state, under an active [`DiskLease`].
+    pub fn prepare_disposable(lease: &DiskLease) -> Result<super::DisposableOverlays, Error> {
+        if lease.encrypted {
+            return Err(Error::Disk(
+                "Disposable disk runs are not available for encrypted disks. Clone the machine or remove disk encryption first."
+                    .into(),
+            ));
+        }
+        clean_disposable(&lease.dir)?;
+        free_space(&lease.dir, GIB)?;
+        let result = (|| -> Result<super::DisposableOverlays, Error> {
+            let create_overlay = |path: &Path, gib: u32| -> Result<(), Error> {
+                run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
+                    .args(["create", "-q", "-f", "qcow2"])
+                    .arg(path)
+                    .arg(format!("{gib}G")))?;
+                private_file(path)?;
+                os::restrict(path)?;
+                Ok(())
+            };
+            let system = lease.dir.join(super::DISPOSABLE_SYSTEM);
+            create_overlay(&system, lease.disk.gib)?;
+            let mut data = Vec::with_capacity(lease.data_disks.len());
+            for (index, extra) in lease.data_disks.iter().enumerate() {
+                let overlay = lease.dir.join(super::disposable_data_name(index));
+                create_overlay(&overlay, extra.gib)?;
+                data.push(overlay);
+            }
+            let efi = match &lease.efi {
+                Some((code, vars)) => {
+                    let disp_vars = lease.dir.join(super::DISPOSABLE_VARS);
+                    copy_vars(vars, &disp_vars)?;
+                    os::restrict(&disp_vars)?;
+                    Some((code.clone(), disp_vars))
+                }
+                None => None,
+            };
+            let base_tpm = lease.dir.join("tpm");
+            if base_tpm.try_exists()? {
+                let md = fs::symlink_metadata(&base_tpm)?;
+                if md.file_type().is_symlink() || !md.is_dir() || !os::private(&md) {
+                    return Err(Error::Disk("Unexpected TPM state entry. Check the machine directory.".into()));
+                }
+                let disp_tpm = lease.dir.join(super::DISPOSABLE_TPM);
+                os::create_dir(&disp_tpm)?;
+                for entry in fs::read_dir(&base_tpm)? {
+                    let entry = entry?;
+                    let src = entry.path();
+                    let child_md = fs::symlink_metadata(&src)?;
+                    if child_md.file_type().is_symlink() || !child_md.is_file() || !os::owned(&child_md) {
+                        return Err(Error::Disk("Unexpected TPM state entry. Check the machine directory.".into()));
+                    }
+                    let dst = disp_tpm.join(entry.file_name());
+                    let mut out = os::create_new(&dst)?;
+                    std::io::copy(&mut File::open(&src)?, &mut out)?;
+                    out.sync_all()?;
+                }
+            }
+            os::sync_dir(&lease.dir)?;
+            Ok(super::DisposableOverlays { image: system, data, efi })
+        })();
+        if result.is_err() {
+            let _ = remove_disposable_files(&lease.dir);
+        }
+        result
     }
 
     /// Commit any restored snapshot hardware settings recorded in `restored-meta.json` into the
@@ -2927,6 +3086,41 @@ mod tests {
         };
         assert_eq!(engine(&path, id).unwrap(), Some(native));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), if native == Engine::Qemu { 1 } else { 2 }, "read only");
+    }
+
+    /// A disposable run's overlays are made beside the disk and removed whole, and nothing foreign is followed.
+    #[cfg(all(qcow_store, unix))]
+    #[test]
+    #[ignore = "requires qemu-img"]
+    fn disposable_overlays_leave_the_disk_alone_and_a_foreign_entry_is_refused() {
+        use super::{DISPOSABLE_SYSTEM, DISPOSABLE_VARS, allocate, clean_disposable, lease, prepare_disposable};
+        use boxcraft_model::{Architecture, Firmware};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lab.json");
+        let architecture = if cfg!(target_arch = "aarch64") { Architecture::Aarch64 } else { Architecture::X86_64 };
+        let (before, after, id) = fixture_with(&path, architecture, Firmware::Uefi);
+        allocate(&path, &before, &after, id).unwrap();
+        let held = lease(&path, &after.machines[0]).unwrap();
+        let vars = held.efi.clone().unwrap().1;
+        let kept = (std::fs::read(&held.image).unwrap(), std::fs::read(&vars).unwrap());
+        let overlays = prepare_disposable(&held).unwrap();
+        assert_eq!(overlays.image, held.dir.join(DISPOSABLE_SYSTEM));
+        let private = overlays.efi.unwrap().1;
+        assert_eq!(private, held.dir.join(DISPOSABLE_VARS));
+        // The guest's firmware writes its copy, never the machine's variables.
+        assert_ne!(private, vars);
+        assert_eq!(std::fs::read(&private).unwrap(), kept.1);
+        assert!(clean_disposable(&held.dir).unwrap());
+        assert!(!clean_disposable(&held.dir).unwrap(), "nothing is left to remove");
+        assert!(!overlays.image.exists() && !private.exists());
+        // A link planted under an overlay's name is neither written through nor deleted.
+        let outside = temp.path().join("outside");
+        std::fs::write(&outside, b"mine").unwrap();
+        std::os::unix::fs::symlink(&outside, held.dir.join(DISPOSABLE_SYSTEM)).unwrap();
+        assert!(prepare_disposable(&held).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+        std::fs::remove_file(held.dir.join(DISPOSABLE_SYSTEM)).unwrap();
+        assert_eq!((std::fs::read(&held.image).unwrap(), std::fs::read(&vars).unwrap()), kept);
     }
 
     /// The snapshot tree over the real qemu-img: the record is written around each published image.

@@ -87,7 +87,7 @@ fn os_name(os: &Value, clean: impl Fn(&Value) -> String) -> String {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Instance {
     #[serde(skip)]
     dir: PathBuf,
@@ -106,6 +106,9 @@ pub struct Instance {
     /// A disposable ISO session with no disk.
     #[serde(default)]
     pub live: bool,
+    /// A disposable disk session running against temporary disk, UEFI and TPM overlays.
+    #[serde(default)]
+    pub disposable: bool,
     #[serde(default)]
     pub emulated: bool,
     /// This QEMU process has a memory balloon device.
@@ -1515,7 +1518,25 @@ pub mod serial;
 pub mod suspend;
 
 pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
-    begin(plan, None)
+    begin(plan, None, None)
+}
+
+/// Start a QEMU disk guest against temporary per-run overlays (`plan.image`, `plan.data`, `plan.efi`)
+/// backed read-only by `backing_image` and `backing_data`.
+pub fn start_disposable<'a>(
+    plan: Boot<'a>,
+    backing_image: &'a Path,
+    backing_data: &'a [PathBuf],
+) -> Result<LiveSession, String> {
+    // A share the guest may write to is the one thing a disposable session still changes on this computer.
+    let notice = if plan.shares.iter().any(|share| !share.read_only) {
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer."
+    } else {
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops."
+    };
+    let mut session = begin(plan, None, Some((backing_image, backing_data)))?;
+    session.notice = Some(notice);
+    Ok(session)
 }
 
 /// Start a suspended guest from its saved state. It gets the disc it was started with, whatever
@@ -1529,13 +1550,21 @@ pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
         disc_prompt: saved.launch.disc_prompt,
         ..plan
     };
-    begin(plan, Some(&saved))
+    begin(plan, Some(&saved), None)
 }
 
-fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, String> {
+fn begin<'a>(
+    plan: Boot<'a>,
+    saved: Option<&suspend::Saved>,
+    backing: Option<(&'a Path, &'a [PathBuf])>,
+) -> Result<LiveSession, String> {
     let (dir, cfg) = (plan.dir, plan.config);
     let mut known = vec![plan.image];
     known.extend(plan.data.iter().map(PathBuf::as_path));
+    if let Some((base, base_data)) = backing {
+        known.push(base);
+        known.extend(base_data.iter().map(PathBuf::as_path));
+    }
     known.extend(plan.optical);
     known.extend(plan.shares.iter().map(|share| Path::new(&share.path)));
     known.extend(plan.efi.iter().flat_map(|(code, vars)| [code.as_path(), vars.as_path()]));
@@ -1544,7 +1573,7 @@ fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, 
         log::note_stop(dir, &run);
     }
     let summary = format!(
-        "Start requested. {} CPUs, {} MiB, {:?} {:?}, {:?} network, {}{}.",
+        "Start requested. {} CPUs, {} MiB, {:?} {:?}, {:?} network, {}{}{}.",
         cfg.cpus,
         cfg.memory_mib,
         cfg.architecture.resolved(),
@@ -1559,13 +1588,14 @@ fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, 
             Some(setup) if setup.online => ", guided setup with NAT and no port forwards",
             Some(_) => ", guided setup",
             None => "",
-        }
+        },
+        if backing.is_some() { ", disposable overlay" } else { "" }
     );
     log::record(dir, &known, &summary);
     if saved.is_some() {
         log::record(dir, &known, "Resuming from the saved state.");
     }
-    let result = launch(plan, &known, saved);
+    let result = launch(plan, &known, saved, backing);
     if let Err(error) = &result {
         log::record(dir, &known, &format!("Start failed. {error}"));
     }
@@ -1946,6 +1976,14 @@ impl LinuxOnly {
 
 /// The QEMU invocation for a plan. Building it starts nothing and writes nothing.
 fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
+    command_with_backing(plan, run, None)
+}
+
+fn command_with_backing(
+    plan: &Boot<'_>,
+    run: &Instance,
+    backing: Option<(&Path, &[PathBuf])>,
+) -> Result<Command, String> {
     let cfg = plan.config;
     let arm = cfg.architecture.resolved() == Architecture::Aarch64;
     let windows_arm = windows_arm(cfg);
@@ -2047,7 +2085,14 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         }
         Ok(file)
     };
-    let mut system = json!({"driver":"qcow2","node-name":"system","backing":null,"file":file(plan.image)?});
+    let backing_node = |base: &Path| -> Result<Value, String> {
+        Ok(json!({"driver":"qcow2","read-only":true,"backing":null,"file":file(base)?}))
+    };
+    let system_backing = match backing {
+        Some((base, _)) => backing_node(base)?,
+        None => Value::Null,
+    };
+    let mut system = json!({"driver":"qcow2","node-name":"system","backing":system_backing,"file":file(plan.image)?});
     if plan.key.is_some() {
         // The arguments only name the secret. `launch` writes the passphrase to standard input.
         cmd.args(["-object", "secret,id=disk-key,file=/dev/stdin"]);
@@ -2062,10 +2107,19 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
     if plan.data.len() > slots.len() {
         return Err("This machine has more data disks than free drive slots".into());
     }
+    if let Some((_, base_data)) = backing
+        && base_data.len() != plan.data.len()
+    {
+        return Err("Disposable data disk overlays do not match attached data disks".into());
+    }
     for (index, (image, &slot)) in plan.data.iter().zip(slots).enumerate() {
+        let data_backing = match backing {
+            Some((_, base_data)) => backing_node(&base_data[index])?,
+            None => Value::Null,
+        };
         cmd.arg("-blockdev")
             .arg(
-                json!({"driver":"qcow2","node-name":format!("data{index}"),"backing":null,"file":file(image)?})
+                json!({"driver":"qcow2","node-name":format!("data{index}"),"backing":data_backing,"file":file(image)?})
                     .to_string(),
             )
             .arg("-device")
@@ -2197,6 +2251,7 @@ pub fn preview(plan: &Boot<'_>) -> Result<Vec<String>, String> {
         network: wants_network(plan.config, None),
         clipboard: plan.config.clipboard,
         live: false,
+        disposable: false,
         emulated: false,
         balloon: plan.config.balloon,
     };
@@ -2208,7 +2263,12 @@ pub fn preview(plan: &Boot<'_>) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Result<LiveSession, String> {
+fn launch(
+    plan: Boot<'_>,
+    known: &[&Path],
+    saved: Option<&suspend::Saved>,
+    backing: Option<(&Path, &[PathBuf])>,
+) -> Result<LiveSession, String> {
     let cfg = plan.config;
     preflight(cfg, plan.setup.is_some())?;
     if Instance::load(plan.dir, plan.id).is_ok_and(|run| run.running()) {
@@ -2224,6 +2284,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         network: wants_network(cfg, plan.setup.as_ref()),
         clipboard: if plan.setup.is_some() { Clipboard::default() } else { cfg.clipboard },
         live: false,
+        disposable: backing.is_some(),
         // An x86 disk guest on an Apple silicon Mac. Saved with the session, so a client that reconnects says so too.
         emulated: crate::emulates(cfg),
         balloon: cfg.balloon && plan.setup.is_none(),
@@ -2231,7 +2292,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
     if !cfg!(target_os = "linux") {
         unavailable_here(&plan, &run)?;
     }
-    let mut cmd = command(&plan, &run)?;
+    let mut cmd = command_with_backing(&plan, &run, backing)?;
     let record = suspend::Launch::new(&plan, &run, &cmd);
     if let Some(saved) = saved {
         saved.fits(&record, &suspend::written(plan.image, plan.data, plan.efi))?;
@@ -2244,7 +2305,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
     let _guard = register(&run)?;
     let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
-        start_tpm(plan.dir)?;
+        start_tpm_in(plan.dir, if run.disposable { DISPOSABLE_TPM_STATE } else { TPM_STATE })?;
     }
     #[cfg(windows)]
     let output = owned(&mut cmd, &run);
@@ -2403,6 +2464,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             network: wants_network(config, None),
             clipboard: config.clipboard,
             live: false,
+            disposable: false,
             emulated: false,
             balloon: config.balloon,
         };
@@ -2536,6 +2598,7 @@ const VDAGENT: [&str; 4] = [
 
 /// The folder in a machine directory where swtpm keeps the TPM's keys and counters.
 pub const TPM_STATE: &str = "tpm";
+const DISPOSABLE_TPM_STATE: &str = "disposable-tpm";
 const TPM_SOCKET: &str = "tpm.sock";
 // QEMU hands swtpm the data channel over this control socket, so nothing else listens.
 /// The PC has the TPM on its ISA bus. The Arm board has none, so its TPM is a platform device. That
@@ -2554,15 +2617,20 @@ fn wants_tpm(plan: &Boot<'_>) -> bool {
 }
 
 #[cfg(windows)]
-fn start_tpm(_: &Path) -> Result<(), String> {
+fn start_tpm_in(_: &Path, _: &str) -> Result<(), String> {
     crate::tpm_available()
+}
+
+#[cfg(all(unix, test))]
+fn start_tpm(dir: &Path) -> Result<(), String> {
+    start_tpm_in(dir, TPM_STATE)
 }
 
 /// Run swtpm in the machine folder on a private control socket. It creates its state on first
 /// use, locks it, and exits when QEMU closes the socket. The caller holds the startup lease.
 #[cfg(unix)]
-fn start_tpm(dir: &Path) -> Result<(), String> {
-    let state = dir.join(TPM_STATE);
+fn start_tpm_in(dir: &Path, state_dir: &str) -> Result<(), String> {
+    let state = dir.join(state_dir);
     match fs::DirBuilder::new().mode(0o700).create(&state) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(text(e)),
         _ => {}
@@ -2575,7 +2643,7 @@ fn start_tpm(dir: &Path) -> Result<(), String> {
     let output = tools::command(Tool::Swtpm)
         .current_dir(dir)
         .args(["socket", "--tpm2", "--daemon", "--tpmstate"])
-        .arg(format!("dir={TPM_STATE},mode=0600"))
+        .arg(format!("dir={state_dir},mode=0600"))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={TPM_SOCKET},mode=0600,terminate"))
         .stdin(Stdio::null())
@@ -2724,6 +2792,7 @@ pub(crate) fn headless(mut cmd: Command, dir: &Path, id: MachineId, emulated: bo
         network: false,
         clipboard: Default::default(),
         live: true,
+        disposable: false,
         emulated,
         balloon: false,
     };
@@ -3507,6 +3576,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             network,
             clipboard: Default::default(),
             live: false,
+            disposable: false,
             emulated: false,
             balloon: setup.is_none(),
         };

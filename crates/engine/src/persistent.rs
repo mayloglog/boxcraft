@@ -22,6 +22,11 @@ impl Manager {
         self.start(id, iso, devices)
     }
 
+    /// Start a QEMU disk guest in disposable mode with the console the desktop draws.
+    pub fn start_desktop_disposable(&self, id: MachineId, devices: &Passthrough) -> Result<LiveSession, String> {
+        self.start_disposable(id, devices)
+    }
+
     /// The disk belongs to the host's own engine, Apple's framework or Hyper-V, and not to QEMU.
     // Hosts without a QEMU or native engine (Linux aarch64, FreeBSD) never ask.
     #[cfg(any(qemu_host, target_os = "windows"))]
@@ -404,12 +409,33 @@ mod qemu {
                 return Ok(if running { "running" } else { "off" }.into());
             }
             if !self.disk_dir(id)?.join("runtime.json").try_exists().map_err(|e| e.to_string())? {
+                self.finish_disposable(id);
                 return Ok("off".into());
             }
             let state = self.instance(id)?.state()?;
             // A saved state exists only while its QEMU is gone, however that QEMU ended.
             let stopped = matches!(state.as_str(), "off" | "interrupted");
+            if stopped {
+                self.finish_disposable(id);
+            }
             Ok(if stopped && self.is_suspended(id) { SUSPENDED.into() } else { state })
+        }
+        /// Whether this machine is currently running in disposable overlay mode.
+        pub fn is_disposable(&self, id: MachineId) -> bool {
+            !self.native_disk(id) && self.instance(id).is_ok_and(|run| run.disposable && run.running())
+        }
+        /// Discard leftover temporary overlays of a disposable QEMU disk session once its QEMU has stopped.
+        pub fn finish_disposable(&self, id: MachineId) {
+            if self.native_disk(id) {
+                return;
+            }
+            let Ok(dir) = self.disk_dir(id) else { return };
+            if Instance::load(&dir, id).is_ok_and(|run| run.running()) {
+                return;
+            }
+            if matches!(storage::clean_disposable(&dir), Ok(true)) {
+                managed::log::record(&dir, &[], "Disposable session overlays discarded.");
+            }
         }
         /// A QEMU disk guest whose memory and devices wait in its folder. The next start resumes it.
         pub fn is_suspended(&self, id: MachineId) -> bool {
@@ -430,6 +456,12 @@ mod qemu {
             let run = self.instance(id)?;
             if !run.running() {
                 return Err("This machine is not running, so there is nothing to suspend.".into());
+            }
+            if run.disposable {
+                return Err(
+                    "A disposable session discards its changes when it stops, so it cannot be suspended to disk."
+                        .into(),
+                );
             }
             // The state holds the guest's memory and a little more for its devices.
             let needed = (u64::from(machine.config.memory_mib) << 20).saturating_add(1 << 30);
@@ -557,7 +589,20 @@ mod qemu {
             if action == Control::PowerOff && self.is_suspended(id) && !self.is_running(id) {
                 return self.discard_suspend(id);
             }
-            self.instance(id)?.control(action)
+            let run = self.instance(id)?;
+            // Cutting the power ends QEMU at once, so its overlays can go before this returns.
+            let discard = run.disposable && action == Control::PowerOff;
+            let result = run.control(action);
+            if result.is_ok() && discard {
+                for _ in 0..25 {
+                    if !self.is_running(id) {
+                        self.finish_disposable(id);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            result
         }
         /// Change the packet delay of a running disk guest for this session. 0 removes it.
         /// The saved setting is untouched and applies again at the next start.
@@ -575,7 +620,8 @@ mod qemu {
         pub(crate) fn swap_floppy(&self, id: MachineId, floppy: Option<(&Path, bool)>) -> Result<bool, String> {
             match self.instance(id) {
                 Ok(run) if run.floppy && run.running() => {
-                    run.change_floppy(floppy)?;
+                    let effective = floppy.map(|(path, writable)| (path, writable && !run.disposable));
+                    run.change_floppy(effective)?;
                     // A later start would put the saved floppy in the drive, not the one this session began with.
                     if let Ok(dir) = self.disk_dir(id) {
                         managed::suspend::block(&dir, "its floppy disk was changed while it ran");
@@ -591,6 +637,9 @@ mod qemu {
             // Only the system disk is captured, so an unfinished install is not.
             if run.guided {
                 return Err("Snapshots are unavailable during guided setup. Wait for it to finish.".into());
+            }
+            if run.disposable {
+                return Err("Snapshots are unavailable during a disposable session. Shut the guest down first.".into());
             }
             run.snapshots()
         }
@@ -707,6 +756,91 @@ mod qemu {
                 return Ok(session);
             }
             self.launch_manual(id, iso, devices, None)
+        }
+        /// Start a QEMU disk guest against temporary per-run disk, UEFI variable and TPM overlays
+        /// that are discarded when the session stops.
+        pub fn start_disposable(&self, id: MachineId, devices: &Passthrough) -> Result<LiveSession, String> {
+            match self.disk_engine(id) {
+                Some(crate::DiskEngine::Apple) => {
+                    return Err(
+                        "Disposable disk runs are offered only for QEMU disks. Apple's Virtualization framework runs this machine's disk."
+                            .into(),
+                    );
+                }
+                Some(crate::DiskEngine::HyperV) => {
+                    return Err(
+                        "Disposable disk runs are offered only for QEMU disks. Hyper-V runs this machine's disk."
+                            .into(),
+                    );
+                }
+                Some(crate::DiskEngine::Qemu) => {}
+                None => return Err("No disk attached".into()),
+            }
+            // QEMU for Windows locks no image, and a disposable run there has not been checked.
+            if cfg!(target_os = "windows") {
+                return Err("A disposable run of a QEMU disk guest needs a Linux or macOS host so far.".into());
+            }
+            if self.is_running(id) {
+                return Err("This machine is running. Reconnect to it instead.".into());
+            }
+            if self.is_suspended(id) {
+                return Err(
+                    "This machine is suspended. Resume it normally or discard its saved state before starting a disposable session."
+                        .into(),
+                );
+            }
+            let lease = self.lease(id)?;
+            let machine = self.get(id).map_err(|e| e.to_string())?;
+            let config = &machine.config;
+            if lease.secure_boot != config.secure_boot {
+                return Err("A Secure Boot change on this machine was interrupted, so its setting and its UEFI variables file disagree. Choose the Secure Boot setting again to finish the change.".into());
+            }
+            let saved = self.optical(id)?;
+            let floppy = self.floppy(id)?;
+            if let Some(floppy) =
+                floppy.as_ref().filter(|floppy| boxcraft_io::media::check_floppy(&floppy.image).is_err())
+            {
+                return Err(format!(
+                    "The saved floppy image {} is missing or is not a raw floppy image of a standard size. Choose another or remove it in Settings, Storage.",
+                    floppy.image.display()
+                ));
+            }
+            if let Some(disc) = saved.as_ref().filter(|disc| boxcraft_io::media::check_iso(disc).is_err()) {
+                return Err(format!(
+                    "The saved disc {} is missing or is not a regular .iso file. Choose another disc or remove it in Settings, Storage.",
+                    disc.display()
+                ));
+            }
+            let overlays = storage::prepare_disposable(&lease).map_err(|e| e.to_string())?;
+            let result = managed::start_disposable(
+                Boot {
+                    id,
+                    config,
+                    dir: &lease.dir,
+                    image: &overlays.image,
+                    key: None,
+                    data: &overlays.data,
+                    forwards: &machine.forwards,
+                    shares: &machine.shares,
+                    efi: overlays.efi.as_ref(),
+                    devices,
+                    optical: saved.as_deref(),
+                    installer: false,
+                    disc_prompt: false,
+                    floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), false)),
+                    setup: None,
+                },
+                &lease.image,
+                &lease.data,
+            );
+            if result.is_err() {
+                let _ = storage::clean_disposable(&lease.dir);
+            }
+            #[cfg(windows)]
+            if result.is_ok() {
+                super::HELD.lock().unwrap_or_else(|e| e.into_inner()).push((id, lease));
+            }
+            result
         }
         /// Start an encrypted disk. The passphrase reaches QEMU on its standard input only, and
         /// a wrong one starts nothing.
@@ -1154,6 +1288,10 @@ mod unsupported {
         pub fn is_suspended(&self, _: MachineId) -> bool {
             false
         }
+        pub fn is_disposable(&self, _: MachineId) -> bool {
+            false
+        }
+        pub fn finish_disposable(&self, _: MachineId) {}
         pub fn suspend(&self, _: MachineId) -> Result<(), String> {
             Err("Suspend to disk needs a QEMU disk guest, which this host does not run.".into())
         }
@@ -1278,6 +1416,9 @@ mod unsupported {
         pub fn start(&self, _: MachineId, _: Option<&Path>, _: &Passthrough) -> Result<LiveSession, String> {
             Err("On Windows a disk guest runs only while its console is open. Start it from the desktop, or with boxcraft-cli start, which waits for it.".into())
         }
+        pub fn start_disposable(&self, _: MachineId, _: &Passthrough) -> Result<LiveSession, String> {
+            Err("Disposable disk runs need a QEMU disk guest, which this host does not run.".into())
+        }
 
         pub fn install(
             &mut self,
@@ -1394,7 +1535,11 @@ impl Manager {
     /// Give back the leases of guests that have stopped.
     pub(crate) fn release_stopped(&self) {
         HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, lease)| {
-            boxcraft_host::managed::Instance::load(&lease.dir, *id).is_ok_and(|run| run.running())
+            let running = boxcraft_host::managed::Instance::load(&lease.dir, *id).is_ok_and(|run| run.running());
+            if !running {
+                let _ = boxcraft_io::storage::clean_disposable(&lease.dir);
+            }
+            running
         });
     }
 }
@@ -1460,6 +1605,14 @@ impl Manager {
         }
         // The caller only waits. The desktop or the CLI's other commands take the console.
         self.start(id, iso, devices).map(|mut session| {
+            session.release_console();
+            session
+        })
+    }
+
+    /// Start a QEMU disk guest in disposable mode for a caller that waits for it or runs it headless.
+    pub fn start_foreground_disposable(&self, id: MachineId, devices: &Passthrough) -> Result<LiveSession, String> {
+        self.start_disposable(id, devices).map(|mut session| {
             session.release_console();
             session
         })
