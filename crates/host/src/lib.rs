@@ -110,6 +110,9 @@ pub struct Host {
     /// Why guests use `backend` rather than QEMU, on a host where QEMU is the first choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// Stable, untranslated Windows readiness reason used to pick the setup action.
+    #[serde(skip)]
+    pub fallback_reason: Option<String>,
 }
 
 /// Which QEMU is in use and where it came from.
@@ -142,8 +145,8 @@ impl Qemu {
     /// "11.1.4, bundled" for display.
     pub fn summary(&self) -> String {
         let origin = match self.origin {
-            boxcraft_model::tools::Origin::Bundled => "bundled with BoxCraft",
-            boxcraft_model::tools::Origin::System => "installed on this computer",
+            boxcraft_model::tools::Origin::Bundled => boxcraft_i18n::tr("bundled with BoxCraft"),
+            boxcraft_model::tools::Origin::System => boxcraft_i18n::tr("installed on this computer"),
         };
         format!("QEMU {}, {origin}", self.version)
     }
@@ -151,10 +154,10 @@ impl Qemu {
     /// The short line for the host panel: "QEMU 11.2.0 installed", or "bundled" for BoxCraft's own copy.
     pub fn status_line(&self) -> String {
         let origin = match self.origin {
-            boxcraft_model::tools::Origin::Bundled => "bundled",
-            boxcraft_model::tools::Origin::System => "installed",
+            boxcraft_model::tools::Origin::Bundled => boxcraft_i18n::tr("bundled"),
+            boxcraft_model::tools::Origin::System => boxcraft_i18n::tr("installed"),
         };
-        format!("QEMU {} {origin}", self.version)
+        format!("QEMU {} {}", self.version, origin)
     }
 }
 
@@ -186,14 +189,21 @@ pub enum Status {
 impl Host {
     pub fn probe() -> Self {
         #[cfg(target_os = "windows")]
-        let fallback = match windows::ready() {
+        let (fallback, fallback_reason) = match windows::ready() {
             Ok(_) => return Self::with("QEMU with Windows Hypervisor Platform", Status::NativeReady, None),
-            Err(reason) => Some(format!("Guests run in Hyper-V. {reason}")),
+            Err(reason) => (
+                Some(boxcraft_i18n::tf!(
+                    "Guests run in Hyper-V. {reason}",
+                    "客户机在 Hyper-V 中运行。{reason}",
+                    reason = boxcraft_i18n::tr_str(&reason)
+                )),
+                Some(reason),
+            ),
         };
         #[cfg(not(target_os = "windows"))]
-        let fallback = None;
+        let (fallback, fallback_reason) = (None, None);
         let (backend, status) = platform::probe();
-        Self::with(backend, status, fallback)
+        Self { fallback_reason, ..Self::with(backend, status, fallback) }
     }
     fn with(backend: &'static str, status: Status, fallback: Option<String>) -> Self {
         Self {
@@ -204,6 +214,7 @@ impl Host {
             status,
             qemu: Qemu::probe(),
             fallback,
+            fallback_reason: None,
         }
     }
 }
@@ -398,11 +409,19 @@ mod platform {
 
     fn open() -> Result<Kvm, String> {
         let kvm = Kvm::new().map_err(|error| {
-            format!("Cannot open /dev/kvm ({error}). Check KVM availability and device permissions.")
+            boxcraft_i18n::tf!(
+                "Cannot open /dev/kvm ({error}). Check KVM availability and device permissions.",
+                "无法打开 /dev/kvm（{error}）。请检查 KVM 可用性和设备权限。",
+                error = error
+            )
         })?;
         let version = kvm.get_api_version();
         if version != 12 {
-            return Err(format!("KVM API 12 required, got {version}"));
+            return Err(boxcraft_i18n::tf!(
+                "KVM API 12 required, got {version}",
+                "需要 KVM API 12，当前为 {version}",
+                version = version
+            ));
         }
         Ok(kvm)
     }
@@ -416,7 +435,9 @@ mod platform {
     }
 
     pub fn check_vm_creation() -> Result<(), String> {
-        open()?.create_vm().map(drop).map_err(|error| format!("KVM_CREATE_VM failed ({error})"))
+        open()?.create_vm().map(drop).map_err(|error| {
+            boxcraft_i18n::tf!("KVM_CREATE_VM failed ({error})", "KVM_CREATE_VM 失败（{error}）", error = error)
+        })
     }
 }
 

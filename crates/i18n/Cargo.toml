@@ -1,0 +1,15 @@
+[package]
+name = "boxcraft-i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-i18n.workspace = true
+serde_json.workspace = true
+sys-locale.workspace = true

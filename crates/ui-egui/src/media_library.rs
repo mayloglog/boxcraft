@@ -46,16 +46,18 @@ impl Tab {
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Self::Disks => (
-                "Virtual disks",
-                "No machine has a disk yet. A disk appears here once a machine creates or imports one.",
+                boxcraft_i18n::tr("Virtual disks"),
+                boxcraft_i18n::tr(
+                    "No machine has a disk yet. A disk appears here once a machine creates or imports one.",
+                ),
             ),
             Self::Discs => (
-                "Discs and floppies",
+                boxcraft_i18n::tr("Discs and floppies"),
                 "No disc is kept in this library's Media folder and no machine points at one. Download ISO saves \
                  to your Downloads folder, so those files appear here once a machine uses them.",
             ),
             // Shown only while an earlier BoxCraft's Trash still holds a folder. Nothing moves there now.
-            Self::Trash => ("Disks in Trash", "Trash is empty."),
+            Self::Trash => (boxcraft_i18n::tr("Disks in Trash"), boxcraft_i18n::tr("Trash is empty.")),
         }
     }
 }
@@ -122,15 +124,15 @@ impl DisplayOrder<PathBuf> for Rows<'_> {
 impl ItemSource<PathBuf> for Rows<'_> {}
 
 fn size(bytes: Option<u64>) -> String {
-    bytes.map_or_else(|| "Unknown".to_owned(), activity::bytes)
+    bytes.map_or_else(|| boxcraft_i18n::tr("Unknown").to_owned(), activity::bytes)
 }
 
 fn used_by(item: &MediaItem) -> String {
     match item.used_by.as_slice() {
         [] if item.kind == MediaKind::TrashedDisk => item.trashed.as_ref().map_or_else(String::new, |from| {
-            from.name.clone().unwrap_or_else(|| "A removed machine, name not recorded".into())
+            from.name.clone().unwrap_or_else(|| boxcraft_i18n::tr("A removed machine, name not recorded").into())
         }),
-        [] => "Not used by any machine".into(),
+        [] => boxcraft_i18n::tr("Not used by any machine").into(),
         users => users
             .iter()
             .map(|user| match user.state {
@@ -153,8 +155,8 @@ fn removed(item: &MediaItem) -> Option<u64> {
 /// The cell beside the sizes: who uses a disk or disc, or when a disk went to Trash.
 fn used_cell(item: &MediaItem) -> String {
     match (&item.trashed, item.used_by.is_empty()) {
-        (Some(_), _) => removed(item).map_or_else(|| "Not recorded".to_owned(), local_label),
-        (None, true) => "Not used".into(),
+        (Some(_), _) => removed(item).map_or_else(|| boxcraft_i18n::tr("Not recorded").to_owned(), local_label),
+        (None, true) => boxcraft_i18n::tr("Not used").into(),
         (None, false) => used_by(item),
     }
 }
@@ -165,17 +167,19 @@ fn brief(item: &MediaItem) -> String {
         return match (item.format, item.engine) {
             (Some(format), Some(engine)) => format!("{format}, {engine}"),
             (Some(format), None) => format.to_owned(),
-            _ if item.kept_because.is_some() && item.trashed.is_some() => "Kept, select to see why".to_owned(),
+            _ if item.kept_because.is_some() && item.trashed.is_some() => {
+                boxcraft_i18n::tr("Kept, select to see why").to_owned()
+            }
             _ => "Unknown".to_owned(),
         };
     }
     let place = match (item.place, item.exists) {
-        (MediaPlace::Library, _) => "Media folder",
-        (MediaPlace::Outside, true) => "Outside the library",
-        (MediaPlace::Outside, false) => "Outside the library, missing",
+        (MediaPlace::Library, _) => boxcraft_i18n::tr("Media folder"),
+        (MediaPlace::Outside, true) => boxcraft_i18n::tr("Outside the library"),
+        (MediaPlace::Outside, false) => boxcraft_i18n::tr("Outside the library, missing"),
     };
     match &item.catalog {
-        Some(found) => format!("{place}, named like {}", found.name),
+        Some(found) => boxcraft_i18n::tf!("{place}, named like {}", "{place}, 命名为 {}", found.name),
         None => place.to_owned(),
     }
 }
@@ -183,10 +187,10 @@ fn brief(item: &MediaItem) -> String {
 fn detail(item: &MediaItem) -> String {
     let mut parts = Vec::new();
     if let Some(from) = &item.trashed {
-        parts.push(
-            from.removed
-                .map_or_else(|| "Removal time not recorded".to_owned(), |at| format!("Removed {}", local_label(at))),
-        );
+        parts.push(from.removed.map_or_else(
+            || boxcraft_i18n::tr("Removal time not recorded").to_owned(),
+            |at| boxcraft_i18n::tf!("Removed {}", "已移除 {}", local_label(at)),
+        ));
     }
     if let Some(format) = item.format {
         parts.push(match item.engine {
@@ -197,17 +201,21 @@ fn detail(item: &MediaItem) -> String {
     if !item.kind.is_disk() && item.kind != MediaKind::TrashedDisk {
         parts.push(
             match (item.place, item.exists) {
-                (MediaPlace::Library, _) => "In the Media folder",
-                (MediaPlace::Outside, true) => "Outside the library",
-                (MediaPlace::Outside, false) => "Outside the library, file missing",
+                (MediaPlace::Library, _) => boxcraft_i18n::tr("In the Media folder"),
+                (MediaPlace::Outside, true) => boxcraft_i18n::tr("Outside the library"),
+                (MediaPlace::Outside, false) => boxcraft_i18n::tr("Outside the library, file missing"),
             }
             .to_owned(),
         );
     }
     if let Some(found) = &item.catalog {
-        parts.push(format!("Name and size of {} in the catalog, contents not checked", found.name));
+        parts.push(boxcraft_i18n::tf!(
+            "Name and size of {} in the catalog, contents not checked",
+            "目录中 {} 的名称和大小，内容未检查",
+            found.name
+        ));
     } else if is_disc(item) && item.exists {
-        parts.push("Not in the catalog".to_owned());
+        parts.push(boxcraft_i18n::tr("Not in the catalog").to_owned());
     }
     parts.join("   ·   ")
 }
@@ -248,24 +256,29 @@ impl Page {
         session: &[(MachineId, PathBuf)],
     ) -> Option<Event> {
         let mut event = None;
-        heading(ui, "Disks and media");
+        heading(ui, boxcraft_i18n::tr("Disks and media"));
         caption(
             ui,
-            "Every disk and disc this library keeps or points at. BoxCraft deletes only what no machine uses, and \
-             only inside the library's own folders.",
+            boxcraft_i18n::tr(
+                "Every disk and disc this library keeps or points at. BoxCraft deletes only what no machine uses, and only inside the library's own folders.",
+            ),
         );
         ui.add_space(gaps(ui).stack);
         let totals = self.inventory.totals;
         let count = |tab| self.inventory.items.iter().filter(|item| Tab::of(item) == tab).count();
         // Trash is listed while an earlier BoxCraft's Trash still holds a folder, so its space is not forgotten.
         let trash = count(Tab::Trash) > 0;
-        let in_trash =
-            if trash { format!("   ·   Trash {}", activity::bytes(totals.trash_bytes)) } else { String::new() };
-        Text::new(format!(
-            "Disks {}   ·   Media folder {}{in_trash}   ·   Can be freed {}",
-            activity::bytes(totals.disks_bytes),
-            activity::bytes(totals.media_bytes),
-            activity::bytes(totals.reclaimable_bytes),
+        let in_trash = if trash {
+            boxcraft_i18n::tf!("   ·   Trash {}", "   · 垃圾箱 {}", activity::bytes(totals.trash_bytes))
+        } else {
+            String::new()
+        };
+        Text::new(boxcraft_i18n::tf!(
+            "Disks {disks}   ·   Media folder {media}{in_trash}   ·   Can be freed {free}",
+            "磁盘 {disks}   ·   介质文件夹 {media}{in_trash}   ·   可释放 {free}",
+            disks = activity::bytes(totals.disks_bytes),
+            media = activity::bytes(totals.media_bytes),
+            free = activity::bytes(totals.reclaimable_bytes),
         ))
         .show(ui);
         for note in &self.inventory.notes {
@@ -273,22 +286,22 @@ impl Page {
         }
         ui.add_space(gaps(ui).stack);
         let mut tabs = vec![
-            Entry::new(Tab::Disks, format!("Virtual disks ({})", count(Tab::Disks))),
-            Entry::new(Tab::Discs, format!("Discs and floppies ({})", count(Tab::Discs))),
+            Entry::new(Tab::Disks, boxcraft_i18n::tf!("Virtual disks ({})", "虚拟磁盘 ({})", count(Tab::Disks))),
+            Entry::new(Tab::Discs, boxcraft_i18n::tf!("Discs and floppies ({})", "光盘和软盘 ({})", count(Tab::Discs))),
         ];
         if trash {
-            tabs.push(Entry::new(Tab::Trash, format!("Trash ({})", count(Tab::Trash))));
+            tabs.push(Entry::new(Tab::Trash, boxcraft_i18n::tf!("Trash ({})", "垃圾箱 ({})", count(Tab::Trash))));
         } else if self.tab == Tab::Trash {
             self.tab = Tab::Disks;
         }
         let before = self.tab;
         ui.horizontal_wrapped(|ui| {
-            Segmented::new("Kind of storage", Bind::bound(&mut self.tab), &tabs).show(ui);
+            Segmented::new(boxcraft_i18n::tr("Kind of storage"), Bind::bound(&mut self.tab), &tabs).show(ui);
             ui.add_space(gaps(ui).stack);
-            if action(ui, "Refresh", "refresh", Variant::GHOST) {
+            if action(ui, boxcraft_i18n::tr("Refresh"), "refresh", Variant::GHOST) {
                 self.refresh(manager, session);
             }
-            if action(ui, "Close", "x_circle", Variant::GHOST) {
+            if action(ui, boxcraft_i18n::tr("Close"), "x_circle", Variant::GHOST) {
                 event = Some(Event::Close);
             }
         });
@@ -333,30 +346,30 @@ impl Page {
         // long name is cut with an ellipsis. The selected row is written out in full below the table.
         let last =
             |header: &'static str| ColumnSpec::new(DETAIL, header, ColumnWidth::Content).at_most(0.17).resizable();
-        let on_disk = column(HOST, "On disk").numeric();
+        let on_disk = column(HOST, boxcraft_i18n::tr("On disk")).numeric();
         let columns = match tab {
             Tab::Disks => vec![
-                column(NAME, "Disk").at_most(0.26),
-                column(KIND, "Kind").at_most(0.16),
-                column(SIZE, "Capacity").numeric(),
+                column(NAME, boxcraft_i18n::tr("Disk")).at_most(0.26),
+                column(KIND, boxcraft_i18n::tr("Kind")).at_most(0.16),
+                column(SIZE, boxcraft_i18n::tr("Capacity")).numeric(),
                 on_disk,
-                column(USED, "Used by").at_most(0.17),
-                last("Format"),
+                column(USED, boxcraft_i18n::tr("Used by")).at_most(0.17),
+                last(boxcraft_i18n::tr("Format")),
             ],
             Tab::Discs => vec![
-                column(NAME, "File").at_most(0.26),
-                column(KIND, "Kind").at_most(0.16),
-                column(SIZE, "Size").numeric(),
+                column(NAME, boxcraft_i18n::tr("File")).at_most(0.26),
+                column(KIND, boxcraft_i18n::tr("Kind")).at_most(0.16),
+                column(SIZE, boxcraft_i18n::tr("Size")).numeric(),
                 on_disk,
-                column(USED, "Used by").at_most(0.17),
-                last("Where"),
+                column(USED, boxcraft_i18n::tr("Used by")).at_most(0.17),
+                last(boxcraft_i18n::tr("Where")),
             ],
             Tab::Trash => vec![
-                column(NAME, "Disk of").at_most(0.3),
-                column(SIZE, "Capacity").numeric(),
+                column(NAME, boxcraft_i18n::tr("Disk of")).at_most(0.3),
+                column(SIZE, boxcraft_i18n::tr("Capacity")).numeric(),
                 on_disk,
-                column(USED, "Removed"),
-                last("Format"),
+                column(USED, boxcraft_i18n::tr("Removed")),
+                last(boxcraft_i18n::tr("Format")),
             ],
         };
         let (label, empty) = tab.words();
@@ -378,10 +391,13 @@ impl Page {
                             .cells(icx.cells())
                             .striped(icx.row.striped)
                             .cell(SIZE, size(item.logical_bytes))
-                            .cell(HOST, if item.exists { size(item.disk_bytes) } else { "Missing".into() })
+                            .cell(
+                                HOST,
+                                if item.exists { size(item.disk_bytes) } else { boxcraft_i18n::tr("Missing").into() },
+                            )
                             .cell(USED, used_cell(item))
                             .cell(DETAIL, brief(item));
-                        if tab == Tab::Trash { row } else { row.cell(KIND, item.kind.label()) }
+                        if tab == Tab::Trash { row } else { row.cell(KIND, boxcraft_i18n::tr_str(item.kind.label())) }
                     })
             })
             .inner;
@@ -403,10 +419,10 @@ impl Page {
         let trash: Vec<_> = self.inventory.items.iter().filter(|item| item.trashed.is_some()).collect();
         let emptiable = trash.iter().filter(|item| item.deletable()).count();
         let Some(item) = self.selected().cloned() else {
-            caption(ui, "Select a row to see where it is and what can be done with it.");
+            caption(ui, boxcraft_i18n::tr("Select a row to see where it is and what can be done with it."));
             if self.tab == Tab::Trash && !trash.is_empty() {
                 ui.add_space(gaps(ui).inline);
-                let reason = "BoxCraft leaves every folder in Trash alone. Select one to see why.";
+                let reason = boxcraft_i18n::tr("BoxCraft leaves every folder in Trash alone. Select one to see why.");
                 if danger(ui, "Empty Trash…", emptiable > 0, reason) {
                     self.confirm = Some(Confirm::AllTrash);
                 }
@@ -424,14 +440,21 @@ impl Page {
             caption(
                 ui,
                 &if item.kind == MediaKind::PartlyDeletedDisk {
-                    format!("Deleting it stopped partway. Delete it again to free the remaining {frees}.")
+                    boxcraft_i18n::tf!(
+                        "Deleting it stopped partway. Delete it again to free the remaining {frees}.",
+                        "删除过程中被中断。再次删除以释放剩余的 {frees}。"
+                    )
                 } else {
-                    format!("Kept when its machine was removed. Restore it, or delete it to free {frees}.")
+                    boxcraft_i18n::tf!(
+                        "Kept when its machine was removed. Restore it, or delete it to free {frees}.",
+                        "当其机器被移除时保留。恢复它，或删除以释放 {frees}。"
+                    )
                 },
             );
         } else {
-            caption(ui, &format!("{}   ·   {}", item.kind.label(), detail(&item)));
-            let whose = if item.trashed.is_some() { "Belonged to" } else { "Used by" };
+            caption(ui, &format!("{}   ·   {}", boxcraft_i18n::tr_str(item.kind.label()), detail(&item)));
+            let whose =
+                if item.trashed.is_some() { boxcraft_i18n::tr("Belonged to") } else { boxcraft_i18n::tr("Used by") };
             caption(ui, &format!("{whose}: {}", used_by(&item)));
             if let Some(reason) = &item.kept_because {
                 caption(ui, reason);
@@ -439,40 +462,44 @@ impl Page {
         }
         ui.add_space(gaps(ui).inline);
         ui.horizontal_wrapped(|ui| {
-            if item.exists && action(ui, "Show in file manager", "folder_open", Variant::SECONDARY) {
+            if item.exists && action(ui, boxcraft_i18n::tr("Show in file manager"), "folder_open", Variant::SECONDARY) {
                 event = Some(Event::Reveal(item.path.clone()));
             }
             for user in item.used_by.iter().take(3) {
-                let label = format!("Go to {}", user.name);
+                let label = boxcraft_i18n::tf!("Go to {}", "去 {}", user.name);
                 if Button::new(label).icon(IconId::new("arrow_right")).variant(Variant::SECONDARY).show(ui).clicked() {
                     event = Some(Event::GoTo(user.id));
                 }
             }
             if is_disc(&item) && item.exists && !manager.machines().is_empty() {
-                let button = Button::new("Choose for a machine")
+                let button = Button::new(boxcraft_i18n::tr("Choose for a machine"))
                     .icon(IconId::new("folder_open"))
                     .popup(PopupKind::Menu)
                     .variant(Variant::SECONDARY)
                     .show(ui);
-                Menu::new("Choose this disc for a machine").opened_by(&button.response, Trigger::Click).show(
-                    ui,
-                    |ui, _| {
+                Menu::new(boxcraft_i18n::tr("Choose this disc for a machine"))
+                    .opened_by(&button.response, Trigger::Click)
+                    .show(ui, |ui, _| {
                         for machine in manager.machines() {
                             if MenuItem::new(machine.config.name.clone()).show(ui).ran {
                                 event = Some(Event::Attach(machine.id, item.path.clone()));
                             }
                         }
-                    },
-                );
+                    });
             }
             let kept = item.kept_because.as_deref().unwrap_or_default();
             match (&item.trashed, item.place) {
                 (Some(from), _) => {
-                    if danger(ui, "Delete for good…", item.deletable(), kept) {
+                    if danger(ui, boxcraft_i18n::tr("Delete for good…"), item.deletable(), kept) {
                         self.confirm = Some(Confirm::Trash(from.machine));
                     }
                     if trash.len() > 1
-                        && danger(ui, "Empty Trash…", emptiable > 0, "BoxCraft leaves every folder in Trash alone.")
+                        && danger(
+                            ui,
+                            boxcraft_i18n::tr("Empty Trash…"),
+                            emptiable > 0,
+                            boxcraft_i18n::tr("BoxCraft leaves every folder in Trash alone."),
+                        )
                     {
                         self.confirm = Some(Confirm::AllTrash);
                     }
@@ -481,7 +508,7 @@ impl Page {
                     if let Some(id) = item.machine
                         && item.kind == MediaKind::LeftoverDisk
                         && item.engine.is_some()
-                        && action(ui, "Restore as a machine…", "plus", Variant::SECONDARY)
+                        && action(ui, boxcraft_i18n::tr("Restore as a machine…"), "plus", Variant::SECONDARY)
                     {
                         let saved = manager.kept_disks().ok().and_then(|kept| kept.into_iter().find(|k| k.id == id));
                         self.restore_name = saved.and_then(|kept| kept.name).unwrap_or_default();
@@ -519,37 +546,37 @@ impl Page {
         let trash = || self.inventory.items.iter().filter(|item| item.trashed.is_some() && item.deletable());
         let whose = |item: &MediaItem| match &item.trashed.as_ref().and_then(|from| from.name.clone()) {
             Some(name) => name.clone(),
-            None => format!("a removed machine ({})", item.name),
+            None => boxcraft_i18n::tf!("a removed machine ({})", "已移除的机器 ({})", item.name),
         };
         let (question, about, button) = match confirm {
             Confirm::File(name) => {
                 let bytes =
                     self.inventory.items.iter().find(|item| item.name == *name).and_then(|item| item.disk_bytes);
                 (
-                    format!("Delete {name} for good?"),
+                    boxcraft_i18n::tf!("Delete {name} for good?", "彻底删除 {name}？"),
                     format!(
                         "This frees {} in the Media folder and cannot be undone. No machine uses the file.",
                         size(bytes)
                     ),
-                    "Delete file",
+                    boxcraft_i18n::tr("Delete file"),
                 )
             }
             Confirm::Trash(id) => {
                 let item = trash().find(|item| item.trashed.as_ref().is_some_and(|from| from.machine == *id))?;
                 (
-                    format!("Delete the disk of {} for good?", whose(item)),
+                    boxcraft_i18n::tf!("Delete the disk of {} for good?", "彻底删除 {} 的磁盘？", whose(item)),
                     format!(
                         "This frees {} and cannot be undone. The disk, its snapshots, firmware variables and TPM \
                          state in its Trash folder are deleted.",
                         size(item.disk_bytes)
                     ),
-                    "Delete disk for good",
+                    boxcraft_i18n::tr("Delete disk for good"),
                 )
             }
             Confirm::Kept(id) => {
                 let item = self.inventory.items.iter().find(|item| item.kind.is_disk() && item.machine == Some(*id))?;
                 (
-                    format!("Delete {} for good?", item.name),
+                    boxcraft_i18n::tf!("Delete {} for good?", "彻底删除 {}？", item.name),
                     format!(
                         "This frees {} at once and cannot be undone. The disk, its snapshots, firmware variables and \
                          logs are deleted with the folder.",
@@ -564,18 +591,21 @@ impl Page {
                 let bytes = trash().map(|item| item.disk_bytes.unwrap_or(0)).sum();
                 let kept = self.inventory.items.iter().filter(|item| item.trashed.is_some()).count() - names.len();
                 (
-                    format!("Delete {} from Trash for good?", plural(names.len())),
+                    boxcraft_i18n::tf!("Delete {} from Trash for good?", "从回收站彻底删除 {}？", plural(names.len())),
                     format!(
                         "This frees {} and cannot be undone. The disks belonged to: {}.{}",
                         activity::bytes(bytes),
                         names.join(", "),
                         match kept {
                             0 => String::new(),
-                            1 => " 1 folder that BoxCraft leaves alone stays in Trash.".to_owned(),
-                            kept => format!(" {kept} folders that BoxCraft leaves alone stay in Trash."),
+                            1 => boxcraft_i18n::tr(" 1 folder that BoxCraft leaves alone stays in Trash.").to_owned(),
+                            kept => boxcraft_i18n::tf!(
+                                " {kept} folders that BoxCraft leaves alone stay in Trash.",
+                                " BoxCraft 留下不动的 {kept} 个文件夹会保留在垃圾箱中。"
+                            ),
                         }
                     ),
-                    "Empty Trash",
+                    boxcraft_i18n::tr("Empty Trash"),
                 )
             }
         };
@@ -589,7 +619,10 @@ impl Page {
         let focus = std::mem::take(&mut self.focus_question);
         ui.horizontal_wrapped(|ui| {
             go = action(ui, button, "trash", Variant::DANGER);
-            let stay = Button::new("Cancel").icon(IconId::new("x_circle")).variant(Variant::SECONDARY).show(ui);
+            let stay = Button::new(boxcraft_i18n::tr("Cancel"))
+                .icon(IconId::new("x_circle"))
+                .variant(Variant::SECONDARY)
+                .show(ui);
             // The keyboard lands on the button that deletes nothing.
             if focus {
                 stay.response.request_focus();
@@ -606,14 +639,22 @@ impl Page {
         // move it to a job if a Trash folder ever takes long enough to stall a frame.
         let said = match confirm {
             Confirm::File(name) => match manager.remove_media_file(name, session) {
-                Ok(removed) => format!("Deleted {name}. {} freed.", activity::bytes(removed.freed_bytes)),
+                Ok(removed) => boxcraft_i18n::tf!(
+                    "Deleted {name}. {} freed.",
+                    "已删除 {name}。释放了 {}。",
+                    activity::bytes(removed.freed_bytes)
+                ),
                 Err(error) => error,
             },
             Confirm::Restore(_) => return None,
             Confirm::Kept(id) => {
                 let name = self.selected().map_or_else(|| id.to_string(), |item| item.name.clone());
                 match manager.delete_kept_disk(*id) {
-                    Ok(deleted) => format!("Deleted {name}. {} freed.", activity::bytes(deleted.bytes_freed)),
+                    Ok(deleted) => boxcraft_i18n::tf!(
+                        "Deleted {name}. {} freed.",
+                        "已删除 {name}。释放了 {}。",
+                        activity::bytes(deleted.bytes_freed)
+                    ),
                     Err(error) => error,
                 }
             }
@@ -624,10 +665,19 @@ impl Page {
                         let gone = outcomes.iter().filter(|outcome| outcome.deleted);
                         let freed = gone.clone().map(|outcome| outcome.bytes).sum();
                         let kept: Vec<_> = outcomes.iter().filter_map(|outcome| outcome.reason.clone()).collect();
-                        let mut said =
-                            format!("Deleted {} from Trash. {} freed.", plural(gone.count()), activity::bytes(freed));
+                        let mut said = boxcraft_i18n::tf!(
+                            "Deleted {} from Trash. {} freed.",
+                            "已从回收站删除 {}。释放了 {}。",
+                            plural(gone.count()),
+                            activity::bytes(freed)
+                        );
                         if !kept.is_empty() {
-                            said += &format!(" Kept {}: {}", plural(kept.len()), kept.join(" "));
+                            said += &boxcraft_i18n::tf!(
+                                " Kept {}: {}",
+                                " 已保留 {}: {}",
+                                plural(kept.len()),
+                                kept.join(" ")
+                            );
                         }
                         said
                     }
@@ -650,7 +700,7 @@ impl Page {
         session: &[(MachineId, PathBuf)],
         id: MachineId,
     ) -> Option<Event> {
-        Text::new("Make this disk a machine again?").show(ui);
+        Text::new(boxcraft_i18n::tr("Make this disk a machine again?")).show(ui);
         caption(
             ui,
             "The machine is registered in place, powered off and disconnected from the network. Nothing is \
@@ -662,14 +712,15 @@ impl Page {
         }
         ui.add_space(gaps(ui).inline);
         let focus = std::mem::take(&mut self.focus_question);
-        let field = TextField::new("Machine name", Bind::bound(&mut self.restore_name)).placeholder("Machine name");
+        let field = TextField::new(boxcraft_i18n::tr("Machine name"), Bind::bound(&mut self.restore_name))
+            .placeholder(boxcraft_i18n::tr("Machine name"));
         // The keyboard lands in the name, which is what this question asks for. Enter restores.
         let field = if focus { field.submits().request_focus(FocusRequest::Take) } else { field.submits() };
         let submitted = field.show(ui).submitted;
         let (mut go, mut cancel) = (submitted, false);
         ui.horizontal_wrapped(|ui| {
-            go |= action(ui, "Restore machine", "plus", Variant::PRIMARY);
-            cancel = action(ui, "Cancel", "x_circle", Variant::SECONDARY);
+            go |= action(ui, boxcraft_i18n::tr("Restore machine"), "plus", Variant::PRIMARY);
+            cancel = action(ui, boxcraft_i18n::tr("Cancel"), "x_circle", Variant::SECONDARY);
         });
         if cancel {
             self.confirm = None;
@@ -683,7 +734,12 @@ impl Page {
                 self.refresh(manager, session);
                 Some(Event::Restored(
                     restored.id,
-                    format!("{} is a machine again. {}", restored.name, restored.notes.join(" ")),
+                    boxcraft_i18n::tf!(
+                        "{} is a machine again. {}",
+                        "{} 又成了机器。{}",
+                        restored.name,
+                        restored.notes.join(" ")
+                    ),
                 ))
             }
             Err(error) => Some(Event::Said(error)),
@@ -695,18 +751,18 @@ impl Page {
 /// copied, and a screen reader gets it as the value of a label named Path.
 fn path_line(ui: &mut Ui, path: &std::path::Path) {
     let text = path.display().to_string();
-    SelectableText::new("Path", &text).multiline().show(ui);
+    SelectableText::new(boxcraft_i18n::tr("Path"), &text).multiline().show(ui);
 }
 
 fn plural(count: usize) -> String {
-    if count == 1 { "1 disk".into() } else { format!("{count} disks") }
+    if count == 1 { boxcraft_i18n::tr("1 disk").into() } else { format!("{count} disks") }
 }
 
 /// A red button that also says why when it is off and pointed at. Each caller writes the reason out too.
 fn danger(ui: &mut Ui, label: &'static str, enabled: bool, reason: &str) -> bool {
     let mut button = Button::new(label).icon(IconId::new("trash")).variant(Variant::DANGER).enabled(enabled);
     if !enabled {
-        button = button.tooltip(TooltipSpec::new(label).disabled_text(reason.to_owned()));
+        button = button.tooltip(TooltipSpec::new(label).disabled_text(boxcraft_i18n::tr_str(reason).to_owned()));
     }
     button.show(ui).clicked()
 }
@@ -733,7 +789,8 @@ impl crate::Desktop {
             Some(Event::GoTo(id)) => self.select(Some(id)),
             Some(Event::Reveal(path)) => {
                 self.reveal(path.clone());
-                self.message = format!("Shown in the file manager: {}", path.display());
+                self.message =
+                    boxcraft_i18n::tf!("Shown in the file manager: {}", "在文件管理器中显示：{}", path.display());
             }
             Some(Event::Said(text)) => self.message = text,
             Some(Event::Restored(id, text)) => {
@@ -746,7 +803,7 @@ impl crate::Desktop {
                 self.attach(Some(id), path);
                 // A refusal to save the disc is already in the status line.
                 if self.message.is_empty() {
-                    self.message = format!("{file} chosen for {name}.");
+                    self.message = boxcraft_i18n::tf!("{file} chosen for {name}.", "已为 {name} 选择 {file}。");
                 }
                 let session = self.session_discs();
                 if let Some(page) = &mut self.files {
@@ -791,7 +848,7 @@ fn a_disk_in_trash_is_deleted_only_after_the_question_is_answered() {
     click("Cancel");
     assert!(trash.join("disk.qcow2").is_file());
     click("Delete for good…");
-    click("Delete disk for good");
+    click(boxcraft_i18n::tr("Delete disk for good"));
     assert!(!trash.exists());
     assert!(app.borrow().0.as_ref().expect("desktop").message.contains("Deleted 1 disk"));
 }
@@ -837,7 +894,7 @@ fn a_kept_disk_is_deleted_from_its_row_and_the_totals_follow() {
     };
     click(&id.to_string());
     click("Delete…");
-    click("Cancel");
+    click(boxcraft_i18n::tr("Cancel"));
     assert!(kept.join("disk.qcow2").is_file());
     click("Delete…");
     click("Delete disk");

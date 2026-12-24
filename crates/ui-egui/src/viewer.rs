@@ -101,25 +101,25 @@ impl View {
             .collect();
         // Key presses, not clipboard sharing: nothing in the guest takes part.
         if options.type_text {
-            keys.push(Entry::new("boxcraft.keys.type-clipboard", "Type clipboard text", Choice::TypeText, live));
+            keys.push(Entry::new("boxcraft.keys.type-clipboard", boxcraft_i18n::tr("Type clipboard text"), Choice::TypeText, live));
         }
         let mut view = vec![
-            Entry::new("boxcraft.view.fit", "Fit to window", Choice::Fit, true)
+            Entry::new("boxcraft.view.fit", boxcraft_i18n::tr("Fit to window"), Choice::Fit, true)
                 .mark(Mark::Radio(!self.actual && !self.follow)),
-            Entry::new("boxcraft.view.actual", "Actual size", Choice::Actual, true).mark(Mark::Radio(self.actual)),
+            Entry::new("boxcraft.view.actual", boxcraft_i18n::tr("Actual size"), Choice::Actual, true).mark(Mark::Radio(self.actual)),
         ];
         // QEMU's display and Apple's framework take a size request. Hyper-V shares this console.
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             view.push(
-                Entry::new("boxcraft.view.follow", "Resize guest to window", Choice::Follow, true)
+                Entry::new("boxcraft.view.follow", boxcraft_i18n::tr("Resize guest to window"), Choice::Follow, true)
                     .mark(Mark::Radio(self.follow)),
             );
         }
-        view.push(Entry::new("boxcraft.view.center", "Center display", Choice::Center, self.actual));
+        view.push(Entry::new("boxcraft.view.center", boxcraft_i18n::tr("Center display"), Choice::Center, self.actual));
         if options.terminal == Some(true) {
             view.push(Entry::new(
                 "boxcraft.view.copy-terminal",
-                "Copy serial terminal text",
+                boxcraft_i18n::tr("Copy serial terminal text"),
                 Choice::CopyTerminal,
                 !options.blocked,
             ));
@@ -130,7 +130,7 @@ impl View {
             view.push(
                 Entry::new(
                     "boxcraft.view.hold-pointer",
-                    "Hold pointer in guest",
+                    boxcraft_i18n::tr("Hold pointer in guest"),
                     Choice::HoldPointer,
                     choice && !options.blocked,
                 )
@@ -139,7 +139,7 @@ impl View {
         }
         if let Some(shown) = options.monitor {
             for (head, (id, label)) in
-                [("boxcraft.view.monitor-1", "Monitor 1"), ("boxcraft.view.monitor-2", "Monitor 2")]
+                [("boxcraft.view.monitor-1", boxcraft_i18n::tr("Monitor 1")), ("boxcraft.view.monitor-2", boxcraft_i18n::tr("Monitor 2"))]
                     .into_iter()
                     .enumerate()
             {
@@ -148,22 +148,22 @@ impl View {
                 );
             }
         }
-        let mut menus = vec![("&Console", console.collect()), ("Keys", keys), ("View", view)];
+        let mut menus = vec![(boxcraft_i18n::tr("&Console"), console.collect()), (boxcraft_i18n::tr("Keys"), keys), (boxcraft_i18n::tr("View"), view)];
         if options.optical || options.floppy || options.network || options.balloon || options.paste || options.copy {
             let mut devices = Vec::new();
             if options.optical {
-                devices.push(Entry::new("boxcraft.devices.eject", "Eject installer ISO", Choice::Eject, live));
+                devices.push(Entry::new("boxcraft.devices.eject", boxcraft_i18n::tr("Eject installer ISO"), Choice::Eject, live));
             }
             if options.floppy {
                 devices.push(Entry::new(
                     "boxcraft.devices.floppy-change",
-                    "Change floppy disk…",
+                    boxcraft_i18n::tr("Change floppy disk…"),
                     Choice::Floppy(true),
                     live,
                 ));
                 devices.push(Entry::new(
                     "boxcraft.devices.floppy-eject",
-                    "Eject floppy disk",
+                    boxcraft_i18n::tr("Eject floppy disk"),
                     Choice::Floppy(false),
                     live,
                 ));
@@ -171,19 +171,19 @@ impl View {
             if options.network {
                 devices.push(Entry::new(
                     "boxcraft.devices.connect-network",
-                    "Connect network",
+                    boxcraft_i18n::tr("Connect network"),
                     Choice::Network(true),
                     live,
                 ));
                 devices.push(Entry::new(
                     "boxcraft.devices.disconnect-network",
-                    "Disconnect network",
+                    boxcraft_i18n::tr("Disconnect network"),
                     Choice::Network(false),
                     live,
                 ));
             }
             if let Some(recording) = options.traffic {
-                let label = if recording { "Stop traffic capture" } else { "Start traffic capture" };
+                let label = if recording { boxcraft_i18n::tr("Stop traffic capture") } else { boxcraft_i18n::tr("Start traffic capture") };
                 devices.push(Entry::new(
                     "boxcraft.devices.traffic",
                     label,
@@ -193,10 +193,10 @@ impl View {
             }
             if options.balloon {
                 for (label, percent) in [
-                    ("Guest memory: all", 100),
-                    ("Guest memory: three quarters", 75),
-                    ("Guest memory: half", 50),
-                    ("Guest memory: a quarter", 25),
+                    (boxcraft_i18n::tr("Guest memory: all"), 100),
+                    (boxcraft_i18n::tr("Guest memory: three quarters"), 75),
+                    (boxcraft_i18n::tr("Guest memory: half"), 50),
+                    (boxcraft_i18n::tr("Guest memory: a quarter"), 25),
                 ] {
                     let id = format!("boxcraft.devices.memory-{percent}");
                     devices.push(Entry::new(id, label, Choice::Memory(percent), live));
@@ -205,7 +205,7 @@ impl View {
             if options.paste {
                 devices.push(Entry::new(
                     "boxcraft.devices.paste",
-                    "Send host clipboard text to guest",
+                    boxcraft_i18n::tr("Send host clipboard text to guest"),
                     Choice::Paste,
                     live,
                 ));
@@ -214,12 +214,12 @@ impl View {
                 let enabled = options.copied && !options.blocked;
                 devices.push(Entry::new(
                     "boxcraft.devices.copy",
-                    "Copy guest clipboard text to host",
+                    boxcraft_i18n::tr("Copy guest clipboard text to host"),
                     Choice::Copy,
                     enabled,
                 ));
             }
-            menus.push(("Devices", devices));
+            menus.push((boxcraft_i18n::tr("Devices"), devices));
         }
         menus
     }
@@ -244,7 +244,7 @@ impl View {
                                 item = item.shortcut(commands::host_keys(chord));
                             }
                             if let Some(reason) = cmd.unavailable(options) {
-                                item = item.tooltip(TooltipSpec::new(entry.label).disabled_text(reason));
+                                item = item.tooltip(TooltipSpec::new(entry.label).disabled_text(boxcraft_i18n::tr_str(reason)));
                             }
                         }
                         if item.show(ui).ran {
@@ -255,7 +255,7 @@ impl View {
             })
             .collect();
         // Keep Alt and F10 available to firmware and guest applications during capture.
-        let menu = MenuBar::new("Console menu", titles).in_view(true).keyboard(!options.captured).show(ui);
+        let menu = MenuBar::new(boxcraft_i18n::tr("Console menu"), titles).in_view(true).keyboard(!options.captured).show(ui);
         (menu.open || menu.opened, pick.get())
     }
 

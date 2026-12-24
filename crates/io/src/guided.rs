@@ -249,8 +249,9 @@ pub fn recipe_for(iso: &Path) -> Option<&'static Recipe> {
 
 pub fn media_error() -> String {
     let names: Vec<_> = RECIPES.iter().map(|r| r.name()).collect();
-    format!(
+    boxcraft_i18n::tf!(
         "Guided install requires one of these exact images from Download ISO: {}. Choose manual install for other media.",
+        "引导安装需要使用「下载 ISO」中的以下精确镜像之一：{}。其他介质请选择手动安装。",
         names.join(", ")
     )
 }

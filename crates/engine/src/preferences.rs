@@ -17,6 +17,35 @@ pub struct Preferences {
     pub console: ConsoleInput,
     pub confirmations: Confirmations,
     pub library: LibraryChoice,
+    pub ui: UiPreferences,
+}
+
+/// Display settings for the desktop. `system` follows the OS locale, with `BOXCRAFT_LANG` overriding.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPreferences {
+    pub language: LanguageChoice,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LanguageChoice {
+    #[default]
+    System,
+    En,
+    ZhHans,
+}
+
+impl LanguageChoice {
+    pub const ALL: [Self; 3] = [Self::System, Self::En, Self::ZhHans];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::En => "en",
+            Self::ZhHans => "zh-hans",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -420,10 +449,16 @@ impl PreferenceStore {
     }
 
     /// Check `next`, make it current and save it now. Keys this version does not know stay in the file.
+    /// A failed save leaves the in-memory value unchanged, so callers only ever see a confirmed save.
     pub fn replace(&mut self, next: Preferences) -> Result<(), String> {
         next.validate()?;
+        let previous = self.store.get().clone();
         self.store.set(next);
-        self.store.flush().map_err(|error| format!("Preferences were not saved. {error}"))
+        if let Err(error) = self.store.flush() {
+            self.store.set(previous);
+            return Err(format!("Preferences were not saved. {error}"));
+        }
+        Ok(())
     }
 }
 
@@ -462,6 +497,24 @@ mod tests {
         for kept in ["later = \"kept\"", "[future]", "answer = 42", "# mine"] {
             assert!(saved.contains(kept), "{kept} was dropped from:\n{saved}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_does_not_adopt_the_unsaved_value_and_can_be_retried() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = PreferenceStore::open_at(folder.path());
+        let before = store.get().clone();
+        let next = before.with_text("new_machines.disk_gib", "64").unwrap();
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(store.replace(next.clone()).is_err());
+        assert_eq!(*store.get(), before);
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        store.replace(next).unwrap();
+        assert_eq!(store.get().new_machines.disk_gib, 64);
+        assert_eq!(PreferenceStore::open_at(folder.path()).get().new_machines.disk_gib, 64);
     }
 
     #[test]

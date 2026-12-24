@@ -147,7 +147,7 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
+        let error = crate::platform::decode_output(&output.stderr);
         let line = error.lines().find(|line| !line.trim().is_empty()).unwrap_or("PowerShell failed").trim();
         return Err(io::Error::other(format!("Cannot make the private folder {} ({line})", path.display())));
     }

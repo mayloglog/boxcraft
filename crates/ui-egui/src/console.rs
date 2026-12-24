@@ -266,7 +266,9 @@ impl Running {
                     "Capturing network traffic, up to {}. It can hold passwords and personal data. Keep the file private.",
                     activity::bytes(boxcraft_engine::CAPTURE_LIMIT)
                 ),
-                Ok(_) => "Traffic capture stopped. Machine → Traffic captures lists the files.".into(),
+                Ok(_) => {
+                    boxcraft_i18n::tr("Traffic capture stopped. Machine → Traffic captures lists the files.").into()
+                }
                 Err(error) => error,
             };
             self.traffic.2 = None;
@@ -277,7 +279,7 @@ impl Running {
         }
     }
     pub fn status(&self) -> &'static str {
-        self.status
+        boxcraft_i18n::tr_str(self.status)
     }
     /// Let the window close without the question. A persistent guest outlives it.
     pub fn keep_running(&mut self) {
@@ -538,8 +540,10 @@ impl Running {
                                     // copy. Refuse it whole, once, until the
                                     // clipboard changes.
                                     if self.sync.fallback_prompt().is_none() {
-                                        self.info =
-                                            "The host clipboard text holds a NUL character and was not sent".into();
+                                        self.info = boxcraft_i18n::tr(
+                                            "The host clipboard text holds a NUL character and was not sent",
+                                        )
+                                        .into();
                                     }
                                     self.sync.offer_refused(send);
                                 } else {
@@ -577,8 +581,10 @@ impl Running {
                                 if !self.clipboard_too_large {
                                     self.clipboard_too_large = true;
                                     if !self.show_clipboard_fallback() {
-                                        self.info =
-                                            "The host clipboard text is larger than 64 KiB and was not sent".into();
+                                        self.info = boxcraft_i18n::tr(
+                                            "The host clipboard text is larger than 64 KiB and was not sent",
+                                        )
+                                        .into();
                                     }
                                 }
                             }
@@ -776,8 +782,8 @@ impl Running {
                         self.clipboard_returned = true;
                         self.observe_host_clipboard(ctx);
                         self.info = match self.sync.fallback_prompt() {
-                            Some(prompt) => format!("{m}. {prompt}"),
-                            None => m,
+                            Some(prompt) => format!("{}. {prompt}", boxcraft_i18n::tr_str(&m)),
+                            None => boxcraft_i18n::tr_str(&m).to_owned(),
                         };
                     } else {
                         self.info = m;
@@ -898,7 +904,8 @@ impl Running {
             match done.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
                 message => {
-                    self.info = message.unwrap_or_else(|_| "The request stopped unexpectedly".into());
+                    self.info =
+                        message.unwrap_or_else(|_| boxcraft_i18n::tr("The request stopped unexpectedly").into());
                     self.sending = None;
                 }
             }
@@ -909,7 +916,7 @@ impl Running {
             if self.status != "Running" {
                 let _ = console.send(Control::Key(SHIFT, false));
                 self.typing = None;
-                self.info = "Typing stopped because the guest is not running.".into();
+                self.info = boxcraft_i18n::tr("Typing stopped because the guest is not running.").into();
             } else if sent.elapsed() >= Duration::from_millis(20) {
                 // Hyper-V's keyboard takes about 50 key events a second. Sending no faster keeps Stop prompt.
                 if let Some(&(sym, down)) = typing.keys.front()
@@ -919,7 +926,11 @@ impl Running {
                 }
                 typing.sent = Some(Instant::now());
                 if typing.keys.is_empty() {
-                    self.info = format!("Typed {} characters into the guest as US keyboard keys.", typing.characters);
+                    self.info = boxcraft_i18n::tf!(
+                        "Typed {} characters into the guest as US keyboard keys.",
+                        "已按照美国键盘键向客户机输入 {} 个字符。",
+                        typing.characters
+                    );
                     self.typing = None;
                 }
             }
@@ -992,7 +1003,7 @@ impl Running {
             Ok(dest)
         })();
         self.info = match result {
-            Ok(path) => format!("Saved {}", path.display()),
+            Ok(path) => boxcraft_i18n::tf!("Saved {}", "已保存 {}", path.display()),
             Err(e) => e.to_string(),
         };
     }
@@ -1032,7 +1043,7 @@ impl Running {
             Command::Monitor => self.show_monitor(usize::from(self.monitor == Some(0))),
             Command::Shutdown => {
                 if self.dispatch(Control::Shutdown) {
-                    self.info = "Shutdown requested. Guest support is required.".into();
+                    self.info = boxcraft_i18n::tr("Shutdown requested. Guest support is required.").into();
                 }
             }
             Command::Suspend => self.suspend_request = true,
@@ -1046,16 +1057,20 @@ impl Running {
         let Some((path, dest)) = &mut self.transfer else { return };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let needs = if cfg!(target_os = "windows") {
-            "The guest must run Hyper-V's file copy daemon, and the file keeps its name."
+            boxcraft_i18n::tr("The guest must run Hyper-V's file copy daemon, and the file keeps its name.")
         } else {
-            "The guest must run qemu-guest-agent."
+            boxcraft_i18n::tr("The guest must run qemu-guest-agent.")
         };
-        Text::new(format!("Send {name} to a new path in the guest. {needs}")).show(ui);
+        Text::new(boxcraft_i18n::tf!(
+            "Send {name} to a new path in the guest. {needs}",
+            "将 {name} 发送到客户端的新路径。{needs}"
+        ))
+        .show(ui);
         let (mut send, mut cancel) = (false, false);
         ui.horizontal(|ui| {
-            TextField::new("Guest path", Bind::bound(dest)).placeholder("Guest path").show(ui);
-            send = action(ui, "Send file", "check", Variant::PRIMARY);
-            cancel = action(ui, "Cancel", "x_circle", Variant::SECONDARY);
+            TextField::new("Guest path", Bind::bound(dest)).placeholder(boxcraft_i18n::tr("Guest path")).show(ui);
+            send = action(ui, boxcraft_i18n::tr("Send file"), "check", Variant::PRIMARY);
+            cancel = action(ui, boxcraft_i18n::tr("Cancel"), "x_circle", Variant::SECONDARY);
         });
         if send
             && cfg!(target_os = "windows")
@@ -1063,7 +1078,7 @@ impl Running {
         {
             // Hyper-V copies through the console's own helper, which reports the outcome as a notice.
             let sent = self.session.console().map_or(Ok(()), |console| console.send_file(&path, &dest));
-            self.info = sent.map_or_else(|e| e, |()| "Sending the file to the guest…".into());
+            self.info = sent.map_or_else(|e| e, |()| boxcraft_i18n::tr("Sending the file to the guest…").into());
         } else if send && let Some((path, dest)) = self.transfer.take() {
             let (sender, done) = mpsc::channel();
             let (library, id, ctx) = (library.to_owned(), self.id, ui.ctx().clone());
@@ -1071,11 +1086,14 @@ impl Running {
                 let result = Manager::open(Some(library))
                     .map_err(|e| e.to_string())
                     .and_then(|manager| manager.send_file(id, &path, &dest));
-                let _ = sender.send(result.map_or_else(|e| e, |bytes| format!("Sent {bytes} bytes to {dest}")));
+                let _ = sender.send(result.map_or_else(
+                    |e| e,
+                    |bytes| boxcraft_i18n::tf!("Sent {bytes} bytes to {dest}", "已向 {dest} 发送 {bytes} 字节"),
+                ));
                 ctx.request_repaint();
             });
             self.sending = Some(done);
-            self.info = "Sending the file to the guest…".into();
+            self.info = boxcraft_i18n::tr("Sending the file to the guest…").into();
         } else if cancel {
             self.transfer = None;
         }
@@ -1087,8 +1105,13 @@ impl Running {
         let (mut start, mut stop) = (false, false);
         if typing.sent.is_some() {
             ui.horizontal(|ui| {
-                Text::new(format!("Typing into the guest. {} key events left.", typing.keys.len())).show(ui);
-                stop = action(ui, "Stop typing", "x_circle", Variant::SECONDARY);
+                Text::new(boxcraft_i18n::tf!(
+                    "Typing into the guest. {} key events left.",
+                    "正在向客户机输入。{} 个按键事件剩余。",
+                    typing.keys.len()
+                ))
+                .show(ui);
+                stop = action(ui, boxcraft_i18n::tr("Stop typing"), "x_circle", Variant::SECONDARY);
             });
         } else {
             Text::new(format!(
@@ -1097,8 +1120,8 @@ impl Running {
             ))
             .show(ui);
             ui.horizontal(|ui| {
-                start = action(ui, "Type text", "keyboard", Variant::PRIMARY);
-                stop = action(ui, "Cancel", "x_circle", Variant::SECONDARY);
+                start = action(ui, boxcraft_i18n::tr("Type text"), "keyboard", Variant::PRIMARY);
+                stop = action(ui, boxcraft_i18n::tr("Cancel"), "x_circle", Variant::SECONDARY);
             });
         }
         if start {
@@ -1111,7 +1134,7 @@ impl Running {
     fn stop_typing(&mut self) {
         if self.typing.take().is_some_and(|typing| typing.sent.is_some()) {
             self.send(Control::Key(SHIFT, false));
-            self.info = "Typing stopped.".into();
+            self.info = boxcraft_i18n::tr("Typing stopped.").into();
         }
     }
 
@@ -1132,7 +1155,9 @@ impl Running {
                         Err(e) => self.info = e,
                     }
                 }
-                Err(e) => self.info = format!("Cannot read the host clipboard ({e})"),
+                Err(e) => {
+                    self.info = boxcraft_i18n::tf!("Cannot read the host clipboard ({e})", "无法读取主机剪贴板 ({e})")
+                }
             },
             Choice::Memory(percent) => {
                 let (sender, done) = mpsc::channel();
@@ -1143,7 +1168,7 @@ impl Running {
                         // At most 16777216 MiB, so the product fits.
                         let target = (size * percent / 100).max(boxcraft_engine::balloon_floor_mib(size));
                         manager.set_memory(id, target).map(|actual| {
-                            format!("Guest memory target {target} MiB. The guest holds {actual} MiB now and follows over the next seconds if it has the virtio balloon driver.")
+                            boxcraft_i18n::tf!("Guest memory target {target} MiB. The guest holds {actual} MiB now and follows over the next seconds if it has the virtio balloon driver.", "客户机内存目标 {target} MiB。客户机现在占有 {actual} MiB，如果有 virtio 风球驱动，将在接下来的几秒内跟随调整。")
                         })
                     });
                     let _ = sender.send(result.unwrap_or_else(|e| e));
@@ -1199,16 +1224,20 @@ impl Running {
                             Err(e) => e,
                         }
                     }
-                    Err(e) => format!("Cannot read the host clipboard ({e})"),
+                    Err(e) => boxcraft_i18n::tf!("Cannot read the host clipboard ({e})", "无法读取主机剪贴板 ({e})"),
                 };
             }
             Choice::CopyTerminal => {
                 let text = self.serial.text();
                 self.info = match host_clipboard().write_text(&text) {
                     Ok(_) => {
-                        format!("Copied {} lines of the serial terminal to the host clipboard.", text.lines().count())
+                        boxcraft_i18n::tf!(
+                            "Copied {} lines of the serial terminal to the host clipboard.",
+                            "已将 {} 行串口终端内容复制到主机剪贴板。",
+                            text.lines().count()
+                        )
                     }
-                    Err(e) => format!("Cannot write the host clipboard ({e})"),
+                    Err(e) => boxcraft_i18n::tf!("Cannot write the host clipboard ({e})", "无法写入主机剪贴板 ({e})"),
                 };
             }
             Choice::Copy => {
@@ -1262,7 +1291,9 @@ impl Running {
             std::thread::spawn(move || {
                 let result =
                     Manager::open(Some(library)).map_err(|e| e.to_string()).and_then(|manager| manager.sync_time(id));
-                let _ = sender.send(result.map_or_else(|e| e, |()| "Guest clock set from this computer.".into()));
+                let _ = sender.send(
+                    result.map_or_else(|e| e, |()| boxcraft_i18n::tr("Guest clock set from this computer.").into()),
+                );
                 ctx.request_repaint();
             });
             self.sending = Some(done);
@@ -1287,9 +1318,9 @@ impl Running {
         }
         let disk = self.session.has_disk();
         let mode = if self.session.installing() {
-            "Guided install"
+            boxcraft_i18n::tr("Guided install")
         } else if disk {
-            "Virtual disk"
+            boxcraft_i18n::tr("Virtual disk")
         } else {
             "Live ISO"
         };
@@ -1381,9 +1412,14 @@ impl Running {
                             Text::new(self.name.clone()).role(TypeRole::Heading).elide(Elide::End).show(ui);
                         });
                     }
-                    Badge::new(self.status).show(ui);
+                    Badge::new(boxcraft_i18n::tr_str(self.status)).show(ui);
                     if let Some(capture) = &self.traffic.1 {
-                        Badge::new(format!("Capturing traffic · {}", activity::bytes(capture.bytes))).show(ui);
+                        Badge::new(boxcraft_i18n::tf!(
+                            "Capturing traffic · {}",
+                            "正在捕获流量 · {}",
+                            activity::bytes(capture.bytes)
+                        ))
+                        .show(ui);
                     }
                     if width >= 760. {
                         caption(ui, &format!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60));
@@ -1403,15 +1439,15 @@ impl Running {
                 if self.closing || self.confirm.is_some() {
                     let reset = self.confirm == Some(Control::Reset);
                     let label = if self.closing && disk {
-                        "Close BoxCraft? Cutting power can damage the guest disk."
+                        boxcraft_i18n::tr("Close BoxCraft? Cutting power can damage the guest disk.")
                     } else if self.closing {
-                        "Close BoxCraft and power off this guest? All live changes will be lost."
+                        boxcraft_i18n::tr("Close BoxCraft and power off this guest? All live changes will be lost.")
                     } else if reset {
-                        "Reset the guest now? Unsaved work will be lost."
+                        boxcraft_i18n::tr("Reset the guest now? Unsaved work will be lost.")
                     } else if disk {
-                        "Cut power? Unsaved work will be lost and the guest disk may be damaged."
+                        boxcraft_i18n::tr("Cut power? Unsaved work will be lost and the guest disk may be damaged.")
                     } else {
-                        "Cut power to this guest? All live changes will be lost."
+                        boxcraft_i18n::tr("Cut power to this guest? All live changes will be lost.")
                     };
                     let compact = ui.available_width() < 880.;
                     let warning = |ui: &mut Ui| {
@@ -1419,16 +1455,24 @@ impl Running {
                         Text::new(label).show(ui);
                     };
                     let mut buttons = |ui: &mut Ui| {
-                        if self.closing && persistent && action(ui, "Keep running", "play", Variant::PRIMARY) {
+                        if self.closing
+                            && persistent
+                            && action(ui, boxcraft_i18n::tr("Keep running"), "play", Variant::PRIMARY)
+                        {
                             self.closing = false;
                             self.exit_after_stop = true;
                             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                         }
-                        if action(ui, "Cancel", "x_circle", Variant::SECONDARY) {
+                        if action(ui, boxcraft_i18n::tr("Cancel"), "x_circle", Variant::SECONDARY) {
                             self.closing = false;
                             self.confirm = None;
                         }
-                        if action(ui, if reset { "Reset now" } else { "Power off now" }, "square", Variant::DANGER) {
+                        if action(
+                            ui,
+                            if reset { boxcraft_i18n::tr("Reset now") } else { boxcraft_i18n::tr("Power off now") },
+                            "square",
+                            Variant::DANGER,
+                        ) {
                             if reset {
                                 self.send(Control::Reset)
                             } else {
@@ -1447,8 +1491,9 @@ impl Running {
                     } else {
                         // One row as tall as its buttons, so the question sits on their centre line, with
                         // room between the question and Cancel.
-                        let mut cancel =
-                            Button::new("Cancel").icon(IconId::new("x_circle")).variant(Variant::SECONDARY);
+                        let mut cancel = Button::new(boxcraft_i18n::tr("Cancel"))
+                            .icon(IconId::new("x_circle"))
+                            .variant(Variant::SECONDARY);
                         let height = cancel.measure_in(ui, craft_behavior::Proposal::Ideal).y;
                         let row = egui::vec2(ui.available_width(), height);
                         ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1478,45 +1523,45 @@ impl Running {
                     let width = ui.available_width();
                     if let Some(address) = &self.exposed {
                         Icon::new(IconId::new("warning").into()).show(ui);
-                        Text::new(format!("Remote display on {address}")).show(ui);
+                        Text::new(boxcraft_i18n::tf!("Remote display on {address}", "{address} 上的远程显示")).show(ui);
                         Divider::vertical().show(ui);
                     }
                     Icon::new(IconId::new("keyboard").into()).show(ui);
                     let hint = if self.confirm.is_some() || self.closing || self.transfer.is_some() || self.typing.is_some() {
-                        "Esc to cancel"
+                        boxcraft_i18n::tr("Esc to cancel")
                     } else if paused {
-                        "Paused  ·  Ctrl+P to resume"
+                        boxcraft_i18n::tr("Paused  ·  Ctrl+P to resume")
                     } else if terminal && !self.serial.connected() {
-                        "The serial terminal is not connected"
+                        boxcraft_i18n::tr("The serial terminal is not connected")
                     } else if terminal && self.captured {
-                        "Serial terminal has input  ·  Ctrl+Alt to release"
+                        boxcraft_i18n::tr("Serial terminal has input  ·  Ctrl+Alt to release")
                     } else if terminal && self.rules.click_captures {
-                        "Click or Ctrl+G to type in the serial terminal"
+                        boxcraft_i18n::tr("Click or Ctrl+G to type in the serial terminal")
                     } else if terminal {
-                        "Ctrl+G to type in the serial terminal"
+                        boxcraft_i18n::tr("Ctrl+G to type in the serial terminal")
                     } else if self.captured && self.relative() {
-                        "Guest has input and the pointer  ·  Ctrl+Alt to release"
+                        boxcraft_i18n::tr("Guest has input and the pointer  ·  Ctrl+Alt to release")
                     } else if self.captured {
-                        "Guest has input  ·  Ctrl+Alt to release"
+                        boxcraft_i18n::tr("Guest has input  ·  Ctrl+Alt to release")
                     } else if !self.rules.click_captures {
-                        "Ctrl+G to send input"
+                        boxcraft_i18n::tr("Ctrl+G to send input")
                     } else if view.actual() {
-                        "Click to enter   ·   Middle-drag to pan"
+                        boxcraft_i18n::tr("Click to enter   ·   Middle-drag to pan")
                     } else {
-                        "Click or Ctrl+G to send input"
+                        boxcraft_i18n::tr("Click or Ctrl+G to send input")
                     };
                     Text::new(commands::host_keys(hint)).show(ui);
                     if !terminal && let Some(frame) = self.frame.as_ref() {
                         Divider::vertical().show(ui);
                         let scale = if view.actual() {
-                            "Actual size"
+                            boxcraft_i18n::tr("Actual size")
                         } else if view.follow() {
-                            "Resize guest"
+                            boxcraft_i18n::tr("Resize guest")
                         } else {
-                            "Fit"
+                            boxcraft_i18n::tr("Fit")
                         };
                         let engine = if self.session.emulated() {
-                            "Software emulation (slow)"
+                            boxcraft_i18n::tr("Software emulation (slow)")
                         } else if self.session.hypervisor_qemu()
                             || (cfg!(target_os = "macos") && self.session.persistent())
                         {
@@ -1530,7 +1575,7 @@ impl Running {
                             "KVM"
                         };
                         let network = match (self.session.online(), self.session.notice()) {
-                            (false, _) => "Offline",
+                            (false, _) => boxcraft_i18n::tr("Offline"),
                             (true, Some(_)) => "NAT without DNS",
                             (true, None) => "NAT",
                         };
@@ -1541,7 +1586,7 @@ impl Running {
                         } else {
                             "F10 menus   ·   F11 full screen"
                         };
-                        let shown = self.monitor.map_or(String::new(), |head| format!("Monitor {}   ·   ", head + 1));
+                        let shown = self.monitor.map_or(String::new(), |head| boxcraft_i18n::tf!("Monitor {}   ·   ", "显示器 {} ·   ", head + 1));
                         let description = if width >= 865. {
                             format!(
                                 "{shown}{} × {}    ·    {scale}    ·    {engine}    ·    {mode}    ·    {network}    ·    {keys}",
@@ -1578,7 +1623,7 @@ impl Running {
                 let height = ui.available_height();
                 ui.vertical_centered(|ui| {
                     ui.add_space(height * 0.5);
-                    Text::new("Connecting to the display…").show(ui);
+                    Text::new(boxcraft_i18n::tr("Connecting to the display…")).show(ui);
                 });
                 return;
             };
@@ -1613,7 +1658,7 @@ impl Running {
                 ui.add_space((area.height() * 0.5 - 17.).max(0.));
                 if self.confirm.is_none() && !self.closing {
                     ui.vertical_centered(|ui| {
-                        if action(ui, "Resume guest", "play", Variant::PRIMARY) {
+                        if action(ui, boxcraft_i18n::tr("Resume guest"), "play", Variant::PRIMARY) {
                             self.send(Control::Resume);
                         }
                     });
@@ -1663,7 +1708,9 @@ impl Running {
         let target = egui::Id::unique(("serial terminal", self.id));
         if self.captured {
             let region = ui.interact(area, target, egui::Sense::focusable_noninteractive());
-            region.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Serial terminal input"));
+            region.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Terminal, true, boxcraft_i18n::tr("Serial terminal input"))
+            });
             if !region.has_focus() {
                 region.request_focus();
             }

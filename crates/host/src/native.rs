@@ -99,8 +99,21 @@ fn run(action: &str) -> Result<(), String> {
     Err(reason(&output.stderr))
 }
 
+/// Decode a helper's output as UTF-8, falling back to Windows' ANSI code page (GBK on Chinese
+/// Windows) when PowerShell wrote a localized error in the system encoding.
+#[cfg(target_os = "windows")]
+pub(crate) fn decode_output(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
+    }
+}
+
 /// What the helper said on its first line, such as a missing virtualization entitlement.
 fn reason(stderr: &[u8]) -> String {
+    #[cfg(target_os = "windows")]
+    let detail = decode_output(stderr);
+    #[cfg(not(target_os = "windows"))]
     let detail = String::from_utf8_lossy(stderr);
     let reason = detail.lines().find(|s| !s.trim().is_empty()).unwrap_or("Host check failed");
     format!("{BACKEND} · {}", reason.chars().take(220).collect::<String>())

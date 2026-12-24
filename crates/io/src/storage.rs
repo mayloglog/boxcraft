@@ -895,8 +895,9 @@ mod platform {
 
     pub fn free_space(root: &Path, required: u64) -> Result<(), Error> {
         if os::free_bytes(root)? < required {
-            return Err(Error::Disk(format!(
+            return Err(Error::Disk(boxcraft_i18n::tf!(
                 "Free at least {} MiB on the library filesystem before this operation",
+                "此操作前请在虚拟机库所在文件系统留出至少 {} MiB 空间",
                 required.div_ceil(1024 * 1024)
             )));
         }

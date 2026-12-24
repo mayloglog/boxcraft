@@ -125,7 +125,7 @@ impl Here {
         match self {
             Self::Used | Self::Unused => None,
             Self::Instead(given) => {
-                Some(format!("On this computer this machine gets {given}, whatever is saved here."))
+                Some(boxcraft_i18n::tf!("On this computer this machine gets {given}, whatever is saved here.", "此计算机上该虚拟机使用{given}，忽略此处保存的值。", given = boxcraft_i18n::tr_str(given)))
             }
             Self::Refused => Some(
                 "This computer cannot give a QEMU guest this yet, and the machine does not start from its disk while it is on."
@@ -224,7 +224,7 @@ fn allowed(value: bool) -> String {
 }
 
 fn none_or(text: &str) -> String {
-    if text.is_empty() { "None".into() } else { text.into() }
+    if text.is_empty() { boxcraft_i18n::tr("None").into() } else { text.into() }
 }
 
 fn memory(mib: u32) -> String {
@@ -261,7 +261,9 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
     let emulated_x86 =
         runner == Runner::Qemu && crate::emulates(c) && c.architecture.resolved() == crate::Architecture::X86_64;
     let sockets = match c.cpus.checked_div(c.processor.sockets) {
-        Some(cores) if c.processor.sockets > 1 => format!("{}, with {cores} cores each", c.processor.sockets),
+        Some(cores) if c.processor.sockets > 1 => {
+            boxcraft_i18n::tf!("{}, with {cores} cores each", "{}，每路 {cores} 核", c.processor.sockets, cores = cores)
+        }
         _ => c.processor.sockets.to_string(),
     };
     vec![
@@ -327,7 +329,11 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Guest agent channel",
             match c.guest_agent {
                 Some(choice) => on(choice),
-                None => format!("Automatic ({})", on(agent_by_default(&c.guest)).to_lowercase()),
+                None => boxcraft_i18n::tf!(
+                    "Automatic ({on})",
+                    "自动（{on}）",
+                    on = boxcraft_i18n::tr_str(&on(agent_by_default(&c.guest))).to_lowercase()
+                ),
             },
             "A channel to the guest agent, which guest details, file transfer and time sync need. Automatic follows the Guest OS label.",
             Devices,
@@ -497,8 +503,16 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Secure Boot",
             // Whose keys are enrolled is read from the variables template the setting starts from.
             match boxcraft_host::secure_boot_microsoft(c) {
-                Some(true) => format!("{}, with Microsoft's keys enrolled", c.secure_boot.label()),
-                Some(false) => format!("{}, with keys enrolled that are not Microsoft's", c.secure_boot.label()),
+                Some(true) => boxcraft_i18n::tf!(
+                    "{}, with Microsoft's keys enrolled",
+                    "{}，已注册 Microsoft 密钥",
+                    boxcraft_i18n::tr(c.secure_boot.label())
+                ),
+                Some(false) => boxcraft_i18n::tf!(
+                    "{}, with keys enrolled that are not Microsoft's",
+                    "{}，已注册非 Microsoft 密钥",
+                    boxcraft_i18n::tr(c.secure_boot.label())
+                ),
                 None => c.secure_boot.label().into(),
             },
             "Whether the firmware refuses boot loaders that are not signed. It needs UEFI.",
@@ -550,7 +564,11 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Disk capacity",
             match &machine.disk {
                 Some(_) => format!("{} GiB", c.disk_gib),
-                None => format!("{} GiB planned, no disk created yet", c.disk_gib),
+                None => boxcraft_i18n::tf!(
+                    "{} GiB planned, no disk created yet",
+                    "{} GiB（计划容量，尚未创建磁盘）",
+                    c.disk_gib
+                ),
             },
             "The size the guest sees. The file on this computer grows only as the guest writes to it.",
             Storage,
@@ -603,7 +621,7 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Hold packets",
             match c.network_delay_ms {
                 0 => "Off".into(),
-                ms => format!("Every {ms} ms"),
+                ms => boxcraft_i18n::tf!("Every {ms} ms", "每 {ms} 毫秒", ms = ms),
             },
             "Holds the guest's network packets and releases them together, to try software on a slow connection.",
             Network,
@@ -618,7 +636,13 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
                     .iter()
                     .map(|f| {
                         let protocol = f.protocol.to_string().to_uppercase();
-                        format!("{protocol} port {} on this computer to guest port {}", f.host_port, f.guest_port)
+                        boxcraft_i18n::tf!(
+                            "{protocol} port {host} on this computer to guest port {guest}",
+                            "{protocol} 端口 {host} 转发到客户机端口 {guest}",
+                            protocol = protocol,
+                            host = f.host_port,
+                            guest = f.guest_port
+                        )
                     })
                     .collect(),
             ),
@@ -634,7 +658,13 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
                     .shares
                     .iter()
                     .map(|s| {
-                        format!("{} ({}) as “{}”", s.path, if s.read_only { "read-only" } else { "writable" }, s.tag)
+                        boxcraft_i18n::tf!(
+                            "{} ({}) as “{}”",
+                            "{}（{}）作为“{}”",
+                            s.path,
+                            boxcraft_i18n::tr(if s.read_only { "read-only" } else { "writable" }),
+                            s.tag
+                        )
                     })
                     .collect(),
             ),
@@ -648,9 +678,18 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             match &c.remote_display {
                 None => "Off".into(),
                 Some(remote) if remote.exposed() => {
-                    format!("On, port {} at {}, which other computers can reach", remote.port, remote.address())
+                    boxcraft_i18n::tf!(
+                        "On, port {port} at {address}, which other computers can reach",
+                        "开，端口 {port}，地址 {address}，其他电脑可访问",
+                        port = remote.port,
+                        address = remote.address()
+                    )
                 }
-                Some(remote) => format!("On, port {}, for this computer only", remote.port),
+                Some(remote) => boxcraft_i18n::tf!(
+                    "On, port {port}, for this computer only",
+                    "开，端口 {port}，仅限本机",
+                    port = remote.port
+                ),
             },
             "Lets a VNC program see and control the guest's screen while it runs. The protection is weak.",
             RemoteDisplay,
@@ -661,7 +700,7 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Automatic snapshots",
             match c.auto_snapshots {
                 0 => "Off".into(),
-                keep => format!("Keeps the newest {keep}"),
+                keep => boxcraft_i18n::tf!("Keeps the newest {keep}", "保留最新 {keep} 个", keep = keep),
             },
             "A snapshot taken before each start from disk, so a bad change can be undone.",
             Snapshots,

@@ -10,6 +10,19 @@ use egui::Ui;
 pub const UPDATE_APP: craft_update::App =
     craft_update::App::new("boxcraft", "BoxCraft", "Virtual machines on your own hypervisor", "storytold/boxcraft");
 
+/// BoxCraft as its releases and installers know it, in the active UI language.
+pub fn update_app() -> craft_update::App {
+    craft_update::App::new(
+        "boxcraft",
+        "BoxCraft",
+        boxcraft_i18n::tr("Virtual machines on your own hypervisor"),
+        "storytold/boxcraft",
+    )
+}
+
+/// The active-language app identity, resolved once after the UI locale is initialised.
+static UPDATE_APP_ACTIVE: std::sync::LazyLock<craft_update::App> = std::sync::LazyLock::new(update_app);
+
 /// The version this build reports to the check.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -36,7 +49,7 @@ pub(super) struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        let updater = Updater::new(&UPDATE_APP, VERSION);
+        let updater = Updater::new(&UPDATE_APP_ACTIVE, VERSION);
         // A test's check is counted, not sent, and no launcher file of this computer decides it. The
         // offscreen walk keeps the real check, so its captures show what the app shows.
         #[cfg(test)]
@@ -70,7 +83,7 @@ impl Updates {
     /// Isolated update state for a nightly profile: checks and stable pins/paths stay disabled
     /// and any update outcome records are scoped inside `profile_root`.
     pub(super) fn nightly(profile_root: &std::path::Path, version: &str) -> Self {
-        let updater = Updater::new(&UPDATE_APP, version)
+        let updater = Updater::new(&UPDATE_APP_ACTIVE, version)
             .with_checks_enabled(false)
             .with_paths(craft_update::Paths::under(profile_root))
             .with_pins_path(profile_root.join("update-pins.json"));
@@ -133,7 +146,7 @@ impl Updates {
                 self.result = Some(id);
             }
             if let Some(dialog) = self.result.and_then(|id| self.dialogs.get_mut_by_id::<UpdateCheckDialog>(id)) {
-                dialog.set_app(&UPDATE_APP);
+                dialog.set_app(&UPDATE_APP_ACTIVE);
                 dialog.set_status(self.updater.status().clone());
             }
         } else if let Some(id) = self.result.take() {

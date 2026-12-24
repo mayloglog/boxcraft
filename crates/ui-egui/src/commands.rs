@@ -68,22 +68,22 @@ impl Command {
     pub(super) fn label(self, options: Options) -> &'static str {
         match self {
             Manager => "Manager",
-            Capture => "Send input to guest",
-            Pause if options.paused => "Resume",
-            Pause => "Pause",
+            Capture => boxcraft_i18n::tr("Send input to guest"),
+            Pause if options.paused => boxcraft_i18n::tr("Resume"),
+            Pause => boxcraft_i18n::tr("Pause"),
             SecureAttention => "Ctrl+Alt+Del",
-            Screenshot => "Screenshot",
-            FullScreen if options.fullscreen => "Window",
-            FullScreen => "Full screen",
-            Monitor if options.monitor == Some(1) => "Show monitor 1",
-            Monitor => "Show monitor 2",
-            Terminal if options.terminal == Some(true) => "Show display",
-            Terminal => "Serial terminal",
-            Shutdown => "Shut down",
-            Suspend => "Suspend",
+            Screenshot => boxcraft_i18n::tr("Screenshot"),
+            FullScreen if options.fullscreen => boxcraft_i18n::tr("Window"),
+            FullScreen => boxcraft_i18n::tr("Full screen"),
+            Monitor if options.monitor == Some(1) => boxcraft_i18n::tr("Show monitor 1"),
+            Monitor => boxcraft_i18n::tr("Show monitor 2"),
+            Terminal if options.terminal == Some(true) => boxcraft_i18n::tr("Show display"),
+            Terminal => boxcraft_i18n::tr("Serial terminal"),
+            Shutdown => boxcraft_i18n::tr("Shut down"),
+            Suspend => boxcraft_i18n::tr("Suspend"),
             // These two ask before they act, as the same items of the Machine menu do.
-            Reset => "Reset…",
-            PowerOff => "Power off…",
+            Reset => boxcraft_i18n::tr("Reset…"),
+            PowerOff => boxcraft_i18n::tr("Power off…"),
         }
     }
 
@@ -93,13 +93,19 @@ impl Command {
             return None;
         }
         Some(match self {
-            _ if options.blocked => "Answer the question above first.",
-            Suspend if !options.suspend => "Only a guest that runs from a disk in the background can be suspended.",
-            Monitor => "This guest has one monitor.",
-            Terminal => "Set the machine's serial port to Socket in Settings, then start it from disk again.",
-            Screenshot => "The guest has not drawn anything yet.",
-            SecureAttention | Shutdown | Reset | Capture if options.paused => "Resume the guest first.",
-            _ => "The guest is still starting.",
+            _ if options.blocked => boxcraft_i18n::tr("Answer the question above first."),
+            Suspend if !options.suspend => {
+                boxcraft_i18n::tr("Only a guest that runs from a disk in the background can be suspended.")
+            }
+            Monitor => boxcraft_i18n::tr("This guest has one monitor."),
+            Terminal => {
+                boxcraft_i18n::tr("Set the machine's serial port to Socket in Settings, then start it from disk again.")
+            }
+            Screenshot => boxcraft_i18n::tr("The guest has not drawn anything yet."),
+            SecureAttention | Shutdown | Reset | Capture if options.paused => {
+                boxcraft_i18n::tr("Resume the guest first.")
+            }
+            _ => boxcraft_i18n::tr("The guest is still starting."),
         })
     }
 
@@ -199,7 +205,7 @@ impl Command {
             None => label.to_owned(),
         };
         let hint = match self.unavailable(options) {
-            Some(reason) => TooltipSpec::new(hint).disabled_text(reason),
+            Some(reason) => TooltipSpec::new(hint).disabled_text(boxcraft_i18n::tr_str(reason)),
             None => TooltipSpec::new(hint),
         };
         if compact {
@@ -384,12 +390,12 @@ fn host_keys_on(pc: &str, mac: bool) -> String {
 fn console_hints_name_the_keys_of_the_host_keyboard() {
     assert_eq!(host_keys_on("Click or Ctrl+G to send input", true), "Click or Control+G to send input");
     assert_eq!(
-        host_keys_on("Guest has input  ·  Ctrl+Alt to release", true),
-        "Guest has input  ·  Control+Option to release"
+        host_keys_on(boxcraft_i18n::tr("Guest has input  ·  Ctrl+Alt to release"), true),
+        boxcraft_i18n::tr("Guest has input  ·  Control+Option to release")
     );
     assert_eq!(host_keys_on("Ctrl+Del", true), "Control+Fn+Delete");
     assert_eq!(host_keys_on("Ctrl+Shift+S", true), "Control+Shift+S");
-    for hint in ["Ctrl+Alt to release", "Ctrl+Del", "F11"] {
+    for hint in [boxcraft_i18n::tr("Ctrl+Alt to release"), "Ctrl+Del", "F11"] {
         assert_eq!(host_keys_on(hint, false), hint);
     }
     // Every console shortcut is shown through this, so none names a key a Mac keyboard lacks.

@@ -21,7 +21,7 @@ impl Row {
     fn read(&self) -> Result<Forward, String> {
         format!("{}:{}:{}", self.protocol, self.host.trim(), self.guest.trim())
             .parse::<Forward>()
-            .map_err(|_| "Enter a host port from 1024 to 65535 and a guest port from 1 to 65535.".into())
+            .map_err(|_| boxcraft_i18n::tr("Enter a host port from 1024 to 65535 and a guest port from 1 to 65535.").into())
     }
 
     fn show(&mut self, ui: &mut Ui) -> bool {
@@ -38,10 +38,10 @@ impl Row {
                 }
             }
             Text::new("127.0.0.1").show(ui);
-            port(ui, "Host port", &mut self.host);
+            port(ui, boxcraft_i18n::tr("Host port"), &mut self.host);
             Text::new("→").show(ui);
-            port(ui, "Guest port", &mut self.guest);
-            action(ui, "Remove", "trash", Variant::GHOST)
+            port(ui, boxcraft_i18n::tr("Guest port"), &mut self.guest);
+            action(ui, boxcraft_i18n::tr("Remove"), "trash", Variant::GHOST)
         })
         .inner
     }
@@ -68,24 +68,24 @@ impl Rules {
     }
 
     fn read(&self) -> Result<Vec<Forward>, String> {
-        self.rows.iter().enumerate().map(|(n, row)| row.read().map_err(|e| format!("Rule {}. {e}", n + 1))).collect()
+        self.rows.iter().enumerate().map(|(n, row)| row.read().map_err(|e| boxcraft_i18n::tf!("Rule {}. {e}", "规则 {}. {e}", n + 1))).collect()
     }
 
     pub fn show(&mut self, ui: &mut Ui, machine: &Machine) -> Response {
-        heading(ui, &format!("Port forwarding   ·   {}", machine.config.name));
+        heading(ui, &boxcraft_i18n::tf!("Port forwarding   ·   {}", "端口转发 · {}", machine.config.name));
         caption(
             ui,
-            "Only this computer can reach the guest through these ports. Live ISO and guided setup never use them.",
+            boxcraft_i18n::tr("Only this computer can reach the guest through these ports. Live ISO and guided setup never use them."),
         );
         if !matches!(machine.config.network, Network::Nat | Network::HostOnly) {
-            Text::new("Rules are inactive. Choose NAT or Host-only in Settings to enable them on the next disk boot.")
+            Text::new(boxcraft_i18n::tr("Rules are inactive. Choose NAT or Host-only in Settings to enable them on the next disk boot."))
                 .show(ui);
         }
         ui.add_space(12.);
-        section(ui, "Host port to guest port");
+        section(ui, boxcraft_i18n::tr("Host port to guest port"));
         caption(
             ui,
-            "Each protocol needs a unique host port. For example, forward TCP port 2222 to guest port 22 for SSH.",
+            boxcraft_i18n::tr("Each protocol needs a unique host port. For example, forward TCP port 2222 to guest port 22 for SSH."),
         );
         Divider::horizontal().show(ui);
         let mut remove = None;
@@ -99,10 +99,10 @@ impl Rules {
             self.error.clear();
         }
         if self.rows.is_empty() {
-            caption(ui, "No ports forwarded.");
+            caption(ui, boxcraft_i18n::tr("No ports forwarded."));
         }
         ui.horizontal_wrapped(|ui| {
-            if Button::new("Add rule")
+            if Button::new(boxcraft_i18n::tr("Add rule"))
                 .icon(IconId::new("plus"))
                 .variant(Variant::SECONDARY)
                 .enabled(self.rows.len() < Forward::MAX_RULES)
@@ -119,7 +119,7 @@ impl Rules {
         }
         let mut result = Response::None;
         ui.horizontal_wrapped(|ui| {
-            if action(ui, "Save rules", "check", Variant::PRIMARY) {
+            if action(ui, boxcraft_i18n::tr("Save rules"), "check", Variant::PRIMARY) {
                 match self.read() {
                     Ok(rules) => result = Response::SaveRules(rules),
                     Err(e) => self.error = e,

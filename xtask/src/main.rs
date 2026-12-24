@@ -57,6 +57,7 @@ fn check_layers(root: &Path) -> Result {
         sideways: &[("boxcraft-cli", "boxcraft-mcp"), ("boxcraft-cli", "boxcraft-provider")],
         ..Policy::new(&[
             ("boxcraft-model", Class::Layer(0)),
+            ("boxcraft-i18n", Class::Layer(0)),
             ("boxcraft-remote", Class::Layer(1)),
             ("boxcraft-host", Class::Layer(1)),
             ("boxcraft-io", Class::Layer(1)),

@@ -674,6 +674,7 @@ name = "boxcraft-engine"
 version = "0.1.0"
 dependencies = [
  "boxcraft-host",
+ "boxcraft-i18n",
  "boxcraft-io",
  "boxcraft-model",
  "chrono",
@@ -690,8 +691,10 @@ dependencies = [
 name = "boxcraft-host"
 version = "0.1.0"
 dependencies = [
+ "boxcraft-i18n",
  "boxcraft-model",
  "chrono",
+ "encoding_rs",
  "flate2",
  "kvm-ioctls",
  "serde",
@@ -704,9 +707,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "boxcraft-i18n"
+version = "0.1.0"
+dependencies = [
+ "craft-i18n",
+ "serde_json",
+ "sys-locale",
+]
+
+[[package]]
 name = "boxcraft-io"
 version = "0.1.0"
 dependencies = [
+ "boxcraft-i18n",
  "boxcraft-model",
  "craft-atomic",
  "craft-pcap",
@@ -805,6 +818,7 @@ name = "boxcraft-ui-egui"
 version = "0.1.0"
 dependencies = [
  "boxcraft-engine",
+ "boxcraft-i18n",
  "boxcraft-provider",
  "craft-behavior",
  "craft-dialogs",

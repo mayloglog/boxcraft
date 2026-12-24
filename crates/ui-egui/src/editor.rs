@@ -78,16 +78,16 @@ impl Category {
 
     fn label(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::System => "System",
-            Self::Display => "Display",
-            Self::Storage => "Storage",
-            Self::Sound => "Sound",
-            Self::Network => "Network",
+            Self::General => boxcraft_i18n::tr("General"),
+            Self::System => boxcraft_i18n::tr("System"),
+            Self::Display => boxcraft_i18n::tr("Display"),
+            Self::Storage => boxcraft_i18n::tr("Storage"),
+            Self::Sound => boxcraft_i18n::tr("Sound"),
+            Self::Network => boxcraft_i18n::tr("Network"),
             Self::Ports => "Serial port",
-            Self::Devices => "Devices",
-            Self::Shares => "Shared folders",
-            Self::Security => "Security",
+            Self::Devices => boxcraft_i18n::tr("Devices"),
+            Self::Shares => boxcraft_i18n::tr("Shared folders"),
+            Self::Security => boxcraft_i18n::tr("Security"),
         }
     }
 
@@ -399,17 +399,29 @@ impl Editor {
             runs_on_qemu: false,
             // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
             no_serial_port: (!super::PERSISTENT_HOST).then(|| {
-                "A serial port is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.".into()
+                boxcraft_i18n::tr(
+                    "A serial port is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+                )
+                .into()
             }),
             no_data_disks: (!super::PERSISTENT_HOST).then(|| {
-                "Data disks are offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.".into()
+                boxcraft_i18n::tr(
+                    "Data disks are offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+                )
+                .into()
             }),
             no_floppy: (!super::PERSISTENT_HOST).then(|| {
-                "A floppy drive is offered for x86 QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.".into()
+                boxcraft_i18n::tr(
+                    "A floppy drive is offered for x86 QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+                )
+                .into()
             }),
             kept_disc: super::PERSISTENT_HOST,
             no_remote_display: (!super::PERSISTENT_HOST).then(|| {
-                "Remote display is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.".into()
+                boxcraft_i18n::tr(
+                    "Remote display is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+                )
+                .into()
             }),
             disk_usage: None,
             data_disks: Vec::new(),
@@ -596,7 +608,7 @@ impl Editor {
         self.iso = Some(iso);
         self.iso_boot_modes = plan.boot.map(|m| (m.bios, m.uefi));
         let modes = match self.iso_boot_modes {
-            Some((true, true)) => " · BIOS and UEFI",
+            Some((true, true)) => boxcraft_i18n::tr(" · BIOS and UEFI"),
             Some((true, false)) => " · BIOS",
             Some((false, true)) => " · UEFI",
             _ => "",
@@ -605,14 +617,14 @@ impl Editor {
             .architecture
             .and_then(|a| a.parse::<boxcraft_engine::Architecture>().ok().map(|a| a.label()))
             .or(plan.architecture)
-            .unwrap_or("Architecture unknown");
+            .unwrap_or(boxcraft_i18n::tr("Architecture unknown"));
         self.hint = format!("{} · {architecture}{modes}\n{}", plan.source, plan.guidance);
     }
 
     /// Ask Apple's framework about the latest macOS restore image for this Mac, or about a local `.ipsw`.
     /// The answer fills in the page as an installer's suggestions do.
     pub fn choose_macos(&mut self, ipsw: Option<PathBuf>) {
-        self.hint = "Asking Apple's framework about the macOS restore image…".into();
+        self.hint = boxcraft_i18n::tr("Asking Apple's framework about the macOS restore image…").into();
         self.macos_job = Some(crate::macos::fetch_macos(ipsw));
     }
 
@@ -656,13 +668,21 @@ impl Editor {
         let definition = Definition {
             name: self.name.trim().to_owned(),
             guest: self.guest.trim().to_owned(),
-            cpus: self.cpus.trim().parse().map_err(|_| Refused::at(Field::Cpus, "Enter a whole CPU count"))?,
+            cpus: self
+                .cpus
+                .trim()
+                .parse()
+                .map_err(|_| Refused::at(Field::Cpus, boxcraft_i18n::tr("Enter a whole CPU count")))?,
             memory_mib: self
                 .memory
                 .trim()
                 .parse()
-                .map_err(|_| Refused::at(Field::Memory, "Enter memory in whole MiB"))?,
-            disk_gib: self.disk.trim().parse().map_err(|_| Refused::at(Field::Disk, "Enter disk size in whole GiB"))?,
+                .map_err(|_| Refused::at(Field::Memory, boxcraft_i18n::tr("Enter memory in whole MiB")))?,
+            disk_gib: self
+                .disk
+                .trim()
+                .parse()
+                .map_err(|_| Refused::at(Field::Disk, boxcraft_i18n::tr("Enter disk size in whole GiB")))?,
             network: self.network,
             bridge: self.bridge.trim().to_owned(),
             architecture: self.architecture,
@@ -679,18 +699,16 @@ impl Editor {
                     .sockets
                     .trim()
                     .parse()
-                    .map_err(|_| Refused::at(Field::Sockets, "Enter a whole socket count"))?,
+                    .map_err(|_| Refused::at(Field::Sockets, boxcraft_i18n::tr("Enter a whole socket count")))?,
                 ..self.processor
             },
             serial: self.serial,
             sound: self.sound,
             balloon: self.balloon,
             overcommit: self.overcommit,
-            network_delay_ms: self
-                .network_delay
-                .trim()
-                .parse()
-                .map_err(|_| Refused::at(Field::NetworkDelay, "Enter the packet delay in whole milliseconds"))?,
+            network_delay_ms: self.network_delay.trim().parse().map_err(|_| {
+                Refused::at(Field::NetworkDelay, boxcraft_i18n::tr("Enter the packet delay in whole milliseconds"))
+            })?,
             remote_display: self.remote_display,
             notes: self.notes.trim().to_owned(),
             group: self.group.trim().to_owned(),
@@ -720,7 +738,7 @@ impl Editor {
             && let Some(plan) = &self.macos
         {
             if session_open {
-                return Err("Finish or detach the current session before starting another.".into());
+                return Err(boxcraft_i18n::tr("Finish or detach the current session before starting another.").into());
             }
             let config = self.definition()?;
             return match boxcraft_engine::macos_refusal(&config, Some(&plan.image)) {
@@ -732,12 +750,12 @@ impl Editor {
             return Ok(BootOffer::None);
         }
         if session_open {
-            return Err("Finish or detach the current session before starting another.".into());
+            return Err(boxcraft_i18n::tr("Finish or detach the current session before starting another.").into());
         }
         match status {
             Status::Unavailable { reason } => return Err(reason.clone()),
             Status::Available { .. } | Status::NativeReady => {}
-            _ => return Err("Live boot is unavailable on this host.".into()),
+            _ => return Err(boxcraft_i18n::tr("Live boot is unavailable on this host.").into()),
         }
         let config = self.definition()?;
         // Apple's framework shows no picture for Windows. QEMU runs Windows on Arm, and emulates x86.
@@ -746,7 +764,7 @@ impl Editor {
             && !boxcraft_engine::hypervisor_qemu(&config)
             && !boxcraft_engine::emulates(&config)
         {
-            return Err("Apple Virtualization does not run Windows guests. Install QEMU with `brew install qemu` to run Windows on Arm.".into());
+            return Err(boxcraft_i18n::tr("Apple Virtualization does not run Windows guests. Install QEMU with `brew install qemu` to run Windows on Arm.").into());
         }
         let firmware = live_compatibility(&config)?;
         if let Some((bios, uefi)) = self.iso_boot_modes
@@ -760,7 +778,10 @@ impl Editor {
         if let Status::Available { max_vcpus, .. } = status
             && usize::from(config.cpus) > *max_vcpus
         {
-            return Err(format!("This host allows up to {max_vcpus} virtual CPUs."));
+            return Err(boxcraft_i18n::tf!(
+                "This host allows up to {max_vcpus} virtual CPUs.",
+                "此主机最多允许 {max_vcpus} 个虚拟 CPU。"
+            ));
         }
         // An x86 machine on a Mac installs to a QEMU disk under emulation, or runs live only without QEMU.
         Ok(if boxcraft_engine::emulates(&config) && boxcraft_engine::find_qemu().is_err() {
@@ -779,7 +800,7 @@ impl Editor {
         let mut event = None;
         let new = self.id.is_none();
         // A page opened from New or Settings, by its button or its shortcut, starts with the focus in it.
-        let focus = super::opened(ui, ui.make_persistent_id("editor opened"));
+        let focus = super::opened(ui, ui.make_persistent_id(boxcraft_i18n::tr("editor opened")));
         if new {
             self.setup(ui, &mut event, focus);
         } else {
@@ -798,21 +819,23 @@ impl Editor {
             caption(
                 ui,
                 match &boot {
-                    Ok(BootOffer::LiveAndInstall) => {
-                        "Install to a writable disk, or preview the ISO without saving guest changes."
+                    Ok(BootOffer::LiveAndInstall) => boxcraft_i18n::tr(
+                        "Install to a writable disk, or preview the ISO without saving guest changes.",
+                    ),
+                    Ok(BootOffer::Live) => boxcraft_i18n::tr(
+                        "This preview boots the ISO without a writable disk or network. Changes are discarded at power off.",
+                    ),
+                    Ok(BootOffer::None) => {
+                        boxcraft_i18n::tr("Choose or download an ISO to start the machine from here.")
                     }
-                    Ok(BootOffer::Live) => {
-                        "This preview boots the ISO without a writable disk or network. Changes are discarded at power off."
-                    }
-                    Ok(BootOffer::None) => "Choose or download an ISO to start the machine from here.",
-                    Ok(BootOffer::Install) => {
-                        "Review the macOS install next: Apple's restore image, the new disk and how setup is finished."
-                    }
+                    Ok(BootOffer::Install) => boxcraft_i18n::tr(
+                        "Review the macOS install next: Apple's restore image, the new disk and how setup is finished.",
+                    ),
                     Err(reason) => reason,
                 },
             );
         } else if self.fixed_disk {
-            caption(ui, "CPU, memory and network changes apply at the next disk boot.");
+            caption(ui, boxcraft_i18n::tr("CPU, memory and network changes apply at the next disk boot."));
         }
         ui.add_space(8.);
         // A refusal about no one field, such as the library changing on disk, is said here, where it was asked.
@@ -823,13 +846,13 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
             let install = matches!(boot, Ok(BootOffer::LiveAndInstall | BootOffer::Install));
-            if install && action(ui, "Create and Install…", "drive", Variant::PRIMARY) {
+            if install && action(ui, boxcraft_i18n::tr("Create and Install…"), "drive", Variant::PRIMARY) {
                 event = Some(Event::Save(Some(AfterSave::ReviewInstall)));
             }
             if start
                 && action(
                     ui,
-                    "Create and Preview",
+                    boxcraft_i18n::tr("Create and Preview"),
                     "play_filled",
                     if install { Variant::SECONDARY } else { Variant::PRIMARY },
                 )
@@ -839,11 +862,11 @@ impl Editor {
             if action(
                 ui,
                 if start {
-                    "Create only"
+                    boxcraft_i18n::tr("Create only")
                 } else if new {
-                    "Create machine"
+                    boxcraft_i18n::tr("Create machine")
                 } else {
-                    "Save changes"
+                    boxcraft_i18n::tr("Save changes")
                 },
                 "save",
                 if start { Variant::SECONDARY } else { Variant::PRIMARY },
@@ -873,30 +896,32 @@ impl Editor {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.macos_job = None;
-                    self.hint = "Apple's framework did not answer.".into();
+                    self.hint = boxcraft_i18n::tr("Apple's framework did not answer.").into();
                 }
             }
         }
-        heading(ui, "New virtual machine");
+        heading(ui, boxcraft_i18n::tr("New virtual machine"));
         caption(
             ui,
             if super::APPLE_MANAGED_HOST {
-                "Choose an installer or a macOS restore image for suggested settings, or fill in the details yourself."
+                boxcraft_i18n::tr(
+                    "Choose an installer or a macOS restore image for suggested settings, or fill in the details yourself.",
+                )
             } else {
-                "Choose an installer for suggested settings, or fill in the details yourself."
+                boxcraft_i18n::tr("Choose an installer for suggested settings, or fill in the details yourself.")
             },
         );
         ui.add_space(12.);
         ui.horizontal(|ui| {
-            if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
+            if action(ui, boxcraft_i18n::tr("Choose ISO"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::ChooseIso);
             }
-            if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
+            if action(ui, boxcraft_i18n::tr("Download ISO"), "arrow_line_down", Variant::GHOST) {
                 *event = Some(Event::Catalog);
             }
             // Apple's framework runs macOS on a Mac with Apple silicon only.
             if super::APPLE_MANAGED_HOST
-                && Button::new("macOS from Apple")
+                && Button::new(boxcraft_i18n::tr("macOS from Apple"))
                     .icon(IconId::new("monitor"))
                     .variant(Variant::GHOST)
                     .enabled(self.macos_job.is_none())
@@ -913,10 +938,10 @@ impl Editor {
             caption(ui, &self.hint);
         }
         ui.add_space(18.);
-        super::section(ui, "Machine");
+        super::section(ui, boxcraft_i18n::tr("Machine"));
         self.general(ui, focus);
         ui.add_space(14.);
-        super::section(ui, "Hardware");
+        super::section(ui, boxcraft_i18n::tr("Hardware"));
         if self.expanded {
             self.hardware(ui);
             if super::MANAGED_DISK_HOST {
@@ -929,29 +954,41 @@ impl Editor {
             let mut resources = format!(
                 "{} {}   ·   {} MiB memory",
                 self.cpus,
-                if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
+                if self.cpus == "1" { boxcraft_i18n::tr("virtual CPU") } else { boxcraft_i18n::tr("virtual CPUs") },
                 self.memory,
             );
             if super::MANAGED_DISK_HOST {
-                resources.push_str(&format!("   ·   {} GiB for installation", self.disk));
+                resources.push_str(&boxcraft_i18n::tf!(
+                    "   ·   {} GiB for installation",
+                    "   · {} GiB 用于安装",
+                    self.disk
+                ));
             }
             if super::DISK_NETWORK_HOST {
                 resources.push_str(&format!("   ·   {}", self.network.label()));
             }
             Text::new(resources).show(ui);
-            caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
-            if action(ui, "Customize hardware", "settings", Variant::SECONDARY) {
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "{}  ·  Firmware  {}",
+                    "{} · 固件 {}",
+                    self.architecture.label(),
+                    self.firmware.label()
+                ),
+            );
+            if action(ui, boxcraft_i18n::tr("Customize hardware"), "settings", Variant::SECONDARY) {
                 self.expanded = true;
             }
         }
     }
 
     fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
-        heading(ui, "Machine settings");
+        heading(ui, boxcraft_i18n::tr("Machine settings"));
         caption(ui, &self.suggested.name);
         if self.running {
             ui.add_space(super::gaps(ui).inline);
-            caption(ui, RUNNING);
+            caption(ui, boxcraft_i18n::tr(RUNNING));
         }
         ui.add_space(12.);
         ui.horizontal_top(|ui| {
@@ -961,7 +998,7 @@ impl Editor {
             });
             ui.add_space(super::gaps(ui).item);
             ui.vertical(|ui| {
-                Text::new(self.category.label()).role(TypeRole::Title).show(ui);
+                Text::new(boxcraft_i18n::tr(self.category.label()).to_owned()).role(TypeRole::Title).show(ui);
                 ui.add_space(super::gaps(ui).inline);
                 self.category_page(ui, event);
             });
@@ -974,16 +1011,20 @@ impl Editor {
         let rows = keyed(&Category::ALL, |category| *category).with_text(|category| category.label().into());
         let mut selection = Selection::single(self.category);
         let refused = self.problem.refused.as_ref().and_then(|refused| refused.field).map(Field::category);
-        let list = List::<Category>::new("Settings category");
+        let list = List::<Category>::new(boxcraft_i18n::tr("Settings category"));
         let list = if focus { list.request_focus(FocusRequest::Take) } else { list };
         list.select(SelectMode::Single)
             .sizing(Sizing::FillWidth)
             .natural_height(true)
             .selection(Bind::bound(&mut selection))
             .show_items(ui, &rows, &mut |category, _| {
-                let row = ListRow::new(category.label());
+                let row = ListRow::new(boxcraft_i18n::tr(category.label()).to_owned());
                 // The words say it as well as the tint, and a screen reader reads them with the row.
-                if refused == Some(*category) { row.status_tone(Tone::Bad).detail("Not saved") } else { row }
+                if refused == Some(*category) {
+                    row.status_tone(Tone::Bad).detail(boxcraft_i18n::tr("Not saved"))
+                } else {
+                    row
+                }
             });
         // A click that clears the selection keeps the category that is shown.
         if let Some(&picked) = selection.items.first() {
@@ -1006,37 +1047,50 @@ impl Editor {
             Category::Sound => {
                 // Only the QEMU disk boot on Linux has a sound card.
                 if super::PERSISTENT_HOST {
-                    Checkbox::new(Bind::bound(&mut self.sound)).label("Play guest sound on this computer").show(ui);
+                    Checkbox::new(Bind::bound(&mut self.sound))
+                        .label(boxcraft_i18n::tr("Play guest sound on this computer"))
+                        .show(ui);
                     caption(
                         ui,
-                        "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
+                        boxcraft_i18n::tr(
+                            "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
+                        ),
                     );
                 } else {
-                    elsewhere(ui, "Sound", if self.sound { "On" } else { "Off" }, "Sound is");
+                    elsewhere(
+                        ui,
+                        boxcraft_i18n::tr("Sound"),
+                        if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
+                        boxcraft_i18n::tr("Sound is"),
+                    );
                 }
             }
             Category::Network => self.network_page(ui, event),
             Category::Ports => {
                 // Only a QEMU disk boot has the port, on Linux and on a Mac.
                 if let Some(why) = &self.no_serial_port {
-                    readout(ui, "Serial port", self.serial.label());
-                    caption(ui, &format!("{why} {ELSEWHERE}"));
+                    readout(ui, boxcraft_i18n::tr("Serial port"), self.serial.label());
+                    caption(ui, &format!("{why} {elsewhere}", elsewhere = boxcraft_i18n::tr(ELSEWHERE)));
                 } else {
                     choices(ui, "Serial port", &mut self.serial, Serial::ALL, Serial::label);
                     caption(
                         ui,
-                        "Off by default. Log file keeps what the guest writes to its first serial port in the VM's folder, up to 2 MiB, shown from the troubleshooting log page. Socket gives one program at a time a private Unix socket in the VM's folder, such as the console's serial terminal or boxcraft-cli serial-send; boxcraft-cli serial-socket prints its path for others. It keeps the same log of what the guest writes. Nothing listens on the network. Serial output can contain anything the guest prints, including passwords. Applies at the next start from disk, never during guided setup.",
+                        boxcraft_i18n::tr(
+                            "Off by default. Log file keeps what the guest writes to its first serial port in the VM's folder, up to 2 MiB, shown from the troubleshooting log page. Socket gives one program at a time a private Unix socket in the VM's folder, such as the console's serial terminal or boxcraft-cli serial-send; boxcraft-cli serial-socket prints its path for others. It keeps the same log of what the guest writes. Nothing listens on the network. Serial output can contain anything the guest prints, including passwords. Applies at the next start from disk, never during guided setup.",
+                        ),
                     );
                 }
             }
             Category::Devices => self.devices_page(ui),
             Category::Shares => {
                 let why = if !super::SHARES_HOST {
-                    "Shared folders are offered for disk guests on Linux x86-64 and on a Mac with Apple silicon."
+                    boxcraft_i18n::tr(
+                        "Shared folders are offered for disk guests on Linux x86-64 and on a Mac with Apple silicon.",
+                    )
                 } else {
-                    "Shared folders cannot be changed for this machine right now."
+                    boxcraft_i18n::tr("Shared folders cannot be changed for this machine right now.")
                 };
-                self.link(ui, event, Linked::Shares, "Shared folders…", why);
+                self.link(ui, event, Linked::Shares, boxcraft_i18n::tr("Shared folders…"), why);
             }
             Category::Security => self.security_page(ui, event),
         }
@@ -1054,11 +1108,13 @@ impl Editor {
 
     /// swtpm runs beside QEMU only. Other engines keep a saved choice and refuse to start it.
     fn tpm_section(&mut self, ui: &mut Ui) {
-        super::section(ui, "Trusted Platform Module");
-        Checkbox::new(Bind::bound(&mut self.tpm)).label("Add a TPM 2.0 device").show(ui);
+        super::section(ui, boxcraft_i18n::tr("Trusted Platform Module"));
+        Checkbox::new(Bind::bound(&mut self.tpm)).label(boxcraft_i18n::tr("Add a TPM 2.0 device")).show(ui);
         caption(
             ui,
-            "Off by default. Applies at the next start from disk. Its keys stay unencrypted in the machine folder and move to Trash with the disk. While it is on, snapshots and exports are refused, and a clone starts with a new, empty TPM.",
+            boxcraft_i18n::tr(
+                "Off by default. Applies at the next start from disk. Its keys stay unencrypted in the machine folder and move to Trash with the disk. While it is on, snapshots and exports are refused, and a clone starts with a new, empty TPM.",
+            ),
         );
         if let Some(reason) = self.tpm_missing.as_ref().filter(|_| self.tpm) {
             caption(ui, reason);
@@ -1070,7 +1126,12 @@ impl Editor {
             if Button::new(button).variant(Variant::SECONDARY).show(ui).clicked() {
                 *event = Some(Event::Open(page));
             }
-            caption(ui, "That page saves on its own. Changes made here are kept, unsaved, until you come back.");
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "That page saves on its own. Changes made here are kept, unsaved, until you come back.",
+                ),
+            );
         } else {
             caption(ui, why);
         }
@@ -1079,14 +1140,21 @@ impl Editor {
     fn general_page(&mut self, ui: &mut Ui) {
         let editable = !self.running;
         ui.add_enabled_ui(editable, |ui| self.general(ui, false));
-        checked_field(ui, "Group", &mut self.group, "No group", &mut self.problem, Field::Group);
+        checked_field(
+            ui,
+            boxcraft_i18n::tr("Group"),
+            &mut self.group,
+            boxcraft_i18n::tr("No group"),
+            &mut self.problem,
+            Field::Group,
+        );
         let notes = self.notes.clone();
         ui.horizontal(|ui| {
-            field_label(ui, "Notes");
+            field_label(ui, boxcraft_i18n::tr("Notes"));
             ui.allocate_ui(egui::vec2(ui.available_width(), 96.), |ui| {
-                let field = TextField::new("Notes", Bind::bound(&mut self.notes))
-                    .id_salt("Notes")
-                    .placeholder("What this machine is for")
+                let field = TextField::new(boxcraft_i18n::tr("Notes"), Bind::bound(&mut self.notes))
+                    .id_salt(boxcraft_i18n::tr("Notes"))
+                    .placeholder(boxcraft_i18n::tr("What this machine is for"))
                     .lines(4)
                     .wraps()
                     .limit(2000)
@@ -1096,21 +1164,33 @@ impl Editor {
         });
         self.problem.edited(Field::Notes, self.notes != notes);
         beside(ui, &self.problem, Field::Notes);
-        Checkbox::new(Bind::bound(&mut self.favorite)).label("Favorite, listed first in its group").show(ui);
+        Checkbox::new(Bind::bound(&mut self.favorite))
+            .label(boxcraft_i18n::tr("Favorite, listed first in its group"))
+            .show(ui);
         caption(
             ui,
-            "Machines with the same group name are listed under one heading. Type a new name to start a group. Group, notes and favorite only organize the list and never touch the disk.",
+            boxcraft_i18n::tr(
+                "Machines with the same group name are listed under one heading. Type a new name to start a group. Group, notes and favorite only organize the list and never touch the disk.",
+            ),
         );
         ui.add_space(14.);
         ui.add_enabled_ui(editable, |ui| self.clipboard_section(ui));
         ui.add_space(14.);
-        super::section(ui, "Starting and closing");
+        super::section(ui, boxcraft_i18n::tr("Starting and closing"));
         if self.runs_on_qemu || super::PERSISTENT_HOST {
             ui.add_enabled_ui(editable, |ui| {
-                choices(ui, "On guest reset", &mut self.guest_reset, GuestReset::ALL, GuestReset::label);
+                choices(
+                    ui,
+                    boxcraft_i18n::tr("On guest reset"),
+                    &mut self.guest_reset,
+                    GuestReset::ALL,
+                    GuestReset::label,
+                );
                 caption(
                     ui,
-                    "Power off ends a QEMU disk session when the guest resets. Installer restarts are unchanged.",
+                    boxcraft_i18n::tr(
+                        "Power off ends a QEMU disk session when the guest resets. Installer restarts are unchanged.",
+                    ),
                 );
                 if self.runs_on_qemu && self.architecture.resolved() != Architecture::Aarch64 {
                     choices(ui, "Firmware boot menu", &mut self.boot_menu, BootMenu::ALL, BootMenu::label);
@@ -1124,59 +1204,73 @@ impl Editor {
             || (super::APPLE_MANAGED_HOST && self.qemu_disk)
             || (super::HYPERV_MANAGED_HOST && !self.qemu_disk);
         if super::PERSISTENT_HOST {
-            Checkbox::new(Bind::bound(&mut self.autostart)).label("Start when BoxCraft opens").show(ui);
+            Checkbox::new(Bind::bound(&mut self.autostart))
+                .label(boxcraft_i18n::tr("Start when BoxCraft opens"))
+                .show(ui);
             caption(
                 ui,
-                "Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.",
+                boxcraft_i18n::tr(
+                    "Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.",
+                ),
             );
         } else if keeps {
             caption(
                 ui,
-                &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this computer, choose Start in background on the machine page. {ELSEWHERE}"
+                &boxcraft_i18n::tf!(
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this computer, choose Start in background on the machine page. {elsewhere}",
+                    "Linux x86-64 上的 QEMU 磁盘客户机支持「随 BoxCraft 启动」。在此计算机上，请在机器页面选择「在后台启动」。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
                 ),
             );
         }
         if keeps {
             Checkbox::new(Bind::bound(&mut self.keep_running_on_close))
-                .label("Keep running when the BoxCraft window closes")
+                .label(boxcraft_i18n::tr("Keep running when the BoxCraft window closes"))
                 .show(ui);
             caption(
                 ui,
-                "Off by default: closing the window while this machine's console is open asks whether to keep it running or cut power. With this on, the guest keeps running in the background without the question.",
+                boxcraft_i18n::tr(
+                    "Off by default: closing the window while this machine's console is open asks whether to keep it running or cut power. With this on, the guest keeps running in the background without the question.",
+                ),
             );
         } else {
             caption(
                 ui,
-                &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon and for Hyper-V disk guests on Windows. {ELSEWHERE}"
+                &boxcraft_i18n::tf!(
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon and for Hyper-V disk guests on Windows. {elsewhere}",
+                    "Linux x86-64 上的 QEMU 磁盘客户机支持「随 BoxCraft 启动」；搭载 Apple 芯片的 Mac 以及 Windows 上的 Hyper-V 磁盘客户机也支持无窗口运行。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
                 ),
             );
         }
     }
 
     fn clipboard_section(&mut self, ui: &mut Ui) {
-        super::section(ui, "Clipboard");
+        super::section(ui, boxcraft_i18n::tr("Clipboard"));
         // QEMU's console asks for each direction itself, on Linux and on a Mac alike.
         if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
             Checkbox::new(Bind::bound(&mut self.clipboard.to_guest))
-                .label("Allow sending host clipboard text to the guest")
+                .label(boxcraft_i18n::tr("Allow sending host clipboard text to the guest"))
                 .show(ui);
             Checkbox::new(Bind::bound(&mut self.clipboard.to_host))
-                .label("Allow copying guest clipboard text to the host")
+                .label(boxcraft_i18n::tr("Allow copying guest clipboard text to the host"))
                 .show(ui);
             Checkbox::new(Bind::bound(&mut self.clipboard.automatic))
-                .label("Keep the clipboards in step automatically")
+                .label(boxcraft_i18n::tr("Keep the clipboards in step automatically"))
                 .show(ui);
             caption(
                 ui,
-                "All off by default. The two directions allow the console's Devices commands, and without the automatic box text moves only when you choose one of them. With it ticked, while the console is shown, text you copy on this computer can be pasted in the guest and text copied in the guest replaces this computer's clipboard, in each direction allowed above. The guest must run spice-vdagent, otherwise nothing is shared. Text only, up to 64 KiB. The automatic box needs a direction allowed; on its own it is not kept. The choices apply after the next disk boot.",
+                boxcraft_i18n::tr(
+                    "All off by default. The two directions allow the console's Devices commands, and without the automatic box text moves only when you choose one of them. With it ticked, while the console is shown, text you copy on this computer can be pasted in the guest and text copied in the guest replaces this computer's clipboard, in each direction allowed above. The guest must run spice-vdagent, otherwise nothing is shared. Text only, up to 64 KiB. The automatic box needs a direction allowed; on its own it is not kept. The choices apply after the next disk boot.",
+                ),
             );
         } else if super::APPLE_MANAGED_HOST {
             // A one-way choice saved on another host stays as it is until this box changes.
             let was = self.clipboard.both();
             let mut both = was;
-            Checkbox::new(Bind::bound(&mut both)).label("Share the clipboard with the guest").show(ui);
+            Checkbox::new(Bind::bound(&mut both))
+                .label(boxcraft_i18n::tr("Share the clipboard with the guest"))
+                .show(ui);
             if both != was {
                 // Only the directions change here. An automatic choice saved for a QEMU
                 // disk elsewhere stays while a direction is allowed; with both off it
@@ -1186,13 +1280,17 @@ impl Editor {
             }
             caption(
                 ui,
-                "Off by default. While the guest runs in BoxCraft's console after the next disk boot, macOS keeps this Mac's clipboard and the guest's in step by itself, in both directions. Everything you copy on this Mac is offered to the guest, and what the guest copies replaces your clipboard. macOS cannot limit this to one direction or to a size. The guest must run spice-vdagent, otherwise nothing is shared.",
+                boxcraft_i18n::tr(
+                    "Off by default. While the guest runs in BoxCraft's console after the next disk boot, macOS keeps this Mac's clipboard and the guest's in step by itself, in both directions. Everything you copy on this Mac is offered to the guest, and what the guest copies replaces your clipboard. macOS cannot limit this to one direction or to a size. The guest must run spice-vdagent, otherwise nothing is shared.",
+                ),
             );
         } else {
             caption(
                 ui,
-                &format!(
-                    "Clipboard sharing is offered for disk guests on Linux x86-64 and on a Mac with Apple silicon. {ELSEWHERE}"
+                &boxcraft_i18n::tf!(
+                    "Clipboard sharing is offered for disk guests on Linux x86-64 and on a Mac with Apple silicon. {elsewhere}",
+                    "Linux x86-64 和搭载 Apple 芯片的 Mac 上的磁盘客户机支持共享剪贴板。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
                 ),
             );
         }
@@ -1205,76 +1303,105 @@ impl Editor {
         if !super::PERSISTENT_HOST {
             let offered = if cfg!(target_os = "macos") {
                 ui.add_space(super::gaps(ui).section);
-                super::section(ui, "Memory management");
+                super::section(ui, boxcraft_i18n::tr("Memory management"));
                 self.overcommit(ui);
-                "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock"
+                boxcraft_i18n::tr(
+                    "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock",
+                )
             } else {
-                "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock"
+                boxcraft_i18n::tr(
+                    "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock",
+                )
             };
             ui.add_space(super::gaps(ui).section);
-            caption(ui, &format!("{offered} are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"));
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "{offered} are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+                    "为 Linux x86-64 上的 QEMU 磁盘客户机提供的 {offered}。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+                ),
+            );
             return;
         }
         ui.add_space(14.);
-        super::section(ui, "Memory management");
-        Checkbox::new(Bind::bound(&mut self.balloon)).label("Add a memory balloon").show(ui);
+        super::section(ui, boxcraft_i18n::tr("Memory management"));
+        Checkbox::new(Bind::bound(&mut self.balloon)).label(boxcraft_i18n::tr("Add a memory balloon")).show(ui);
         caption(
             ui,
-            "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
+            boxcraft_i18n::tr(
+                "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
+            ),
         );
         self.overcommit(ui);
         ui.add_space(14.);
-        super::section(ui, "Clock");
+        super::section(ui, boxcraft_i18n::tr("Clock"));
         choices(ui, "Hardware clock", &mut self.clock, Clock::ALL, Clock::label);
         caption(
             ui,
-            "What the guest's hardware clock reads at the next start from disk. UTC suits Linux guests. Windows guests expect host local time. When a paused guest is resumed, BoxCraft sets its clock from this computer if the guest runs qemu-guest-agent, and says so when it does not. A host sleep is not detected: run boxcraft-cli sync-time afterwards.",
+            boxcraft_i18n::tr(
+                "What the guest's hardware clock reads at the next start from disk. UTC suits Linux guests. Windows guests expect host local time. When a paused guest is resumed, BoxCraft sets its clock from this computer if the guest runs qemu-guest-agent, and says so when it does not. A host sleep is not detected: run boxcraft-cli sync-time afterwards.",
+            ),
         );
     }
 
     fn overcommit(&mut self, ui: &mut Ui) {
         Checkbox::new(Bind::bound(&mut self.overcommit))
-            .label("Allow starting without enough free host memory")
+            .label(boxcraft_i18n::tr("Allow starting without enough free host memory"))
             .show(ui);
         caption(
             ui,
-            "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
+            boxcraft_i18n::tr(
+                "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
+            ),
         );
     }
 
     fn display_page(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         // Only QEMU reads the adapter. Hyper-V and Apple guests get their backend's own display.
         if super::PERSISTENT_HOST {
-            choices(ui, "Adapter", &mut self.display, DisplayAdapter::ALL, DisplayAdapter::label);
-            readout(ui, "This machine gets", self.display.resolved(self.architecture).label());
+            choices(ui, boxcraft_i18n::tr("Adapter"), &mut self.display, DisplayAdapter::ALL, DisplayAdapter::label);
+            readout(ui, boxcraft_i18n::tr("This machine gets"), self.display.resolved(self.architecture).label());
             caption(
                 ui,
-                "Standard VGA is the compatible choice for guests without a VirtIO display driver. Resize guest to window needs VirtIO. Automatic gives 64-bit guests VirtIO and 32-bit guests Standard VGA. VirtIO 3D draws the guest's OpenGL, and Vulkan with the second 3D choice, on a GPU of this computer. The setting applies at the next start.",
+                boxcraft_i18n::tr(
+                    "Standard VGA is the compatible choice for guests without a VirtIO display driver. Resize guest to window needs VirtIO. Automatic gives 64-bit guests VirtIO and 32-bit guests Standard VGA. VirtIO 3D draws the guest's OpenGL, and Vulkan with the second 3D choice, on a GPU of this computer. The setting applies at the next start.",
+                ),
             );
             ui.add_space(14.);
-            choices(ui, "Monitors", &mut self.monitors, &[1, 2], |count| if count == 2 { "2" } else { "1" });
+            choices(
+                ui,
+                boxcraft_i18n::tr("Monitors"),
+                &mut self.monitors,
+                &[1, 2],
+                |count| if count == 2 { "2" } else { "1" },
+            );
             caption(
                 ui,
-                "A second monitor needs a 64-bit guest on the VirtIO adapter with a VirtIO display driver, such as a Linux desktop. It applies at the next start from disk. The console shows one monitor at a time: choose View → Monitor 2. The pointer lands correctly while the guest keeps monitor 2 to the right of monitor 1, which is where a Linux desktop puts it. Guided installs, starts from the installer disc and live ISO sessions have one monitor.",
+                boxcraft_i18n::tr(
+                    "A second monitor needs a 64-bit guest on the VirtIO adapter with a VirtIO display driver, such as a Linux desktop. It applies at the next start from disk. The console shows one monitor at a time: choose View → Monitor 2. The pointer lands correctly while the guest keeps monitor 2 to the right of monitor 1, which is where a Linux desktop puts it. Guided installs, starts from the installer disc and live ISO sessions have one monitor.",
+                ),
             );
         } else {
-            readout(ui, "Saved adapter", self.display.label());
-            readout(ui, "Saved monitors", if self.monitors == 2 { "2" } else { "1" });
+            readout(ui, boxcraft_i18n::tr("Saved adapter"), self.display.label());
+            readout(ui, boxcraft_i18n::tr("Saved monitors"), if self.monitors == 2 { "2" } else { "1" });
             caption(
                 ui,
-                "The adapter and the monitors are offered here for QEMU guests on Linux x86-64. Hyper-V and Virtualization.framework guests get their own display and ignore both. For a QEMU guest on this computer, set the adapter with boxcraft-cli edit --display.",
+                boxcraft_i18n::tr(
+                    "The adapter and the monitors are offered here for QEMU guests on Linux x86-64. Hyper-V and Virtualization.framework guests get their own display and ignore both. For a QEMU guest on this computer, set the adapter with boxcraft-cli edit --display.",
+                ),
             );
         }
         self.acceleration(ui);
         ui.add_space(14.);
-        super::section(ui, "Remote display");
+        super::section(ui, boxcraft_i18n::tr("Remote display"));
         match self.no_remote_display.clone() {
             None => self.link(
                 ui,
                 event,
                 Linked::RemoteDisplay,
-                "Remote display…",
-                "Remote display needs a disk. Create one from the machine overview.",
+                boxcraft_i18n::tr("Remote display…"),
+                boxcraft_i18n::tr("Remote display needs a disk. Create one from the machine overview."),
             ),
             Some(why) => caption(ui, &why),
         }
@@ -1283,9 +1410,11 @@ impl Editor {
     /// Whether a 3D display can start on this computer, the render node it uses and what it would draw with.
     fn acceleration(&mut self, ui: &mut Ui) {
         ui.add_space(super::gaps(ui).section);
-        super::section(ui, "3D acceleration");
+        super::section(ui, boxcraft_i18n::tr("3D acceleration"));
         let ready = self.readiness_3d.get_or_insert_with(|| boxcraft_engine::readiness_3d(false)).clone();
-        let state = |why: &Option<String>| if why.is_none() { "Available" } else { "Off" };
+        let state = |why: &Option<String>| {
+            if why.is_none() { boxcraft_i18n::tr("Available") } else { boxcraft_i18n::tr("Off") }
+        };
         readout(ui, "OpenGL", state(&ready.opengl));
         if let Some(why) = &ready.opengl {
             caption(ui, why);
@@ -1298,16 +1427,16 @@ impl Editor {
             caption(ui, install);
         }
         if let Some(command) = &ready.install_command {
-            SelectableText::new("Install command", command).mono().show(ui);
-            if action(ui, "Copy install command", "copy", Variant::GHOST) {
+            SelectableText::new(boxcraft_i18n::tr("Install command"), command).mono().show(ui);
+            if action(ui, boxcraft_i18n::tr("Copy install command"), "copy", Variant::GHOST) {
                 ui.ctx().copy_text(command.clone());
             }
         }
         if super::PERSISTENT_HOST && !ready.render_nodes.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                field_label(ui, "Render node");
+                field_label(ui, boxcraft_i18n::tr("Render node"));
                 let automatic = self.render_node.is_none();
-                if Button::new("Automatic")
+                if Button::new(boxcraft_i18n::tr("Automatic"))
                     .variant(if automatic { Variant::PRIMARY } else { Variant::SECONDARY })
                     .selected(automatic)
                     .show(ui)
@@ -1326,7 +1455,9 @@ impl Editor {
                         .selected(chosen);
                     if !node.accessible {
                         button = button.enabled(false).tooltip(TooltipSpec::new(node.path.clone()).disabled_text(
-                            "BoxCraft cannot open this node. Join the group that owns it, usually render.",
+                            boxcraft_i18n::tr(
+                                "BoxCraft cannot open this node. Join the group that owns it, usually render.",
+                            ),
                         ));
                     }
                     if button.show(ui).clicked() {
@@ -1335,11 +1466,17 @@ impl Editor {
                 }
             });
             if self.render_node.is_none() {
-                let default = ready.default_node.as_deref().unwrap_or("none that BoxCraft can open");
-                caption(ui, &format!("Automatic uses the host's boot GPU when it can, now {default}."));
+                let default = ready.default_node.as_deref().unwrap_or(boxcraft_i18n::tr("none that BoxCraft can open"));
+                caption(
+                    ui,
+                    &boxcraft_i18n::tf!(
+                        "Automatic uses the host's boot GPU when it can, now {default}.",
+                        "自动在可以的时候使用主机的启动 GPU，现在是 {default}。"
+                    ),
+                );
             }
         } else if let Some(node) = &self.render_node {
-            readout(ui, "Saved render node", node);
+            readout(ui, boxcraft_i18n::tr("Saved render node"), node);
         }
         if self.display.is_3d() {
             let config = Definition {
@@ -1350,9 +1487,13 @@ impl Editor {
                 ..Default::default()
             };
             match boxcraft_engine::renderer(&config) {
-                Some(Ok(renderer)) => readout(ui, "Renderer", &renderer),
+                Some(Ok(renderer)) => readout(ui, boxcraft_i18n::tr("Renderer"), &renderer),
                 Some(Err(why)) => {
-                    readout(ui, "Renderer", "None: this machine will not start with 3D here");
+                    readout(
+                        ui,
+                        boxcraft_i18n::tr("Renderer"),
+                        boxcraft_i18n::tr("None: this machine will not start with 3D here"),
+                    );
                     // The host's reason is already said above. A reason of this machine's own, such as its node, is not.
                     let host = if self.display == DisplayAdapter::Venus { &ready.vulkan } else { &ready.opengl };
                     if host.is_none() {
@@ -1364,10 +1505,12 @@ impl Editor {
         }
         caption(
             ui,
-            "3D gives the guest close access to this computer's GPU: use it only for guests you trust. A Linux guest needs Mesa's virgl driver for OpenGL and its Venus driver for Vulkan, which current desktop distributions include. Windows has no driver for it, so Windows guests are refused. Saving a 3D guest's state to disk is not expected to work.",
+            boxcraft_i18n::tr(
+                "3D gives the guest close access to this computer's GPU: use it only for guests you trust. A Linux guest needs Mesa's virgl driver for OpenGL and its Venus driver for Vulkan, which current desktop distributions include. Windows has no driver for it, so Windows guests are refused. Saving a 3D guest's state to disk is not expected to work.",
+            ),
         );
         caption(ui, ready.note);
-        if ready.supported && action(ui, "Check again", "refresh", Variant::GHOST) {
+        if ready.supported && action(ui, boxcraft_i18n::tr("Check again"), "refresh", Variant::GHOST) {
             self.readiness_3d = Some(boxcraft_engine::readiness_3d(true));
         }
     }
@@ -1375,42 +1518,47 @@ impl Editor {
     fn network_page(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         if super::DISK_NETWORK_HOST {
             self.network_choices(ui);
-            caption(ui, "This setting takes effect on the next disk boot. Live ISO sessions are offline.");
+            caption(
+                ui,
+                boxcraft_i18n::tr("This setting takes effect on the next disk boot. Live ISO sessions are offline."),
+            );
             if super::HYPERV_MANAGED_HOST {
                 caption(
                     ui,
-                    "NAT attaches the guest to the Hyper-V Default Switch. Port forwarding is not available on Windows: this computer reaches the guest at the guest's own address.",
+                    boxcraft_i18n::tr(
+                        "NAT attaches the guest to the Hyper-V Default Switch. Port forwarding is not available on Windows: this computer reaches the guest at the guest's own address.",
+                    ),
                 );
             }
         } else {
-            readout(ui, "Saved network", self.network.label());
-            caption(ui, "Guests on this host run offline. The saved configuration is unchanged.");
+            readout(ui, boxcraft_i18n::tr("Saved network"), self.network.label());
+            caption(ui, boxcraft_i18n::tr("Guests on this host run offline. The saved configuration is unchanged."));
         }
         // Only QEMU forwards ports, for the disks it runs on Linux and on a Mac. The line above says so on Windows.
         if super::HYPERV_MANAGED_HOST {
             return;
         }
         ui.add_space(14.);
-        super::section(ui, "Port forwarding");
+        super::section(ui, boxcraft_i18n::tr("Port forwarding"));
         match &self.links.no_forwarding {
             None => self.link(
                 ui,
                 event,
                 Linked::Forwarding,
-                "Port forwarding…",
-                "Port forwarding cannot be changed for this machine right now.",
+                boxcraft_i18n::tr("Port forwarding…"),
+                boxcraft_i18n::tr("Port forwarding cannot be changed for this machine right now."),
             ),
             Some(why) => caption(ui, why),
         }
     }
 
     fn devices_page(&mut self, ui: &mut Ui) {
-        super::section(ui, "Guest agent");
+        super::section(ui, boxcraft_i18n::tr("Guest agent"));
         // Only a QEMU disk guest has the channel.
         if super::PERSISTENT_HOST {
             let before = self.guest_agent.unwrap_or_else(|| agent_by_default(self.guest.trim()));
             let mut on = before;
-            Checkbox::new(Bind::bound(&mut on)).label("Add the guest agent channel").show(ui);
+            Checkbox::new(Bind::bound(&mut on)).label(boxcraft_i18n::tr("Add the guest agent channel")).show(ui);
             if on != before {
                 self.guest_agent = Some(on);
             }
@@ -1421,34 +1569,57 @@ impl Editor {
         } else {
             caption(
                 ui,
-                &format!("The guest agent channel is offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"),
+                &boxcraft_i18n::tf!(
+                    "The guest agent channel is offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+                    "Linux x86-64 上的 QEMU 磁盘客户机提供客户代理通道。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+                ),
             );
         }
         ui.add_space(14.);
-        super::section(ui, "Random number generator");
+        super::section(ui, boxcraft_i18n::tr("Random number generator"));
         // Only a QEMU disk guest has the device, on Linux and on a Mac alike.
         if super::PERSISTENT_HOST || self.runs_on_qemu {
-            Checkbox::new(Bind::bound(&mut self.rng)).label("Add a random number generator").show(ui);
+            Checkbox::new(Bind::bound(&mut self.rng))
+                .label(boxcraft_i18n::tr("Add a random number generator"))
+                .show(ui);
             caption(
                 ui,
-                "On for new machines. A VirtIO device on PCI slot 4 gives the guest random numbers from this computer, so it need not wait for its own when it starts. A guest without its driver ignores it. It applies at the next start from disk, and turning it on in a machine saved without it can move devices that have no fixed slot by one, which an installed system notices.",
+                boxcraft_i18n::tr(
+                    "On for new machines. A VirtIO device on PCI slot 4 gives the guest random numbers from this computer, so it need not wait for its own when it starts. A guest without its driver ignores it. It applies at the next start from disk, and turning it on in a machine saved without it can move devices that have no fixed slot by one, which an installed system notices.",
+                ),
             );
         } else {
-            readout(ui, "Saved random number generator", if self.rng { "On" } else { "Off" });
-            caption(ui, &format!("The random number generator is offered for QEMU disk guests. {ELSEWHERE}"));
+            readout(
+                ui,
+                boxcraft_i18n::tr("Saved random number generator"),
+                if self.rng { "On" } else { boxcraft_i18n::tr("Off") },
+            );
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "The random number generator is offered for QEMU disk guests. {elsewhere}",
+                    "QEMU 磁盘客户机提供随机数生成器。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+                ),
+            );
         }
         ui.add_space(14.);
-        super::section(ui, "USB and GPU devices of this computer");
+        super::section(ui, boxcraft_i18n::tr("USB and GPU devices of this computer"));
         caption(
             ui,
             if super::PERSISTENT_HOST {
-                "Handing a USB device or a GPU of this computer to the guest is chosen for one start at a time and is never saved: choose USB & GPU on the machine overview before starting from disk. Under each GPU it lists the host preparation for this computer, step by step, with the commands to run yourself."
+                boxcraft_i18n::tr(
+                    "Handing a USB device or a GPU of this computer to the guest is chosen for one start at a time and is never saved: choose USB & GPU on the machine overview before starting from disk. Under each GPU it lists the host preparation for this computer, step by step, with the commands to run yourself.",
+                )
             } else {
-                "Handing a USB device or a GPU of this computer to the guest is offered for QEMU disk guests on Linux x86-64. There, USB & GPU on the machine overview and boxcraft-cli gpu-readiness --steps guide the host preparation."
+                boxcraft_i18n::tr(
+                    "Handing a USB device or a GPU of this computer to the guest is offered for QEMU disk guests on Linux x86-64. There, USB & GPU on the machine overview and boxcraft-cli gpu-readiness --steps guide the host preparation.",
+                )
             },
         );
         ui.add_space(super::gaps(ui).section);
-        super::section(ui, "GPU partition");
+        super::section(ui, boxcraft_i18n::tr("GPU partition"));
         self.gpu_partition_section(ui);
     }
 
@@ -1457,16 +1628,20 @@ impl Editor {
         use boxcraft_engine::gpu_partition;
         let Some(report) = &self.gpu_report else {
             if self.gpu_partition {
-                readout(ui, "Saved GPU partition", "On");
+                readout(ui, boxcraft_i18n::tr("Saved GPU partition"), "On");
             }
             caption(
                 ui,
-                &format!("GPU partitioning is a Hyper-V feature for Windows guests on a Windows host. {ELSEWHERE}"),
+                &boxcraft_i18n::tf!(
+                    "GPU partitioning is a Hyper-V feature for Windows guests on a Windows host. {elsewhere}",
+                    "GPU 分区是 Windows 主机上 Windows 客户机的 Hyper-V 功能。{elsewhere}",
+                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+                ),
             );
             return;
         };
         Checkbox::new(Bind::bound(&mut self.gpu_partition))
-            .label("Give the guest a partition of this computer's GPU")
+            .label(boxcraft_i18n::tr("Give the guest a partition of this computer's GPU"))
             .show(ui);
         // Auto is UEFI for a 64-bit guest on Windows. A 32-bit guest always has BIOS.
         let firmware = match (self.architecture.resolved(), self.firmware) {
@@ -1474,21 +1649,34 @@ impl Editor {
             _ => Firmware::Uefi,
         };
         if let Some(reason) = gpu_partition::refusal(self.guest.trim(), firmware) {
-            caption(ui, &format!("This machine cannot start with it: {reason}"));
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "This machine cannot start with it: {reason}",
+                    "这台机器无法启动：{reason}",
+                    reason = boxcraft_i18n::tr_str(&reason)
+                ),
+            );
         }
         match (&report.blocked, report.gpus.as_slice()) {
             (Some(reason), _) => caption(ui, reason),
             (None, gpus) => {
                 for gpu in gpus {
                     let name = gpu.name.as_deref().unwrap_or(&gpu.instance_path);
-                    let driver = gpu.driver_version.as_deref().map_or(String::new(), |v| format!(", driver {v}"));
-                    readout(ui, "Partitionable GPU", &format!("{name}{driver}"));
+                    let driver = gpu
+                        .driver_version
+                        .as_deref()
+                        .map_or(String::new(), |v| boxcraft_i18n::tf!(", driver {v}", ", 驱动 {v}"));
+                    readout(ui, boxcraft_i18n::tr("Partitionable GPU"), &format!("{name}{driver}"));
                 }
             }
         }
         caption(ui, gpu_partition::SUPPORT);
         for (n, step) in report.steps.iter().enumerate() {
-            caption(ui, &format!("{}. {step}", n + 1));
+            caption(
+                ui,
+                &boxcraft_i18n::tf!("{n}. {step}", "{n}. {step}", n = n + 1, step = boxcraft_i18n::tr_str(step)),
+            );
         }
     }
 
@@ -1500,87 +1688,96 @@ impl Editor {
                 self.tpm_section(ui);
                 ui.add_space(super::gaps(ui).section);
             } else {
-                readout(ui, "Saved TPM", if self.tpm { "On" } else { "Off" });
+                readout(ui, boxcraft_i18n::tr("Saved TPM"), if self.tpm { "On" } else { boxcraft_i18n::tr("Off") });
             }
             // And Secure Boot, from an Arm Secure Boot build when one is installed, as `create --secure-boot` does.
             let secure_boot = self.runs_on_qemu
                 && cfg!(all(target_os = "macos", target_arch = "aarch64"))
                 && self.architecture.resolved() == Architecture::Aarch64;
             if secure_boot {
-                super::section(ui, "Secure Boot");
+                super::section(ui, boxcraft_i18n::tr("Secure Boot"));
                 self.secure_boot(ui);
                 ui.add_space(super::gaps(ui).section);
             } else {
-                readout(ui, "Saved Secure Boot", self.secure_boot.label());
+                readout(ui, boxcraft_i18n::tr("Saved Secure Boot"), self.secure_boot.label());
                 beside(ui, &self.problem, Field::SecureBoot);
             }
             if super::HYPERV_MANAGED_HOST && !self.runs_on_qemu {
                 // Not run on hardware yet: see docs/HOSTS.md, TPM and Secure Boot on Hyper-V.
-                caption(ui, HYPERV_SECURITY);
+                caption(ui, boxcraft_i18n::tr(HYPERV_SECURITY));
                 return;
             }
             let limits = if secure_boot {
-                "Disk encryption is offered for QEMU disk guests on Linux x86-64, and Secure Boot for x86-64 guests there."
+                boxcraft_i18n::tr(
+                    "Disk encryption is offered for QEMU disk guests on Linux x86-64, and Secure Boot for x86-64 guests there.",
+                )
             } else if tpm {
-                "Secure Boot is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
+                boxcraft_i18n::tr(
+                    "Secure Boot is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64.",
+                )
             } else {
-                "The TPM and Secure Boot are offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
+                boxcraft_i18n::tr(
+                    "The TPM and Secure Boot are offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64.",
+                )
             };
-            caption(ui, &format!("{limits} {ELSEWHERE}"));
+            caption(ui, &format!("{limits} {elsewhere}", elsewhere = boxcraft_i18n::tr(ELSEWHERE)));
             return;
         }
         self.tpm_section(ui);
         // A QEMU disk boot configures it. Other starts refuse a machine that has it on.
         ui.add_space(14.);
-        super::section(ui, "Secure Boot");
+        super::section(ui, boxcraft_i18n::tr("Secure Boot"));
         self.secure_boot(ui);
         ui.add_space(14.);
-        super::section(ui, "Disk encryption");
+        super::section(ui, boxcraft_i18n::tr("Disk encryption"));
         saved(
             ui,
-            "System disk",
+            boxcraft_i18n::tr("System disk"),
             match self.links.encrypted {
-                Some(true) => "Encrypted. BoxCraft asks for the passphrase at every start.",
-                Some(false) => "Not encrypted",
-                None if self.fixed_disk => "Could not be read",
-                None => "No disk yet. Its first disk can be created encrypted.",
+                Some(true) => boxcraft_i18n::tr("Encrypted. BoxCraft asks for the passphrase at every start."),
+                Some(false) => boxcraft_i18n::tr("Not encrypted"),
+                None if self.fixed_disk => boxcraft_i18n::tr("Could not be read"),
+                None => boxcraft_i18n::tr("No disk yet. Its first disk can be created encrypted."),
             },
         );
         self.link_button(
             ui,
             event,
             Linked::Encryption,
-            "Disk encryption…",
-            "Disk encryption cannot be changed for this machine right now.",
+            boxcraft_i18n::tr("Disk encryption…"),
+            boxcraft_i18n::tr("Disk encryption cannot be changed for this machine right now."),
         );
     }
 
     /// Data disks of a Linux disk guest. Each action runs at once on the powered-off machine.
     fn data_disk_rows(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         ui.add_space(14.);
-        super::section(ui, "Data disks");
+        super::section(ui, boxcraft_i18n::tr("Data disks"));
         for (index, disk) in self.data_disks.iter().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 field_label(ui, "Data disk");
-                Text::new(format!("{}   ·   {} GiB", index + 1, disk.gib)).show(ui);
+                Text::new(boxcraft_i18n::tf!("{}   ·   {} GiB", "{} · {} 吉字节", index + 1, disk.gib)).show(ui);
                 if self.confirm_data_disk == Some(disk.id) {
-                    Text::new("Delete this disk and everything on it?").show(ui);
-                    if action(ui, "Delete disk", "trash", Variant::PRIMARY) {
+                    Text::new(boxcraft_i18n::tr("Delete this disk and everything on it?")).show(ui);
+                    if action(ui, boxcraft_i18n::tr("Delete disk"), "trash", Variant::PRIMARY) {
                         *event = Some(Event::RemoveDataDisk(disk.id));
                         self.confirm_data_disk = None;
                     }
-                    if Button::new("Keep").show(ui).clicked() {
+                    if Button::new(boxcraft_i18n::tr("Keep")).show(ui).clicked() {
                         self.confirm_data_disk = None;
                     }
-                } else if action(ui, "Remove…", "trash", Variant::GHOST) {
+                } else if action(ui, boxcraft_i18n::tr("Remove…"), "trash", Variant::GHOST) {
                     self.confirm_data_disk = Some(disk.id);
                 }
             });
         }
         if self.data_disks.len() < self.data_disk_limit {
-            field(ui, "New disk (GiB)", &mut self.new_data_disk, "GiB");
+            field(ui, boxcraft_i18n::tr("New disk (GiB)"), &mut self.new_data_disk, "GiB");
             let size = self.new_data_disk.trim().parse().ok().filter(|gib| *gib > 0);
-            let add = Button::new("Add data disk").variant(Variant::SECONDARY).enabled(size.is_some()).show(ui);
+            let add = Button::new(boxcraft_i18n::tr("Add data disk"))
+                .variant(Variant::SECONDARY)
+                .enabled(size.is_some())
+                .show(ui);
             if let (true, Some(gib)) = (add.clicked(), size) {
                 *event = Some(Event::AddDataDisk(gib));
                 self.new_data_disk.clear();
@@ -1588,80 +1785,111 @@ impl Editor {
         }
         caption(
             ui,
-            "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots cover attached data disks; clones and appliance exports do not.",
+            boxcraft_i18n::tr(
+                "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots cover attached data disks; clones and appliance exports do not.",
+            ),
         );
     }
 
     /// One row per device: the system disk, data disks on Linux and a single optical drive.
     fn storage(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
-        super::section(ui, "Hard disk");
+        super::section(ui, boxcraft_i18n::tr("Hard disk"));
         self.disk_capacity(ui);
         if let Some((_, used)) = &self.disk_usage {
-            readout(ui, "Used", &format!("{} on this computer", super::activity::bytes(*used)));
-            if action(ui, "Show folder", "folder_open", Variant::SECONDARY) {
+            readout(
+                ui,
+                boxcraft_i18n::tr("Used"),
+                &boxcraft_i18n::tf!("{} on this computer", "{} 在这台电脑上", super::activity::bytes(*used)),
+            );
+            if action(ui, boxcraft_i18n::tr("Show folder"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::RevealDisk);
             }
         }
         caption(
             ui,
             if self.fixed_disk && (super::PERSISTENT_HOST || self.qemu_disk) {
-                "The disk file grows as the guest writes to it. To enlarge the disk, enter a larger capacity and save while the machine is powered off and has no snapshots. It cannot shrink, and the guest must then extend its own partitions. Architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview."
+                boxcraft_i18n::tr(
+                    "The disk file grows as the guest writes to it. To enlarge the disk, enter a larger capacity and save while the machine is powered off and has no snapshots. It cannot shrink, and the guest must then extend its own partitions. Architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview.",
+                )
             } else if self.fixed_disk {
-                "The disk grows as the guest writes to it. Its capacity, architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview."
+                boxcraft_i18n::tr(
+                    "The disk grows as the guest writes to it. Its capacity, architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview.",
+                )
             } else if super::MANAGED_DISK_HOST {
-                "Not created yet. Saving this capacity does not create a disk. Create one from the machine overview."
+                boxcraft_i18n::tr(
+                    "Not created yet. Saving this capacity does not create a disk. Create one from the machine overview.",
+                )
             } else {
-                "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks."
+                boxcraft_i18n::tr(
+                    "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks.",
+                )
             },
         );
         // Only QEMU has the choice, a 32-bit guest is on the legacy PC already and the Arm board decides for itself.
         let qemu = super::PERSISTENT_HOST || self.runs_on_qemu;
         if qemu && self.architecture.resolved() == Architecture::X86_64 {
-            choices(ui, "Disk controller", &mut self.disk_controller, DiskController::ALL, DiskController::label);
+            choices(
+                ui,
+                boxcraft_i18n::tr("Disk controller"),
+                &mut self.disk_controller,
+                DiskController::ALL,
+                DiskController::label,
+            );
             caption(
                 ui,
-                "SATA by default. IDE gives a 64-bit guest the legacy PC that 32-bit guests always have, for systems that look for their disk and CD on IDE ports only, such as TempleOS. It leaves room for 1 data disk. VirtIO block and NVMe put the disk and data disks on PCI slots 5 to 8 of an x86-64 guest, which then needs a driver for them, and leave the CD on SATA. A choice applies at the next start. A system installed on one controller may not start on another.",
+                boxcraft_i18n::tr(
+                    "SATA by default. IDE gives a 64-bit guest the legacy PC that 32-bit guests always have, for systems that look for their disk and CD on IDE ports only, such as TempleOS. It leaves room for 1 data disk. VirtIO block and NVMe put the disk and data disks on PCI slots 5 to 8 of an x86-64 guest, which then needs a driver for them, and leave the CD on SATA. A choice applies at the next start. A system installed on one controller may not start on another.",
+                ),
             );
         } else if qemu && self.architecture.resolved() == Architecture::Aarch64 {
             caption(
                 ui,
-                "An Arm64 machine has its disks on VirtIO block, or on NVMe for Windows, so it has no disk controller choice.",
+                boxcraft_i18n::tr(
+                    "An Arm64 machine has its disks on VirtIO block, or on NVMe for Windows, so it has no disk controller choice.",
+                ),
             );
         } else if qemu {
             caption(
                 ui,
-                "A 32-bit machine always has its disk and CD on IDE ports, so it has no disk controller choice.",
+                boxcraft_i18n::tr(
+                    "A 32-bit machine always has its disk and CD on IDE ports, so it has no disk controller choice.",
+                ),
             );
         }
         match &self.no_data_disks {
             None if self.fixed_disk => self.data_disk_rows(ui, event),
-            None if super::PERSISTENT_HOST => {
-                caption(ui, "Data disks and the floppy drive are offered once this machine has a disk.")
-            }
-            None => caption(ui, "Data disks are offered once this machine has a disk."),
+            None if super::PERSISTENT_HOST => caption(
+                ui,
+                boxcraft_i18n::tr("Data disks and the floppy drive are offered once this machine has a disk."),
+            ),
+            None => caption(ui, boxcraft_i18n::tr("Data disks are offered once this machine has a disk.")),
             Some(why) => caption(ui, why),
         }
         if !qemu {
-            caption(ui, "The disk controller choice is offered for QEMU disk guests.");
+            caption(ui, boxcraft_i18n::tr("The disk controller choice is offered for QEMU disk guests."));
         }
         ui.add_space(14.);
-        super::section(ui, "Optical drive");
+        super::section(ui, boxcraft_i18n::tr("Optical drive"));
         let disc = self.iso.as_ref().and_then(|iso| iso.file_name()).map(|name| name.to_string_lossy().into_owned());
-        readout(ui, "Disc", disc.as_deref().unwrap_or("Empty"));
+        readout(ui, boxcraft_i18n::tr("Disc"), disc.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
         ui.horizontal_wrapped(|ui| {
-            if action(ui, "Choose ISO…", "folder_open", Variant::SECONDARY) {
+            if action(ui, boxcraft_i18n::tr("Choose ISO…"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::ChooseIso);
             }
-            if self.iso.is_some() && action(ui, "Remove disc", "x_circle", Variant::GHOST) {
+            if self.iso.is_some() && action(ui, boxcraft_i18n::tr("Remove disc"), "x_circle", Variant::GHOST) {
                 self.iso = None;
             }
         });
         caption(
             ui,
             if self.kept_disc {
-                "Read-only. The disc applies when you save and is remembered on this computer until you remove it. Start from disk inserts it and boots the disk. Boot installer boots the disc once."
+                boxcraft_i18n::tr(
+                    "Read-only. The disc applies when you save and is remembered on this computer until you remove it. Start from disk inserts it and boots the disk. Boot installer boots the disc once.",
+                )
             } else {
-                "Read-only. The disc applies when you save and stays selected until you close BoxCraft."
+                boxcraft_i18n::tr(
+                    "Read-only. The disc applies when you save and stays selected until you close BoxCraft.",
+                )
             },
         );
         // Only x86 QEMU disk guests on Linux and on a Mac have the drive. Hyper-V and Apple guests are not offered one.
@@ -1669,66 +1897,79 @@ impl Editor {
             None if self.fixed_disk => self.floppy_rows(ui, event),
             Some(why) if !super::PERSISTENT_HOST => {
                 ui.add_space(super::gaps(ui).section);
-                super::section(ui, "Floppy drive");
+                super::section(ui, boxcraft_i18n::tr("Floppy drive"));
                 caption(ui, why);
             }
             _ => {}
         }
         ui.add_space(14.);
-        super::section(ui, "Snapshots");
+        super::section(ui, boxcraft_i18n::tr("Snapshots"));
         let why = if super::APPLE_MANAGED_HOST {
-            "On a Mac, snapshots and automatic snapshots are offered for a disk QEMU runs. Apple's Virtualization framework has no snapshots. The saved number is kept."
+            boxcraft_i18n::tr(
+                "On a Mac, snapshots and automatic snapshots are offered for a disk QEMU runs. Apple's Virtualization framework has no snapshots. The saved number is kept.",
+            )
         } else if !super::DISK_COPY_HOST {
-            "This computer cannot take snapshots. The saved number is kept for one that can."
+            boxcraft_i18n::tr("This computer cannot take snapshots. The saved number is kept for one that can.")
         } else if !self.fixed_disk {
-            "Snapshots need a disk. Create one from the machine overview."
+            boxcraft_i18n::tr("Snapshots need a disk. Create one from the machine overview.")
         } else {
-            "Snapshots are not available for this machine right now."
+            boxcraft_i18n::tr("Snapshots are not available for this machine right now.")
         };
-        self.link(ui, event, Linked::Snapshots, "Snapshots…", why);
+        self.link(ui, event, Linked::Snapshots, boxcraft_i18n::tr("Snapshots…"), why);
     }
 
     fn floppy_rows(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         ui.add_space(14.);
-        super::section(ui, "Floppy drive");
+        super::section(ui, boxcraft_i18n::tr("Floppy drive"));
         let name = self
             .floppy
             .as_ref()
             .and_then(|(image, _)| image.file_name())
             .map(|name| name.to_string_lossy().into_owned());
-        readout(ui, "Disk", name.as_deref().unwrap_or("Empty"));
+        readout(ui, boxcraft_i18n::tr("Disk"), name.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
         ui.horizontal_wrapped(|ui| {
-            if action(ui, "Choose floppy image…", "folder_open", Variant::SECONDARY) {
+            if action(ui, boxcraft_i18n::tr("Choose floppy image…"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::ChooseFloppy);
             }
-            if self.floppy.is_some() && action(ui, "Remove floppy", "x_circle", Variant::GHOST) {
+            if self.floppy.is_some() && action(ui, boxcraft_i18n::tr("Remove floppy"), "x_circle", Variant::GHOST) {
                 self.floppy = None;
             }
         });
         if let Some((_, writable)) = &mut self.floppy {
-            Checkbox::new(Bind::bound(writable)).label("Let the guest write to this image").show(ui);
+            Checkbox::new(Bind::bound(writable)).label(boxcraft_i18n::tr("Let the guest write to this image")).show(ui);
         }
         caption(
             ui,
-            "Drive A: for installers and boot disks that come on floppies. A raw image of a standard size, from 160 KB to 2.88 MB. Write-protected unless you allow writing. It applies when you save and is remembered on this computer. A floppy in the drive boots before the disk, so remove it when the installer is done. While the guest runs, change or eject the disk from the console's Devices menu.",
+            boxcraft_i18n::tr(
+                "Drive A: for installers and boot disks that come on floppies. A raw image of a standard size, from 160 KB to 2.88 MB. Write-protected unless you allow writing. It applies when you save and is remembered on this computer. A floppy in the drive boots before the disk, so remove it when the installer is done. While the guest runs, change or eject the disk from the console's Devices menu.",
+            ),
         );
     }
 
     /// The name and guest fields. With `focus` the name takes the focus, as the first field of the page.
     fn general(&mut self, ui: &mut Ui, focus: bool) {
-        focused_checked_field(ui, "Name", &mut self.name, "My virtual machine", &mut self.problem, Field::Name, focus);
+        focused_checked_field(
+            ui,
+            boxcraft_i18n::tr("Name"),
+            &mut self.name,
+            boxcraft_i18n::tr("My virtual machine"),
+            &mut self.problem,
+            Field::Name,
+            focus,
+        );
         self.guest_picker(ui);
     }
 
     fn guest_picker(&mut self, ui: &mut Ui) {
         let guest = self.guest.clone();
         ui.horizontal(|ui| {
-            field_label(ui, "Guest OS");
+            field_label(ui, boxcraft_i18n::tr("Guest OS"));
             ui.allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
-                let picker = ComboBox::new("Guest OS", Bind::bound(&mut self.guest), &self.guest_options)
-                    .id_salt("Guest OS")
-                    .placeholder("Choose an operating system")
-                    .sizing(Sizing::Fill);
+                let picker =
+                    ComboBox::new(boxcraft_i18n::tr("Guest OS"), Bind::bound(&mut self.guest), &self.guest_options)
+                        .id_salt(boxcraft_i18n::tr("Guest OS"))
+                        .placeholder(boxcraft_i18n::tr("Choose an operating system"))
+                        .sizing(Sizing::Fill);
                 let picker = take_focus(picker, &mut self.problem, Field::Guest);
                 let picked = picker.show(ui);
                 self.guest_overridden |= picked.edit.response.changed() || picked.edit.submitted;
@@ -1743,20 +1984,29 @@ impl Editor {
             || self.architecture == Architecture::X86
             || self.disk_controller == DiskController::Ide
         {
-            caption(ui, "Secure Boot needs UEFI firmware on a 64-bit machine with a disk controller other than IDE.");
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Secure Boot needs UEFI firmware on a 64-bit machine with a disk controller other than IDE.",
+                ),
+            );
             beside(ui, &self.problem, Field::SecureBoot);
             return;
         }
         choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
         let arm = usize::from(self.architecture.resolved() == Architecture::Aarch64);
         let (about, missing) = match self.secure_boot {
-            SecureBoot::Off => ("Off by default. The firmware has no Secure Boot.", None),
+            SecureBoot::Off => (boxcraft_i18n::tr("Off by default. The firmware has no Secure Boot."), None),
             SecureBoot::Capable => (
-                "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
+                boxcraft_i18n::tr(
+                    "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
+                ),
                 self.secure_boot_missing[arm][0].as_ref(),
             ),
             SecureBoot::Enforcing => (
-                "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
+                boxcraft_i18n::tr(
+                    "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
+                ),
                 self.secure_boot_missing[arm][1].as_ref(),
             ),
         };
@@ -1765,9 +2015,13 @@ impl Editor {
             caption(
                 ui,
                 if self.secure_boot_microsoft[arm] {
-                    "This computer's variables file has Microsoft's keys enrolled, which Windows starts with."
+                    boxcraft_i18n::tr(
+                        "This computer's variables file has Microsoft's keys enrolled, which Windows starts with.",
+                    )
                 } else {
-                    "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager."
+                    boxcraft_i18n::tr(
+                        "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager.",
+                    )
                 },
             );
         }
@@ -1778,7 +2032,7 @@ impl Editor {
             caption(ui, boxcraft_engine::SECURE_BOOT_CHANGE);
             let before = self.replace_variables;
             let replace = Checkbox::new(Bind::bound(&mut self.replace_variables))
-                .label("Replace this machine's UEFI variables file");
+                .label(boxcraft_i18n::tr("Replace this machine's UEFI variables file"));
             take_focus(replace, &mut self.problem, Field::SecureBoot).show(ui);
             self.problem.edited(Field::SecureBoot, self.replace_variables != before);
         }
@@ -1787,48 +2041,77 @@ impl Editor {
 
     fn hardware(&mut self, ui: &mut Ui) {
         if self.fixed_disk {
-            readout(ui, "Architecture", self.architecture.label());
-            readout(ui, "Firmware", self.firmware.label());
-            caption(ui, "Architecture and firmware are fixed for the attached virtual disk.");
+            readout(ui, boxcraft_i18n::tr("Architecture"), self.architecture.label());
+            readout(ui, boxcraft_i18n::tr("Firmware"), self.firmware.label());
+            caption(ui, boxcraft_i18n::tr("Architecture and firmware are fixed for the attached virtual disk."));
         } else {
-            choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
+            choices(
+                ui,
+                boxcraft_i18n::tr("Architecture"),
+                &mut self.architecture,
+                Architecture::ALL,
+                Architecture::label,
+            );
             // Arm64 has no BIOS and 32-bit x86 no UEFI. Such a choice is off and says so, and stays shown so
             // the form does not jump. One that the new architecture rules out is not left selected.
             let architecture = self.architecture;
             if architecture.firmware_refusal(self.firmware).is_some() {
                 self.firmware = Firmware::Auto;
             }
-            choices_where(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label, |firmware| {
-                architecture.firmware_refusal(firmware)
-            });
+            choices_where(
+                ui,
+                boxcraft_i18n::tr("Firmware"),
+                &mut self.firmware,
+                Firmware::ALL,
+                Firmware::label,
+                |firmware| architecture.firmware_refusal(firmware),
+            );
         }
-        checked_field(ui, "Virtual CPUs", &mut self.cpus, "Count", &mut self.problem, Field::Cpus);
+        checked_field(
+            ui,
+            boxcraft_i18n::tr("Virtual CPUs"),
+            &mut self.cpus,
+            boxcraft_i18n::tr("Count"),
+            &mut self.problem,
+            Field::Cpus,
+        );
         // Only QEMU reads the processor settings. Hyper-V and Apple guests get the count alone.
         if super::PERSISTENT_HOST {
             self.processor(ui);
         } else if super::APPLE_MANAGED_HOST && self.architecture.resolved() == Architecture::X86_64 {
             self.cpu_model(ui, true);
         }
-        checked_field(ui, "Memory (MiB)", &mut self.memory, "MiB", &mut self.problem, Field::Memory);
+        checked_field(ui, boxcraft_i18n::tr("Memory (MiB)"), &mut self.memory, "MiB", &mut self.problem, Field::Memory);
     }
 
     fn cpu_model(&mut self, ui: &mut Ui, emulated: bool) {
         let label = if emulated { CpuModel::emulated_label } else { CpuModel::label };
-        choices(ui, "CPU model", &mut self.processor.model, CpuModel::ALL, label);
+        choices(ui, boxcraft_i18n::tr("CPU model"), &mut self.processor.model, CpuModel::ALL, label);
     }
 
     fn processor(&mut self, ui: &mut Ui) {
-        checked_field(ui, "Sockets", &mut self.sockets, "Count", &mut self.problem, Field::Sockets);
+        checked_field(
+            ui,
+            boxcraft_i18n::tr("Sockets"),
+            &mut self.sockets,
+            boxcraft_i18n::tr("Count"),
+            &mut self.problem,
+            Field::Sockets,
+        );
         let cores = match (self.cpus.trim().parse::<u16>(), self.sockets.trim().parse::<u16>()) {
             (Ok(cpus), Ok(sockets)) if sockets > 0 && cpus.is_multiple_of(sockets) => (cpus / sockets).to_string(),
-            _ => "The sockets must divide the virtual CPUs evenly".into(),
+            _ => boxcraft_i18n::tr("The sockets must divide the virtual CPUs evenly").into(),
         };
-        readout(ui, "Cores per socket", &cores);
+        readout(ui, boxcraft_i18n::tr("Cores per socket"), &cores);
         self.cpu_model(ui, false);
         let host = &*super::NESTED;
         ui.horizontal_wrapped(|ui| {
-            field_label(ui, "Nested virtualization");
-            for (choice, label) in [(None, "Follow CPU model"), (Some(true), "Expose"), (Some(false), "Hide")] {
+            field_label(ui, boxcraft_i18n::tr("Nested virtualization"));
+            for (choice, label) in [
+                (None, boxcraft_i18n::tr("Follow CPU model")),
+                (Some(true), boxcraft_i18n::tr("Expose")),
+                (Some(false), boxcraft_i18n::tr("Hide")),
+            ] {
                 let selected = self.processor.nested == choice;
                 if Button::new(label)
                     .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
@@ -1842,13 +2125,21 @@ impl Editor {
             }
         });
         let exposed = self.processor.exposes_virtualization(host.is_ok());
-        readout(ui, "This machine gets", if exposed { "Virtualization exposed" } else { "Virtualization hidden" });
+        readout(
+            ui,
+            boxcraft_i18n::tr("This machine gets"),
+            if exposed {
+                boxcraft_i18n::tr("Virtualization exposed")
+            } else {
+                boxcraft_i18n::tr("Virtualization hidden")
+            },
+        );
         caption(
             ui,
             match host {
-                Ok(_) => {
-                    "Host passthrough gives the guest this computer's processor, including its virtualization extension unless hidden. Baseline is a fixed older Intel model for guests that must not depend on this processor. The settings apply at the next start."
-                }
+                Ok(_) => boxcraft_i18n::tr(
+                    "Host passthrough gives the guest this computer's processor, including its virtualization extension unless hidden. Baseline is a fixed older Intel model for guests that must not depend on this processor. The settings apply at the next start.",
+                ),
                 Err(reason) => reason,
             },
         );
@@ -1856,18 +2147,32 @@ impl Editor {
 
     fn disk_capacity(&mut self, ui: &mut Ui) {
         if !self.fixed_disk {
-            checked_field(ui, "Planned disk (GiB)", &mut self.disk, "GiB", &mut self.problem, Field::Disk);
+            checked_field(
+                ui,
+                boxcraft_i18n::tr("Planned disk (GiB)"),
+                &mut self.disk,
+                "GiB",
+                &mut self.problem,
+                Field::Disk,
+            );
         } else if super::PERSISTENT_HOST {
-            checked_field(ui, "Disk capacity (GiB)", &mut self.disk, "GiB", &mut self.problem, Field::Disk);
+            checked_field(
+                ui,
+                boxcraft_i18n::tr("Disk capacity (GiB)"),
+                &mut self.disk,
+                "GiB",
+                &mut self.problem,
+                Field::Disk,
+            );
         } else {
-            readout(ui, "Disk capacity", &format!("{} GiB", self.disk));
+            readout(ui, boxcraft_i18n::tr("Disk capacity"), &format!("{} GiB", self.disk));
             beside(ui, &self.problem, Field::Disk);
         }
     }
 
     fn network_choices(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            field_label(ui, "Network");
+            field_label(ui, boxcraft_i18n::tr("Network"));
             for mode in Network::ALL {
                 if Button::new(mode.label())
                     .variant(if self.network == mode { Variant::PRIMARY } else { Variant::SECONDARY })
@@ -1885,16 +2190,24 @@ impl Editor {
             caption(ui, network_note(self.network));
             // Only where QEMU builds the adapter. Hidden while Disconnected, which has none.
             if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal | Network::Bridged) {
-                choices(ui, "Network card", &mut self.network_card, NetworkCard::ALL, NetworkCard::label);
+                choices(
+                    ui,
+                    boxcraft_i18n::tr("Network card"),
+                    &mut self.network_card,
+                    NetworkCard::ALL,
+                    NetworkCard::label,
+                );
                 caption(
                     ui,
-                    "Intel e1000 by default. AMD PCnet is for DOS and other systems from before about 2001, which have no e1000 driver. It applies at the next start from disk. Guided Ubuntu setup prepares the network for the e1000 only.",
+                    boxcraft_i18n::tr(
+                        "Intel e1000 by default. AMD PCnet is for DOS and other systems from before about 2001, which have no e1000 driver. It applies at the next start from disk. Guided Ubuntu setup prepares the network for the e1000 only.",
+                    ),
                 );
             }
             if self.id.is_some() && matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal) {
                 checked_field(
                     ui,
-                    "Hold packets (ms)",
+                    boxcraft_i18n::tr("Hold packets (ms)"),
                     &mut self.network_delay,
                     "ms",
                     &mut self.problem,
@@ -1902,7 +2215,9 @@ impl Editor {
                 );
                 caption(
                     ui,
-                    "0 is off. Otherwise QEMU holds this adapter's packets in both directions and releases them together every so many milliseconds, up to 1000. A reply from another computer takes between one and two intervals longer, and transfers slow down sharply. This is not a fixed latency, a bandwidth limit or packet loss.",
+                    boxcraft_i18n::tr(
+                        "0 is off. Otherwise QEMU holds this adapter's packets in both directions and releases them together every so many milliseconds, up to 1000. A reply from another computer takes between one and two intervals longer, and transfers slow down sharply. This is not a fixed latency, a bandwidth limit or packet loss.",
+                    ),
                 );
             }
         }
@@ -1921,7 +2236,7 @@ impl Editor {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            field_label(ui, "Bridge");
+            field_label(ui, boxcraft_i18n::tr("Bridge"));
             for uplink in &found.uplinks {
                 let chosen = self.bridge == uplink.name;
                 if Button::new(format!("{} ({})", uplink.name, uplink.kind.label()))
@@ -1937,7 +2252,9 @@ impl Editor {
         });
         for uplink in &found.uplinks {
             match (&uplink.refused, &uplink.note) {
-                (Some(why), _) => caption(ui, &format!("{} cannot be used: {why}", uplink.name)),
+                (Some(why), _) => {
+                    caption(ui, &boxcraft_i18n::tf!("{} cannot be used: {why}", "{} 不能使用：{why}", uplink.name))
+                }
                 (None, Some(note)) if self.bridge == uplink.name => caption(ui, note),
                 _ => {}
             }
@@ -1947,11 +2264,17 @@ impl Editor {
         }
         let saved = self.bridge.trim();
         if saved.is_empty() {
-            caption(ui, "Choose what the guest joins. A Bridged guest without one does not start.");
+            caption(ui, boxcraft_i18n::tr("Choose what the guest joins. A Bridged guest without one does not start."));
         } else if !found.uplinks.iter().any(|uplink| uplink.name == saved) {
-            caption(ui, &format!("{saved} is not on this computer now, so the guest would not start."));
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "{saved} is not on this computer now, so the guest would not start.",
+                    "{saved} 现在不在这台电脑上，所以无法启动来宾。"
+                ),
+            );
         }
-        if action(ui, "Check again", "refresh", Variant::GHOST) {
+        if action(ui, boxcraft_i18n::tr("Check again"), "refresh", Variant::GHOST) {
             self.bridging = Some(boxcraft_engine::bridging());
         }
     }
@@ -1970,19 +2293,19 @@ pub(super) fn network_offered(mode: Network) -> bool {
 /// What the selected mode gives a QEMU disk guest on Linux. Bridged stays disabled there.
 fn network_note(mode: Network) -> &'static str {
     match mode {
-        Network::Disconnected => "Disconnected: the guest has no network adapter.",
-        Network::Nat => {
-            "NAT: the guest reaches the internet, the LAN and this computer. This computer reaches the guest through port forwarding."
-        }
-        Network::HostOnly => {
-            "Host-only: no internet or LAN. This computer reaches the guest through port forwarding, and the guest cannot open connections to this computer."
-        }
-        Network::Internal => {
-            "Internal: a private segment shared with the other running Internal guests of this library, with no route to this computer, the LAN or the internet. There is no DHCP, so set addresses in the guests."
-        }
-        Network::Bridged => {
-            "Bridged: the guest joins the LAN as a computer of its own and gets its address from the LAN's DHCP server. Port forwarding does not apply."
-        }
+        Network::Disconnected => boxcraft_i18n::tr("Disconnected: the guest has no network adapter."),
+        Network::Nat => boxcraft_i18n::tr(
+            "NAT: the guest reaches the internet, the LAN and this computer. This computer reaches the guest through port forwarding.",
+        ),
+        Network::HostOnly => boxcraft_i18n::tr(
+            "Host-only: no internet or LAN. This computer reaches the guest through port forwarding, and the guest cannot open connections to this computer.",
+        ),
+        Network::Internal => boxcraft_i18n::tr(
+            "Internal: a private segment shared with the other running Internal guests of this library, with no route to this computer, the LAN or the internet. There is no DHCP, so set addresses in the guests.",
+        ),
+        Network::Bridged => boxcraft_i18n::tr(
+            "Bridged: the guest joins the LAN as a computer of its own and gets its address from the LAN's DHCP server. Port forwarding does not apply.",
+        ),
     }
 }
 
@@ -2009,11 +2332,13 @@ fn choices_where<T: Copy + PartialEq>(
         field_label(ui, label);
         for &choice in all {
             let selected = choice == *current;
-            let mut button = Button::new(title(choice))
+            let mut button = Button::new(boxcraft_i18n::tr(title(choice)))
                 .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
                 .selected(selected);
             if let Some(reason) = off(choice) {
-                button = button.enabled(false).tooltip(TooltipSpec::new(title(choice)).disabled_text(reason));
+                button = button.enabled(false).tooltip(
+                    TooltipSpec::new(boxcraft_i18n::tr(title(choice))).disabled_text(boxcraft_i18n::tr_str(reason)),
+                );
             }
             if button.show(ui).clicked() {
                 *current = choice;
@@ -2028,7 +2353,7 @@ const FIELD_LABEL_WIDTH: f32 = 118.;
 fn field_label(ui: &mut Ui, label: &'static str) {
     ui.vertical(|ui| {
         ui.set_width(FIELD_LABEL_WIDTH);
-        Text::new(label).show(ui);
+        Text::new(boxcraft_i18n::tr(label)).show(ui);
     });
 }
 
@@ -2036,7 +2361,7 @@ fn field_label(ui: &mut Ui, label: &'static str) {
 fn saved(ui: &mut Ui, label: &'static str, value: &str) {
     ui.horizontal_top(|ui| {
         field_label(ui, label);
-        ui.vertical(|ui| Text::new(value.to_owned()).show(ui));
+        ui.vertical(|ui| Text::new(boxcraft_i18n::tr_str(value).to_owned()).show(ui));
     });
 }
 
@@ -2044,13 +2369,20 @@ fn saved(ui: &mut Ui, label: &'static str, value: &str) {
 /// `subject` starts that line, as "Sound is".
 fn elsewhere(ui: &mut Ui, label: &'static str, value: &str, subject: &str) {
     readout(ui, label, value);
-    caption(ui, &format!("{subject} offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"));
+    caption(
+        ui,
+        &boxcraft_i18n::tf!(
+            "{subject} offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+            "{subject}为 Linux x86-64 上的 QEMU 磁盘客户机提供。{elsewhere}",
+            elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+        ),
+    );
 }
 
 fn readout(ui: &mut Ui, label: &'static str, value: &str) {
     ui.horizontal(|ui| {
         field_label(ui, label);
-        Text::new(value.to_owned()).show(ui);
+        Text::new(boxcraft_i18n::tr_str(value).to_owned()).show(ui);
     });
 }
 
@@ -2117,7 +2449,7 @@ fn beside(ui: &mut Ui, problem: &Problem, field: Field) {
 
 /// Something Save changes refused: the theme's failure mark beside the words, read out as an alert when it appears.
 fn refusal(ui: &mut Ui, message: &str) {
-    Notice::new(Tone::Bad, message.to_owned()).announce(Politeness::Assertive).show(ui);
+    Notice::new(Tone::Bad, boxcraft_i18n::tr_str(message).to_owned()).announce(Politeness::Assertive).show(ui);
 }
 
 #[cfg(test)]
@@ -2127,7 +2459,7 @@ mod tests {
     fn plan(guest: &str, cpus: u16) -> SetupPlan {
         SetupPlan {
             config: Definition { name: guest.into(), guest: guest.into(), cpus, ..Definition::default() },
-            source: "Recognised from its file name",
+            source: boxcraft_i18n::tr("Recognised from its file name"),
             volume: None,
             boot: None,
             architecture: None,

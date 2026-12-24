@@ -48,14 +48,14 @@ impl Folders {
             .enumerate()
             .map(|(n, row)| {
                 let share = Share { path: row.share.path.trim().into(), ..row.share.clone() };
-                share.validate().map(|()| share).map_err(|e| format!("Folder {}. {e}.", n + 1))
+                share.validate().map(|()| share).map_err(|e| boxcraft_i18n::tf!("Folder {}. {e}.", "文件夹 {}。{e}。", n + 1))
             })
             .collect()
     }
 
     pub fn show(&mut self, ui: &mut Ui, machine: &Machine) -> Response {
         let virtiofs = self.virtiofs;
-        heading(ui, &format!("Shared folders   ·   {}", machine.config.name));
+        heading(ui, &boxcraft_i18n::tf!("Shared folders   ·   {}", "共享文件夹 · {}", machine.config.name));
         let kind = if virtiofs { "virtiofs" } else { "9p" };
         caption(
             ui,
@@ -64,10 +64,10 @@ impl Folders {
             ),
         );
         ui.add_space(12.);
-        section(ui, "Host folder and guest tag");
+        section(ui, boxcraft_i18n::tr("Host folder and guest tag"));
         caption(
             ui,
-            "Folders are read-only unless you clear the box. A writable folder lets the guest create, change and delete files there as your host account.",
+            boxcraft_i18n::tr("Folders are read-only unless you clear the box. A writable folder lets the guest create, change and delete files there as your host account."),
         );
         Divider::horizontal().show(ui);
         let mut remove = None;
@@ -81,11 +81,11 @@ impl Folders {
             self.error.clear();
         }
         if self.rows.is_empty() {
-            caption(ui, "No folders shared.");
+            caption(ui, boxcraft_i18n::tr("No folders shared."));
         }
         let mut result = Response::None;
         ui.horizontal_wrapped(|ui| {
-            if Button::new("Add folder…")
+            if Button::new(boxcraft_i18n::tr("Add folder…"))
                 .icon(IconId::new("plus"))
                 .variant(Variant::SECONDARY)
                 .enabled(self.rows.len() < Share::MAX)
@@ -95,7 +95,7 @@ impl Folders {
                 result = Response::ChooseFolder;
             }
             // The system folder dialog can be unavailable. A typed path is checked the same way on save.
-            if Button::new("Enter a path").enabled(self.rows.len() < Share::MAX).show(ui).clicked() {
+            if Button::new(boxcraft_i18n::tr("Enter a path")).enabled(self.rows.len() < Share::MAX).show(ui).clicked() {
                 self.push(Share { tag: String::new(), path: String::new(), read_only: true });
             }
             caption(ui, &format!("{} of {} folders", self.rows.len(), Share::MAX));
@@ -105,7 +105,7 @@ impl Folders {
             problem(ui, &self.error);
         }
         ui.horizontal_wrapped(|ui| {
-            if action(ui, "Save folders", "check", Variant::PRIMARY) {
+            if action(ui, boxcraft_i18n::tr("Save folders"), "check", Variant::PRIMARY) {
                 match self.read() {
                     Ok(shares) => result = Response::SaveShares(shares),
                     Err(e) => self.error = e,
@@ -123,7 +123,7 @@ impl Row {
     fn show(&mut self, ui: &mut Ui, virtiofs: bool) -> bool {
         let share = &mut self.share;
         ui.horizontal_wrapped(|ui| {
-            for (label, text, width) in [("Tag", &mut share.tag, 140.), ("Host folder", &mut share.path, 380.)] {
+            for (label, text, width) in [(boxcraft_i18n::tr("Tag"), &mut share.tag, 140.), (boxcraft_i18n::tr("Host folder"), &mut share.path, 380.)] {
                 ui.allocate_ui(egui::vec2(width, 30.), |ui| {
                     TextField::new(label, Bind::bound(text))
                         .id_salt(label)
@@ -132,20 +132,20 @@ impl Row {
                         .show(ui);
                 });
             }
-            Checkbox::new(Bind::bound(&mut share.read_only)).label("Read-only").show(ui);
+            Checkbox::new(Bind::bound(&mut share.read_only)).label(boxcraft_i18n::tr("Read-only")).show(ui);
         });
         let command = share.validate().is_ok().then(|| share.mount_command(virtiofs));
         if let Some(command) = &command {
-            caption(ui, &format!("In the guest:  {command}"));
+            caption(ui, &boxcraft_i18n::tf!("In the guest:  {command}", "在客机中: {command}"));
         }
         let remove = ui
             .horizontal_wrapped(|ui| {
                 if let Some(command) = command
-                    && action(ui, "Copy command", "copy", Variant::GHOST)
+                    && action(ui, boxcraft_i18n::tr("Copy command"), "copy", Variant::GHOST)
                 {
                     ui.ctx().copy_text(command);
                 }
-                action(ui, "Remove", "trash", Variant::GHOST)
+                action(ui, boxcraft_i18n::tr("Remove"), "trash", Variant::GHOST)
             })
             .inner;
         ui.add_space(6.);

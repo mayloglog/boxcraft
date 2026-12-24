@@ -27,7 +27,7 @@ mod remote_display;
 mod shares;
 mod terminal;
 mod updates;
-pub use updates::{UPDATE_APP, finish_update};
+pub use updates::{UPDATE_APP, finish_update, update_app};
 #[cfg(test)]
 mod shots;
 mod viewer;
@@ -243,6 +243,13 @@ fn the_autostart_line_names_what_started_and_every_failure() {
     );
 }
 
+/// Install the Craft host with the active locale so `craft-ui` word sets and library widgets
+/// resolve their text from the same catalog as BoxCraft's own `tr()`.
+pub(crate) fn install_host(ctx: &Context) {
+    let app = craft_host::AppInfo { id: "boxcraft", name: "BoxCraft", version: env!("CARGO_PKG_VERSION") };
+    craft_host::Host::builder(app).i18n(boxcraft_i18n::craft_i18n()).lang(boxcraft_i18n::craft_lang()).install(ctx);
+}
+
 impl Desktop {
     /// A desktop on the default preferences, saved nowhere: what a test or an embedding starts with.
     pub fn new(ctx: &Context, manager: Manager, installer: Option<PathBuf>) -> Self {
@@ -270,6 +277,13 @@ impl Desktop {
         nightly: Option<NightlyConfig>,
     ) -> Self {
         fonts::install(ctx);
+        // Desktop tests assert the English baseline regardless of the host's LANG/LC_ALL.
+        // Real launches still follow ui.language and the system locale.
+        #[cfg(not(test))]
+        boxcraft_i18n::init(preferences.get().ui.language.as_str());
+        #[cfg(test)]
+        boxcraft_i18n::set(boxcraft_i18n::Locale::En);
+        install_host(ctx);
         let selection = manager.machines().first().map(|m| m.id);
         // shortcut: BoxCraft ships one dark theme, so egui's own panels stay dark on a light
         // system. Only the visuals change: switching the window theme leaves Windows with a
@@ -390,9 +404,10 @@ impl Desktop {
                 Err(_) if pending.waited.is_none_or(|since| since.elapsed() < RELEASE_WAIT) => {
                     self.remove_when_off =
                         Some(RemoveWhenOff { waited: pending.waited.or(Some(Instant::now())), ..pending });
-                    self.message =
-                        "Machine powered off. Waiting for the guest to release its disk before deleting its files."
-                            .into();
+                    self.message = boxcraft_i18n::tr(
+                        "Machine powered off. Waiting for the guest to release its disk before deleting its files.",
+                    )
+                    .into();
                     return;
                 }
                 Err(error) => {
@@ -459,27 +474,33 @@ impl Desktop {
         self.select(selection);
         self.media.retain(|id, _| self.manager.get(*id).is_ok());
         self.views.retain(|id, _| self.manager.get(*id).is_ok());
-        self.message = "Library reloaded".into();
+        self.message = boxcraft_i18n::tr("Library reloaded").into();
     }
 
     fn library(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            Text::new("Machines").role(TypeRole::Title).show(ui);
+            Text::new(boxcraft_i18n::tr("Machines")).role(TypeRole::Title).show(ui);
             Badge::count(self.manager.machines().len() as u32).show(ui);
-            let button =
-                Button::new("Sort").icon(IconId::new("sort")).popup(PopupKind::Menu).variant(Variant::GHOST).show(ui);
-            Menu::new("Sort machines").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
-                for &order in Sort::ALL {
-                    if MenuItem::new(order.label()).radio_mark(self.sort == order).show(ui).ran {
-                        self.sort = order;
+            let button = Button::new(boxcraft_i18n::tr("Sort"))
+                .icon(IconId::new("sort"))
+                .popup(PopupKind::Menu)
+                .variant(Variant::GHOST)
+                .show(ui);
+            Menu::new(boxcraft_i18n::tr("Sort machines")).opened_by(&button.response, Trigger::Click).show(
+                ui,
+                |ui, _| {
+                    for &order in Sort::ALL {
+                        if MenuItem::new(boxcraft_i18n::tr(order.label())).radio_mark(self.sort == order).show(ui).ran {
+                            self.sort = order;
+                        }
                     }
-                }
-            });
+                },
+            );
         });
         ui.add_space(10.);
         ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
-            TextField::search("Search machines", Bind::bound(&mut self.filter))
-                .placeholder("Search machines")
+            TextField::search(boxcraft_i18n::tr("Search machines"), Bind::bound(&mut self.filter))
+                .placeholder(boxcraft_i18n::tr("Search machines"))
                 .sizing(Sizing::Fill)
                 .show(ui);
         });
@@ -495,9 +516,9 @@ impl Desktop {
             caption(
                 ui,
                 if self.manager.machines().is_empty() {
-                    "Your machines will appear here."
+                    boxcraft_i18n::tr("Your machines will appear here.")
                 } else {
-                    "No matching machines"
+                    boxcraft_i18n::tr("No matching machines")
                 },
             );
             return;
@@ -524,7 +545,11 @@ impl Desktop {
                     let cfg = &machine.config;
                     let status = self.status(machine.id);
                     let row = ListRow::new(cfg.name.clone()).depth(usize::from(!cfg.group.is_empty()));
-                    let row = if cfg.favorite { row.trailing_icon(IconId::new("star"), "Favorite") } else { row };
+                    let row = if cfg.favorite {
+                        row.trailing_icon(IconId::new("star"), boxcraft_i18n::tr("Favorite"))
+                    } else {
+                        row
+                    };
                     row.detail(format!("{}   ·   {status}", cfg.guest))
                         .icon({
                             let icon = guest_icons::icon(&cfg.guest);
@@ -595,7 +620,9 @@ impl Desktop {
                 let qemu =
                     self.host.qemu.as_ref().map(|qemu| format!("  ·  {}", qemu.status_line())).unwrap_or_default();
                 // The whole line stays the accessible name when it is cut short.
-                Text::new(format!("Ready  ·  {platform}  ·  {}{qemu}", self.host.arch)).elide(Elide::End).show(ui);
+                Text::new(format!("{}  ·  {}  ·  {}{}", boxcraft_i18n::tr("Ready"), platform, self.host.arch, qemu))
+                    .elide(Elide::End)
+                    .show(ui);
             });
             self.remote_button(ui);
             return;
@@ -607,14 +634,14 @@ impl Desktop {
         let (available, detail) = match &self.host.status {
             Status::Available { .. } | Status::NativeReady => (true, None),
             Status::Unavailable { reason } => (false, Some(reason.clone())),
-            Status::Planned => (false, Some("Support for this platform is planned.".to_owned())),
-            Status::Unsupported => (false, Some("This platform is not supported.".to_owned())),
+            Status::Planned => (false, Some(boxcraft_i18n::tr("Support for this platform is planned.").to_owned())),
+            Status::Unsupported => (false, Some(boxcraft_i18n::tr("This platform is not supported.").to_owned())),
         };
         ui.horizontal(|ui| {
             let (icon, tone, label) = if available {
-                ("check", Tone::Good, "Virtualization available")
+                ("check", Tone::Good, boxcraft_i18n::tr("Virtualization available"))
             } else {
-                ("x_circle", Tone::Bad, "Virtualization unavailable")
+                ("x_circle", Tone::Bad, boxcraft_i18n::tr("Virtualization unavailable"))
             };
             Icon::new(IconId::new(icon).into()).tone(tone).show(ui);
             Text::new(label).show(ui);
@@ -634,39 +661,40 @@ impl Desktop {
             caption(ui, fallback);
         }
         // The reasons come from crates/host/native/hyper-v.ps1 and crates/host/src/windows.rs.
-        let setup = [fallback.as_deref(), detail.as_deref()].into_iter().flatten().find_map(|reason| {
-            if reason.contains("Windows Hypervisor Platform is not turned on") {
-                Some((
-                    "Windows Features",
-                    [
-                        "1. Open Windows Features and approve the prompt.",
-                        "2. Tick Windows Hypervisor Platform, then choose OK.",
-                        "3. Restart Windows and reopen BoxCraft.",
-                    ],
-                ))
-            } else if reason.contains("Hyper-V is not enabled") {
-                Some((
-                    // "Open Windows Features" does not fit the side panel.
-                    "Windows Features",
-                    [
-                        "1. Open Windows Features and approve the prompt.",
-                        "2. Tick Hyper-V, then choose OK.",
-                        "3. Restart Windows and reopen BoxCraft.",
-                    ],
-                ))
-            } else if reason.contains("Hyper-V Administrators") {
-                Some((
-                    "Users and Groups",
-                    [
-                        "1. Open Users and Groups and approve the prompt.",
-                        "2. In Groups, open Hyper-V Administrators and add your account.",
-                        "3. Sign out of Windows, sign in and reopen BoxCraft.",
-                    ],
-                ))
-            } else {
-                None
-            }
-        });
+        let setup =
+            [self.host.fallback_reason.as_deref(), detail.as_deref()].into_iter().flatten().find_map(|reason| {
+                if reason.contains("Windows Hypervisor Platform is not turned on") {
+                    Some((
+                        "Windows Features",
+                        [
+                            boxcraft_i18n::tr("1. Open Windows Features and approve the prompt."),
+                            boxcraft_i18n::tr("2. Tick Windows Hypervisor Platform, then choose OK."),
+                            boxcraft_i18n::tr("3. Restart Windows and reopen BoxCraft."),
+                        ],
+                    ))
+                } else if reason.contains("Hyper-V is not enabled") {
+                    Some((
+                        // "Open Windows Features" does not fit the side panel.
+                        "Windows Features",
+                        [
+                            boxcraft_i18n::tr("1. Open Windows Features and approve the prompt."),
+                            boxcraft_i18n::tr("2. Tick Hyper-V, then choose OK."),
+                            boxcraft_i18n::tr("3. Restart Windows and reopen BoxCraft."),
+                        ],
+                    ))
+                } else if reason.contains("Hyper-V Administrators") {
+                    Some((
+                        "Users and Groups",
+                        [
+                            boxcraft_i18n::tr("1. Open Users and Groups and approve the prompt."),
+                            boxcraft_i18n::tr("2. In Groups, open Hyper-V Administrators and add your account."),
+                            boxcraft_i18n::tr("3. Sign out of Windows, sign in and reopen BoxCraft."),
+                        ],
+                    ))
+                } else {
+                    None
+                }
+            });
         if let Some((button, steps)) = setup {
             for step in steps {
                 Text::new(step).show(ui);
@@ -695,7 +723,7 @@ impl Desktop {
     }
 
     fn remote_button(&mut self, ui: &mut Ui) {
-        if Button::new("Remote host…")
+        if Button::new(boxcraft_i18n::tr("Remote host…"))
             .variant(Variant::SECONDARY)
             .enabled(!self.busy() && !self.confirm_remove && !self.dialogs.is_open() && self.dialogs.queued() == 0)
             .show(ui)
@@ -712,7 +740,9 @@ impl Desktop {
     }
 
     fn choose_iso(&mut self, machine: Option<MachineId>) {
-        let dialog = FileDialog::open().title("Choose a trusted installer image").filter("ISO image", &["iso"]);
+        let dialog = FileDialog::open()
+            .title(boxcraft_i18n::tr("Choose a trusted installer image"))
+            .filter("ISO image", &["iso"]);
         // A new machine on a Mac with Apple silicon may also start from a macOS restore image.
         let dialog = if APPLE_MANAGED_HOST && machine.is_none() && self.editor.as_ref().is_some_and(|e| e.id.is_none())
         {
@@ -726,7 +756,7 @@ impl Desktop {
     fn choose_floppy(&mut self, machine: Option<MachineId>) {
         self.dialogs.ask(
             FileDialog::open()
-                .title("Choose a trusted floppy image")
+                .title(boxcraft_i18n::tr("Choose a trusted floppy image"))
                 .filter("Floppy image", &["img", "ima", "flp", "vfd", "dsk"])
                 .filter("All files", &["*"]),
             Pick::Floppy(machine),
@@ -741,7 +771,7 @@ impl Desktop {
         let text = match self.manager.set_floppy(id, image.as_deref().map(|image| (image, writable))) {
             Ok(_) if name.is_none() => "Floppy ejected".to_owned(),
             Ok(true) => format!("Floppy changed to {}", name.unwrap_or_default()),
-            Ok(false) => "Floppy saved for the next start".to_owned(),
+            Ok(false) => boxcraft_i18n::tr("Floppy saved for the next start").to_owned(),
             Err(error) => error,
         };
         match self.session.iter_mut().chain(&mut self.parked).find(|active| active.id == id) {
@@ -832,7 +862,7 @@ impl Desktop {
         let floppy = (editor.fixed_disk && editor.no_floppy.is_none()).then(|| editor.floppy.clone());
         self.filter.clear();
         self.select(Some(id));
-        self.message = "Machine definition saved".into();
+        self.message = boxcraft_i18n::tr("Machine definition saved").into();
         // A definition allocates nothing, so it is saved. Creating the disk refuses until the capacity fits.
         if let Ok(machine) = self.manager.get(id)
             && machine.disk.is_none()
@@ -872,7 +902,7 @@ impl Desktop {
 
     fn shortcuts_page(&mut self, ui: &mut Ui) {
         heading(ui, "Keyboard shortcuts");
-        if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+        if action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST) {
             self.shortcuts = false;
             return;
         }
@@ -892,8 +922,8 @@ impl Desktop {
     }
 
     fn notices_page(&mut self, ui: &mut Ui) {
-        heading(ui, "Third-party software");
-        if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+        heading(ui, boxcraft_i18n::tr("Third-party software"));
+        if action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST) {
             self.notices = None;
             return;
         }
@@ -901,24 +931,27 @@ impl Desktop {
         caption(ui, &notices.note);
         match &self.host.qemu {
             Some(qemu) => {
-                Text::new(format!("In use: {}", qemu.summary())).show(ui);
-                SelectableText::new("QEMU path", &qemu.path.display().to_string()).mono().multiline().show(ui);
+                Text::new(boxcraft_i18n::tf!("In use: {}", "正在使用：{}", qemu.summary())).show(ui);
+                SelectableText::new(boxcraft_i18n::tr("QEMU path"), &qemu.path.display().to_string())
+                    .mono()
+                    .multiline()
+                    .show(ui);
             }
             None => {
-                Text::new("In use: no QEMU was found.").show(ui);
+                Text::new(boxcraft_i18n::tr("In use: no QEMU was found.")).show(ui);
             }
         }
         let Some(bundle) = &notices.bundle else { return };
-        section(ui, "Components");
+        section(ui, boxcraft_i18n::tr("Components"));
         for c in &bundle.components {
             Text::new(format!("{} {}   ·   {}", c.name, c.version, c.license)).show(ui);
             if !c.source.is_empty() {
                 caption(ui, &c.source);
             }
         }
-        section(ui, "Source code");
-        SelectableText::new("Source code offer", &bundle.source_offer).mono().multiline().show(ui);
-        section(ui, "Licence texts");
+        section(ui, boxcraft_i18n::tr("Source code"));
+        SelectableText::new(boxcraft_i18n::tr("Source code offer"), &bundle.source_offer).mono().multiline().show(ui);
+        section(ui, boxcraft_i18n::tr("Licence texts"));
         ui.horizontal_wrapped(|ui| {
             for name in &bundle.licenses {
                 if Button::new(name.clone()).icon(IconId::new("info")).variant(Variant::SECONDARY).show(ui).clicked() {
@@ -930,32 +963,43 @@ impl Desktop {
         if let Some((name, text)) = open {
             Divider::horizontal().show(ui);
             Text::new(name.clone()).show(ui);
-            SelectableText::new(format!("{name} licence text"), text.as_str()).mono().multiline().show(ui);
+            SelectableText::new(
+                boxcraft_i18n::tf!("{name} licence text", "{name} 许可协议文本", name = name),
+                text.as_str(),
+            )
+            .mono()
+            .multiline()
+            .show(ui);
         }
     }
 
     fn support_page(&mut self, ui: &mut Ui) {
         let Some((scope, bundle, text)) = &self.support else { return };
         let scope = *scope;
-        let name = scope.and_then(|id| self.manager.get(id).ok()).map_or("Whole library", |m| m.config.name.as_str());
-        heading(ui, &format!("Support bundle   ·   {name}"));
+        let name = scope
+            .and_then(|id| self.manager.get(id).ok())
+            .map_or(boxcraft_i18n::tr("Whole library"), |m| m.config.name.as_str());
+        heading(ui, &boxcraft_i18n::tf!("Support bundle   ·   {name}", "支持包   ·   {name}", name = name));
         caption(
             ui,
-            "BoxCraft sends nothing anywhere. Save writes one ZIP file holding exactly the text below, for you to \
+            boxcraft_i18n::tr(
+                "BoxCraft sends nothing anywhere. Save writes one ZIP file holding exactly the text below, for you to \
              review and share yourself. Your home folder, the library folder, shared-folder paths and MAC addresses \
              are replaced. Machine names are kept. Disk contents, screenshots, serial output, the clipboard and \
              installer media are never included.",
+            ),
         );
         ui.add_space(12.);
         let (mut back, mut save, mut whole) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
-            back = action(ui, "Back", "arrow_left_fixed", Variant::GHOST);
-            save = bundle.is_some() && action(ui, "Save bundle…", "save", Variant::SECONDARY);
-            whole = scope.is_some() && action(ui, "Include whole library", "folder", Variant::SECONDARY);
+            back = action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST);
+            save = bundle.is_some() && action(ui, boxcraft_i18n::tr("Save bundle…"), "save", Variant::SECONDARY);
+            whole =
+                scope.is_some() && action(ui, boxcraft_i18n::tr("Include whole library"), "folder", Variant::SECONDARY);
         });
         Divider::horizontal().show(ui);
         if bundle.is_some() {
-            SelectableText::new("Support bundle contents", text).mono().multiline().show(ui);
+            SelectableText::new(boxcraft_i18n::tr("Support bundle contents"), text).mono().multiline().show(ui);
         } else {
             problem(ui, text);
         }
@@ -965,9 +1009,9 @@ impl Desktop {
         } else if save {
             self.dialogs.ask(
                 FileDialog::save()
-                    .title("Save support bundle")
+                    .title(boxcraft_i18n::tr("Save support bundle"))
                     .file_name("BoxCraft support bundle.zip")
-                    .filter("ZIP archive", &["zip"]),
+                    .filter(boxcraft_i18n::tr("ZIP archive"), &["zip"]),
                 Pick::SupportBundle,
             );
         } else if whole {
@@ -995,9 +1039,9 @@ impl Desktop {
                     }
                     self.attach(None, path);
                     self.message = if pinned {
-                        "Image verified. Review the configuration before creating the machine."
+                        boxcraft_i18n::tr("Image verified. Review the configuration before creating the machine.")
                     } else {
-                        "ISO downloaded. Review the configuration before creating the machine."
+                        boxcraft_i18n::tr("ISO downloaded. Review the configuration before creating the machine.")
                     }
                     .into();
                 }
@@ -1015,11 +1059,21 @@ impl Desktop {
             match &self.nightly {
                 Some(nightly) => {
                     heading(ui, "About BoxCraft Nightly");
-                    Text::new(format!("Version {}   ·   Nightly build", nightly.version)).show(ui);
+                    Text::new(boxcraft_i18n::tf!(
+                        "Version {}   ·   Nightly build",
+                        "版本 {}   ·   每夜构建",
+                        nightly.version
+                    ))
+                    .show(ui);
                 }
                 None => {
                     heading(ui, "About BoxCraft");
-                    Text::new(format!("Version {}   ·   Experimental build", env!("CARGO_PKG_VERSION"))).show(ui);
+                    Text::new(boxcraft_i18n::tf!(
+                        "Version {}   ·   Experimental build",
+                        "版本 {}   ·   实验性构建",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .show(ui);
                 }
             }
             let engines = match &self.host.qemu {
@@ -1029,13 +1083,13 @@ impl Desktop {
             caption(ui, &engines);
             ui.add_space(gaps(ui).inline);
             ui.horizontal_wrapped(|ui| {
-                if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+                if action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST) {
                     self.about = false;
                 }
-                if action(ui, "Keyboard shortcuts", "keyboard", Variant::SECONDARY) {
+                if action(ui, boxcraft_i18n::tr("Keyboard shortcuts"), "keyboard", Variant::SECONDARY) {
                     self.shortcuts = true;
                 }
-                if action(ui, "Third-party software", "info", Variant::SECONDARY) {
+                if action(ui, boxcraft_i18n::tr("Third-party software"), "info", Variant::SECONDARY) {
                     self.notices = Some((boxcraft_engine::third_party::third_party(), None));
                 }
             });
@@ -1231,18 +1285,18 @@ impl Desktop {
                         if PERSISTENT_HOST {
                             let _ = self.manager.set_optical(active.id, None);
                         }
-                        "Installer finished. Choose Start from disk to check the guest login.".into()
+                        boxcraft_i18n::tr("Installer finished. Choose Start from disk to check the guest login.").into()
                     } else {
                         // The engine's account of it, which says when completion cannot be reported at all,
                         // as for Windows on Arm, instead of claiming that setup stopped early.
-                        self.manager
-                            .install_state(active.id)
-                            .unwrap_or_else(|| "Installation stopped before completion. The disk has been kept.".into())
+                        self.manager.install_state(active.id).unwrap_or_else(|| {
+                            boxcraft_i18n::tr("Installation stopped before completion. The disk has been kept.").into()
+                        })
                     }
                 } else if self.manager.is_suspended(active.id) {
-                    drives::SUSPENDED.into()
+                    boxcraft_i18n::tr(drives::SUSPENDED).into()
                 } else if active.session.has_disk() {
-                    "Machine powered off. Changes are saved on the virtual disk.".into()
+                    boxcraft_i18n::tr("Machine powered off. Changes are saved on the virtual disk.").into()
                 } else {
                     "Live session ended".into()
                 }
@@ -1428,7 +1482,7 @@ impl Desktop {
         let taken = host.response.rect.height();
         if (taken - height).abs() > 0.5 {
             ui.ctx().data_mut(|data| data.insert_temp(id, taken));
-            ui.ctx().request_discard("the sidebar's host panel changed height");
+            ui.ctx().request_discard(boxcraft_i18n::tr("the sidebar's host panel changed height"));
         }
     }
 }
@@ -1446,28 +1500,28 @@ fn gaps(ui: &Ui) -> craft_theme::Gaps {
 }
 
 fn caption(ui: &mut Ui, value: &str) {
-    Text::new(value.to_owned()).shade(Shade::Muted).show(ui);
+    Text::new(boxcraft_i18n::tr_str(value).to_owned()).shade(Shade::Muted).show(ui);
 }
 
 /// Something that went wrong, said on the page: the theme's failure mark beside the words, read out as an alert.
 fn problem(ui: &mut Ui, message: &str) {
-    Notice::new(Tone::Bad, message.to_owned()).announce(Politeness::Assertive).show(ui);
+    Notice::new(Tone::Bad, boxcraft_i18n::tr_str(message).to_owned()).announce(Politeness::Assertive).show(ui);
 }
 
 fn section(ui: &mut Ui, value: &'static str) {
-    Text::new(value).role(TypeRole::SectionCaption).show(ui);
+    Text::new(boxcraft_i18n::tr(value)).role(TypeRole::SectionCaption).show(ui);
     ui.add_space(6.);
 }
 
 fn heading(ui: &mut Ui, value: &str) {
-    Text::new(value.to_owned()).role(TypeRole::PageTitle).show(ui);
+    Text::new(boxcraft_i18n::tr_str(value).to_owned()).role(TypeRole::PageTitle).show(ui);
     ui.add_space(4.);
 }
 
 /// A page's Cancel button. Escape presses it too, unless a field, a list or a menu on the page took that Escape.
 fn cancel(ui: &mut Ui) -> bool {
     craft_ui::layout_components::Stack::new()
-        .show(ui, |ui, body| Button::new("Cancel").show(ui).clicked() | body.take_cancel())
+        .show(ui, |ui, body| Button::new(boxcraft_i18n::tr("Cancel")).show(ui).clicked() | body.take_cancel())
         .inner
         .unwrap_or_default()
 }
@@ -1498,5 +1552,5 @@ struct RemoveWhenOff {
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
 fn action(ui: &mut Ui, text: &'static str, icon: &'static str, variant: Variant) -> bool {
-    Button::new(text).icon(IconId::new(icon)).variant(variant).show(ui).clicked()
+    Button::new(boxcraft_i18n::tr(text)).icon(IconId::new(icon)).variant(variant).show(ui).clicked()
 }

@@ -45,10 +45,10 @@ impl Form {
         let current = matches!(choice, Choice::Start | Choice::Decrypt | Choice::Change);
         let new = matches!(choice, Choice::Create | Choice::Encrypt | Choice::Change);
         if current && self.current.is_empty() {
-            return Err("Enter the disk's passphrase.".into());
+            return Err(boxcraft_i18n::tr("Enter the disk's passphrase.").into());
         }
         if new && (self.new.is_empty() || self.new != self.repeat) {
-            return Err("Enter the same new passphrase twice.".into());
+            return Err(boxcraft_i18n::tr("Enter the same new passphrase twice.").into());
         }
         let (old, fresh) = (std::mem::take(&mut self.current), std::mem::take(&mut self.new));
         self.repeat = Default::default();
@@ -63,11 +63,11 @@ impl Form {
     }
 
     pub fn show(&mut self, ui: &mut Ui, machine: &Machine, message: &mut String) -> Response {
-        heading(ui, &format!("Disk encryption   ·   {}", machine.config.name));
-        caption(ui, LIMITS);
+        heading(ui, &boxcraft_i18n::tf!("Disk encryption   ·   {}", "磁盘加密 · {}", machine.config.name));
+        caption(ui, boxcraft_i18n::tr(LIMITS));
         ui.add_space(12.);
         let mut result = Response::None;
-        if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+        if action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST) {
             result = Response::Back;
         }
         Divider::horizontal().show(ui);
@@ -75,49 +75,85 @@ impl Form {
         // The page's first field takes the keyboard once, and Enter in a field runs the action under it.
         let focus = !std::mem::replace(&mut self.focused, true);
         let new_fields = |ui: &mut Ui, form: &mut Self, focus| {
-            let new = entry(ui, "New passphrase", &mut form.new, "One line, up to 512 bytes", true, focus);
-            entry(ui, "Confirm", &mut form.repeat, "Repeat the new passphrase", true, false) || new
+            let new = entry(
+                ui,
+                boxcraft_i18n::tr("New passphrase"),
+                &mut form.new,
+                boxcraft_i18n::tr("One line, up to 512 bytes"),
+                true,
+                focus,
+            );
+            entry(
+                ui,
+                boxcraft_i18n::tr("Confirm"),
+                &mut form.repeat,
+                boxcraft_i18n::tr("Repeat the new passphrase"),
+                true,
+                false,
+            ) || new
         };
         if self.start.is_some() {
-            section(ui, "This disk is encrypted");
-            let enter = entry(ui, "Passphrase", &mut self.current, "Needed for this start only", true, focus);
-            let label = if self.background { "Start in background" } else { "Start VM" };
+            section(ui, boxcraft_i18n::tr("This disk is encrypted"));
+            let enter = entry(
+                ui,
+                "Passphrase",
+                &mut self.current,
+                boxcraft_i18n::tr("Needed for this start only"),
+                true,
+                focus,
+            );
+            let label =
+                if self.background { boxcraft_i18n::tr("Start in background") } else { boxcraft_i18n::tr("Start VM") };
             if action(ui, label, "play", Variant::PRIMARY) || enter {
                 choice = Some(Choice::Start);
             }
         } else if machine.disk.is_none() {
-            section(ui, "Create an encrypted disk");
+            section(ui, boxcraft_i18n::tr("Create an encrypted disk"));
             let enter = new_fields(ui, self, focus);
-            if action(ui, "Create encrypted disk", "drive", Variant::PRIMARY) || enter {
+            if action(ui, boxcraft_i18n::tr("Create encrypted disk"), "drive", Variant::PRIMARY) || enter {
                 choice = Some(Choice::Create);
             }
         } else if self.encrypted {
-            section(ui, "This disk is encrypted");
+            section(ui, boxcraft_i18n::tr("This disk is encrypted"));
             // Enter here runs nothing: this passphrase serves both removing and changing.
-            entry(ui, "Passphrase", &mut self.current, "Current passphrase", true, focus);
-            if action(ui, "Remove encryption", "warning", Variant::SECONDARY) {
+            entry(
+                ui,
+                boxcraft_i18n::tr("Passphrase"),
+                &mut self.current,
+                boxcraft_i18n::tr("Current passphrase"),
+                true,
+                focus,
+            );
+            if action(ui, boxcraft_i18n::tr("Remove encryption"), "warning", Variant::SECONDARY) {
                 choice = Some(Choice::Decrypt);
             }
-            caption(ui, "Removing encryption writes the disk contents to this computer unencrypted.");
+            caption(
+                ui,
+                boxcraft_i18n::tr("Removing encryption writes the disk contents to this computer unencrypted."),
+            );
             ui.add_space(12.);
-            section(ui, "Change passphrase");
+            section(ui, boxcraft_i18n::tr("Change passphrase"));
             let enter = new_fields(ui, self, false);
-            if action(ui, "Change passphrase", "refresh", Variant::SECONDARY) || enter {
+            if action(ui, boxcraft_i18n::tr("Change passphrase"), "refresh", Variant::SECONDARY) || enter {
                 choice = Some(Choice::Change);
             }
             caption(
                 ui,
-                "Enter the current passphrase above as well. The disk keeps its encryption key. Someone who copied the file earlier and knows the old passphrase can still read that copy.",
+                boxcraft_i18n::tr(
+                    "Enter the current passphrase above as well. The disk keeps its encryption key. Someone who copied the file earlier and knows the old passphrase can still read that copy.",
+                ),
             );
         } else {
-            section(ui, "This disk is not encrypted");
+            section(ui, boxcraft_i18n::tr("This disk is not encrypted"));
             let enter = new_fields(ui, self, focus);
-            if action(ui, "Encrypt disk", "drive", Variant::PRIMARY) || enter {
+            if action(ui, boxcraft_i18n::tr("Encrypt disk"), "drive", Variant::PRIMARY) || enter {
                 choice = Some(Choice::Encrypt);
             }
             caption(
                 ui,
-                "Large disks take a few minutes. The disk is replaced only after the encrypted copy is verified.",
+                boxcraft_i18n::tr(
+                    "Large disks take a few minutes. The disk is replaced only after the encrypted copy is verified.",
+                ),
             );
         }
         match choice.map(|choice| self.submit(choice)) {

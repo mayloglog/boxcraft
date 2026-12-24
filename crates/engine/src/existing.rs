@@ -113,15 +113,16 @@ pub fn import_check(name: &str, architecture: Architecture, firmware: Firmware) 
 /// and its result. `tpm_left_out` is an appliance's record that its source had a TPM.
 pub fn import_notes(architecture: Architecture, firmware: Firmware, tpm_left_out: bool) -> Vec<String> {
     let mut notes = vec![
-        "A network connection: the machine arrives powered off and disconnected. Choose its network in the machine's settings once you trust it.".to_owned(),
+        boxcraft_i18n::tr("A network connection: the machine arrives powered off and disconnected. Choose its network in the machine's settings once you trust it.").to_owned(),
     ];
     if firmware == Firmware::Uefi {
         notes.push(super::uefi_variables_note(architecture));
     }
     if tpm_left_out {
-        notes.push(format!(
-            "The TPM of the machine this was exported from, whose state was left out on purpose. This machine has the TPM off. {}",
-            super::TPM_LOSS
+        notes.push(boxcraft_i18n::tf!(
+            "The TPM of the machine this was exported from, whose state was left out on purpose. This machine has the TPM off. {loss}",
+            "来自导出源虚拟机的 TPM，其状态被有意排除；此虚拟机将关闭 TPM。{loss}",
+            loss = boxcraft_i18n::tr(super::TPM_LOSS)
         ));
     }
     notes

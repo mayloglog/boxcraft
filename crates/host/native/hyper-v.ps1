@@ -1,4 +1,7 @@
 # Local Hyper-V only. Environment variables carry data, never PowerShell code.
+# Emit UTF-8 so localized error messages from Windows cmdlets survive redirection.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $ErrorActionPreference = 'Stop'
 # The desktop matches "Hyper-V is not enabled" to offer its setup steps.
 if (-not (Get-Module -ListAvailable Hyper-V)) { throw 'Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart.' }

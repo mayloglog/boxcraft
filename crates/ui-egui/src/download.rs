@@ -89,7 +89,8 @@ impl Desktop {
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.message = "Wait for the download to finish or choose Cancel download before closing.".into();
+            self.message =
+                boxcraft_i18n::tr("Wait for the download to finish or choose Cancel download before closing.").into();
         }
     }
 }
@@ -123,8 +124,8 @@ impl Architectures {
 
     fn label(self) -> &'static str {
         match self {
-            Self::ThisComputer => "For this computer",
-            Self::All => "All architectures",
+            Self::ThisComputer => boxcraft_i18n::tr("For this computer"),
+            Self::All => boxcraft_i18n::tr("All architectures"),
             Self::Exact(arch) => arch.label(),
         }
     }
@@ -166,39 +167,47 @@ impl Filters {
     fn summary(self) -> String {
         let mut summary = self.arch.label().to_owned();
         if self.popular {
-            summary.push_str(" · Popular only");
+            summary.push_str(boxcraft_i18n::tr(" · Popular only"));
         }
         if self.downloaded {
-            summary.push_str(" · Downloaded only");
+            summary.push_str(boxcraft_i18n::tr(" · Downloaded only"));
         }
         summary
     }
 
     fn show(&mut self, ui: &mut Ui) {
-        let button = Button::new("Filters")
+        let button = Button::new(boxcraft_i18n::tr("Filters"))
             .icon(IconId::new("funnel"))
             .popup(PopupKind::Menu)
             .variant(Variant::SECONDARY)
             .show(ui);
-        Menu::new("Installer filters").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
-            MenuItem::new("Architecture").enabled(false).show(ui);
-            for choice in Architectures::OPTIONS {
-                if MenuItem::new(choice.label()).radio_mark(self.arch == choice).keep_open(true).show(ui).ran {
-                    self.arch = choice;
+        Menu::new(boxcraft_i18n::tr("Installer filters")).opened_by(&button.response, Trigger::Click).show(
+            ui,
+            |ui, _| {
+                MenuItem::new(boxcraft_i18n::tr("Architecture")).enabled(false).show(ui);
+                for choice in Architectures::OPTIONS {
+                    if MenuItem::new(choice.label()).radio_mark(self.arch == choice).keep_open(true).show(ui).ran {
+                        self.arch = choice;
+                    }
                 }
-            }
-            Divider::horizontal().show(ui);
-            if MenuItem::new("Popular only").check(self.popular).keep_open(true).show(ui).ran {
-                self.popular = !self.popular;
-            }
-            if MenuItem::new("Downloaded only").check(self.downloaded).keep_open(true).show(ui).ran {
-                self.downloaded = !self.downloaded;
-            }
-            Divider::horizontal().show(ui);
-            if MenuItem::new("Reset filters").enabled(*self != Self::default()).show(ui).ran {
-                *self = Self::default();
-            }
-        });
+                Divider::horizontal().show(ui);
+                if MenuItem::new(boxcraft_i18n::tr("Popular only")).check(self.popular).keep_open(true).show(ui).ran {
+                    self.popular = !self.popular;
+                }
+                if MenuItem::new(boxcraft_i18n::tr("Downloaded only"))
+                    .check(self.downloaded)
+                    .keep_open(true)
+                    .show(ui)
+                    .ran
+                {
+                    self.downloaded = !self.downloaded;
+                }
+                Divider::horizontal().show(ui);
+                if MenuItem::new(boxcraft_i18n::tr("Reset filters")).enabled(*self != Self::default()).show(ui).ran {
+                    *self = Self::default();
+                }
+            },
+        );
     }
 }
 
@@ -209,7 +218,7 @@ impl Catalog {
         self.osinfo.clear();
         self.osinfo_page = 0;
         self.osinfo_started = true;
-        self.osinfo_status = "Loading more installers…".into();
+        self.osinfo_status = boxcraft_i18n::tr("Loading more installers…").into();
         std::thread::spawn(move || {
             let _ = tx.send(osinfo::bundled());
             ctx.request_repaint();
@@ -277,8 +286,8 @@ impl Catalog {
         if !self.osinfo_started {
             self.load_osinfo(ui.ctx().clone());
         }
-        heading(ui, "Download an operating system");
-        caption(ui, "Find an installer for your virtual machine.");
+        heading(ui, boxcraft_i18n::tr("Download an operating system"));
+        caption(ui, boxcraft_i18n::tr("Find an installer for your virtual machine."));
         ui.add_space(12.);
         if let Some(job) = &mut self.job {
             let (phase, n, total) = *job.progress.lock().unwrap();
@@ -312,7 +321,7 @@ impl Catalog {
             // with its fraction as the value. A transfer of unknown size has no end, so it reports none.
             let bar = if total == 0 { Progress::indeterminate() } else { Progress::new(n as f32 / total as f32) };
             bar.label(format!("{}: {phase}", job.name)).sizing(Sizing::FillWidth).show(ui);
-            if action(ui, "Cancel download", "x_circle", Variant::SECONDARY) {
+            if action(ui, boxcraft_i18n::tr("Cancel download"), "x_circle", Variant::SECONDARY) {
                 job.cancel.store(true, Ordering::Relaxed);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(150));
@@ -338,7 +347,7 @@ impl Catalog {
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(_) => {
-                    self.error = "Download worker stopped".into();
+                    self.error = boxcraft_i18n::tr("Download worker stopped").into();
                     let error = self.error.as_str();
                     announce(ui.ctx(), words.failed.fill(&[("name", name), ("error", error)]), Politeness::Assertive);
                 }
@@ -347,7 +356,7 @@ impl Catalog {
         }
         if ui
             .horizontal(|ui| {
-                if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+                if action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::GHOST) {
                     self.error.clear();
                     return true;
                 }
@@ -357,7 +366,7 @@ impl Catalog {
                     self.osinfo_page = 0;
                 }
                 ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
-                    let search = Env::of(ui).words::<DownloadWords>().search.clone();
+                    let search = boxcraft_i18n::tr("Search installers").to_owned();
                     let search = TextField::search(search.clone(), Bind::bound(&mut self.query))
                         .placeholder(search)
                         .sizing(Sizing::Fill)
@@ -385,11 +394,14 @@ impl Catalog {
                     self.osinfo_job = None;
                 }
                 Ok(Err(e)) => {
-                    self.osinfo_status = format!("Could not load the included installer catalog: {e}");
+                    self.osinfo_status = boxcraft_i18n::tf!(
+                        "Could not load the included installer catalog: {e}",
+                        "无法加载包含的安装程序目录：{e}"
+                    );
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.osinfo_status = "Catalog reader stopped.".into();
+                    self.osinfo_status = boxcraft_i18n::tr("Catalog reader stopped.").into();
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -400,20 +412,25 @@ impl Catalog {
         }
         let query = self.query.to_lowercase();
         let mut found = false;
-        for section in ["Popular installers", "More current installers", "Older releases"] {
+        for section in [
+            boxcraft_i18n::tr("Popular installers"),
+            boxcraft_i18n::tr("More current installers"),
+            boxcraft_i18n::tr("Older releases"),
+        ] {
             let mut rows: Vec<_> = IMAGES
                 .iter()
                 .filter(|image| {
                     image_section(image.id) == section
-                        && self
-                            .filters
-                            .includes_source(section == "Popular installers", self.cache.contains_key(image.id))
+                        && self.filters.includes_source(
+                            section == boxcraft_i18n::tr("Popular installers"),
+                            self.cache.contains_key(image.id),
+                        )
                         && self.filters.includes_arch(image.arch)
                         && image.name.to_lowercase().contains(&query)
                 })
                 .map(Installer::Pinned)
                 .collect();
-            if section == "Popular installers" && !self.filters.downloaded {
+            if section == boxcraft_i18n::tr("Popular installers") && !self.filters.downloaded {
                 rows.extend(
                     catalog::ROLLING_INSTALLERS
                         .iter()
@@ -465,7 +482,7 @@ impl Catalog {
                     }
                 }
                 Installer::Rolling { name, arch, url } => {
-                    let details = format!("{}   ·   Rolling nightly", arch.label());
+                    let details = boxcraft_i18n::tf!("{}   ·   Rolling nightly", "{} · 每晚更新", arch.label());
                     let item = format!("{name} ({})", arch.label());
                     if installer_row(ui, name, name, &details, |ui| iso_action(ui, &item, false, false)) {
                         picked = Some(Transfer::Direct { name: name.to_owned(), url: url.to_owned() });
@@ -473,8 +490,15 @@ impl Catalog {
                 }
                 Installer::Windows { name, url } => {
                     // This one leaves the app for Microsoft's site, and its button says so.
-                    installer_row(ui, "Windows", name, "Microsoft download page", |ui| {
-                        if iso_button("Open page", format!("Open page for {name}"), "globe").show(ui).clicked() {
+                    installer_row(ui, "Windows", name, boxcraft_i18n::tr("Microsoft download page"), |ui| {
+                        if iso_button(
+                            boxcraft_i18n::tr("Open page"),
+                            boxcraft_i18n::tf!("Open page for {name}", "打开 {name} 的页面"),
+                            "globe",
+                        )
+                        .show(ui)
+                        .clicked()
+                        {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                         }
                     });
@@ -505,15 +529,26 @@ impl Catalog {
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
             if !matching.is_empty() {
                 ui.add_space(8.);
-                heading(ui, "More downloads");
+                heading(ui, boxcraft_i18n::tr("More downloads"));
 
                 if pages > 1 {
                     ui.horizontal(|ui| {
-                        if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
+                        if Button::new(boxcraft_i18n::tr("Previous page"))
+                            .enabled(self.osinfo_page > 0)
+                            .show(ui)
+                            .clicked()
+                        {
                             self.osinfo_page -= 1;
                         }
-                        caption(ui, &format!("Page {} of {pages}", self.osinfo_page + 1));
-                        if Button::new("Next page").enabled(self.osinfo_page + 1 < pages).show(ui).clicked() {
+                        caption(
+                            ui,
+                            &boxcraft_i18n::tf!("Page {} of {pages}", "第 {} 页，共 {pages} 页", self.osinfo_page + 1),
+                        );
+                        if Button::new(boxcraft_i18n::tr("Next page"))
+                            .enabled(self.osinfo_page + 1 < pages)
+                            .show(ui)
+                            .clicked()
+                        {
                             self.osinfo_page += 1;
                         }
                     });
@@ -537,7 +572,7 @@ impl Catalog {
             }
         }
         if !found {
-            caption(ui, "No matching installers. Change the search or the filters.")
+            caption(ui, boxcraft_i18n::tr("No matching installers. Change the search or the filters."))
         }
         None
     }
@@ -551,7 +586,7 @@ impl Catalog {
             Transfer::Direct { name, .. } => (name.clone(), false, 0),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new(("Connecting", 0, total)));
+        let progress = Arc::new(Mutex::new((boxcraft_i18n::tr("Connecting"), 0, total)));
         let (tx, result) = mpsc::channel();
         self.job = Some(Job {
             name,
@@ -570,7 +605,9 @@ impl Catalog {
             };
             let result = match pick {
                 Transfer::Pinned { image, cached: Some(dir) } => catalog::verify_cached(image.id, &dir, &mut notify)
-                    .and_then(|path| path.ok_or_else(|| "The local ISO was moved or removed.".into())),
+                    .and_then(|path| {
+                        path.ok_or_else(|| boxcraft_i18n::tr("The local ISO was moved or removed.").into())
+                    }),
                 Transfer::Pinned { image, cached: None } => catalog::download(image.id, &destination, &mut notify),
                 Transfer::Direct { url, .. } => catalog::download_iso(&url, &destination, &mut notify),
             }
@@ -596,9 +633,9 @@ enum Transfer {
 /// item, so a screen reader moving between rows can tell which installer each button acts on.
 fn iso_action(ui: &mut Ui, item: &str, cached: bool, checking: bool) -> bool {
     let (label, icon) = if cached {
-        ("Launch", "play_filled")
+        (boxcraft_i18n::tr("Launch"), "play_filled")
     } else if checking {
-        ("Checking…", "check")
+        (boxcraft_i18n::tr("Checking…"), "check")
     } else {
         ("Download", "arrow_line_down")
     };
@@ -619,7 +656,11 @@ fn iso_action(ui: &mut Ui, item: &str, cached: bool, checking: bool) -> bool {
 
 /// A row's action button painting `label`, with the longer accessible `name` that starts with it.
 fn iso_button(label: &'static str, name: String, icon: &'static str) -> Button<'static> {
-    Button::new(name).painted(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).room_for("Download")
+    Button::new(name)
+        .painted(label)
+        .icon(IconId::new(icon))
+        .variant(Variant::SECONDARY)
+        .room_for(boxcraft_i18n::tr("Download"))
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -654,7 +695,7 @@ fn installer_row<R>(ui: &mut Ui, distro: &str, name: &str, details: &str, button
             ui.set_width((ui.available_width() - 164.).max(100.));
             Text::new(name.to_owned()).role(TypeRole::Title).show(ui);
             // One line: a narrow row cuts the end instead of leaving a separator hanging before the wrap.
-            Text::new(details.to_owned()).shade(Shade::Muted).elide(Elide::End).show(ui);
+            Text::new(boxcraft_i18n::tr_str(details).to_owned()).shade(Shade::Muted).elide(Elide::End).show(ui);
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button).inner
     })
@@ -666,7 +707,7 @@ fn image_section(id: &str) -> &'static str {
         "ubuntu-2610" | "ubuntu-2610-arm" | "ubuntu-2604" | "ubuntu-2604-arm" | "fedora-45" | "fedora-45-arm"
         | "debian" | "debian-arm" | "freebsd" | "freebsd-arm" | "freebsd-151" | "freebsd-151-arm" | "silverblue-45"
         | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" | "kde-nightly" | "freedos" | "alpine"
-        | "alpine-arm" | "alpine-32" => "Popular installers",
+        | "alpine-arm" | "alpine-32" => boxcraft_i18n::tr("Popular installers"),
         "ubuntu"
         | "ubuntu-arm"
         | "ubuntu-server"
@@ -675,8 +716,8 @@ fn image_section(id: &str) -> &'static str {
         | "fedora-arm"
         | "silverblue"
         | "silverblue-arm"
-        | "android-bliss-14-foss" => "Older releases",
-        _ => "More current installers",
+        | "android-bliss-14-foss" => boxcraft_i18n::tr("Older releases"),
+        _ => boxcraft_i18n::tr("More current installers"),
     }
 }
 
@@ -823,7 +864,13 @@ mod filter_tests {
         assert!(filters.includes_source(true, true));
         assert!(!filters.includes_source(false, true));
         assert!(!filters.includes_source(true, false));
-        assert_eq!(filters.summary(), "For this computer · Popular only · Downloaded only");
+        let expected = format!(
+            "{}{}{}",
+            boxcraft_i18n::tr("For this computer"),
+            boxcraft_i18n::tr(" · Popular only"),
+            boxcraft_i18n::tr(" · Downloaded only")
+        );
+        assert_eq!(filters.summary(), expected);
     }
 }
 
@@ -924,11 +971,14 @@ mod progress_tests {
 
         let (_, tx) = transfer(&catalog);
         fixture.advance(1.).idle(2);
-        tx.send(Err("The server closed the connection.".into())).expect("send");
+        tx.send(Err(boxcraft_i18n::tr("The server closed the connection.").into())).expect("send");
         fixture.frame(vec![]);
         let tree = fixture.tree();
         let failure = tree.update().nodes.iter().find(|(_, node)| {
-            node.live().is_some() && node.label().is_some_and(|text| text.contains("The server closed the connection."))
+            node.live().is_some()
+                && node
+                    .label()
+                    .is_some_and(|text| text.contains(boxcraft_i18n::tr("The server closed the connection.")))
         });
         let (_, node) = failure.expect("the failure is announced");
         assert_eq!(format!("{:?}", node.live()), "Some(Assertive)");

@@ -83,9 +83,9 @@ fn windows_target(config: &Definition) -> windows::Target {
 /// How this host runs a QEMU disk of this machine: emulated, or on the host's hypervisor.
 pub(super) fn qemu_label(config: &Definition) -> &'static str {
     if boxcraft_engine::emulates(config) {
-        "QEMU software emulation (slow)"
+        boxcraft_i18n::tr("QEMU software emulation (slow)")
     } else if cfg!(target_os = "macos") {
-        "QEMU on Apple's hypervisor"
+        boxcraft_i18n::tr("QEMU on Apple's hypervisor")
     } else {
         "QEMU"
     }
@@ -96,13 +96,14 @@ fn engine_line(engine: DiskEngine, config: &Definition) -> String {
     match engine {
         DiskEngine::Qemu => {
             // An offline snapshot of a UEFI disk keeps its variables file too.
-            format!(
+            boxcraft_i18n::tf!(
                 "{}   ·   A QCOW2 disk. Gives snapshots, clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, from the console's Devices menu or kept in step automatically when that box is ticked, and a guest that keeps running in the background and can be reconnected.",
+                "{}   ·   QCOW2 磁盘。支持快照、克隆、调整大小、导出、回收站、挂起、通过 9p 共享文件夹、按允许方向复制剪贴板文本（可通过控制台「设备」菜单或勾选自动同步），以及客户机在后台持续运行并重新连接。",
                 qemu_label(config)
             )
         }
-        DiskEngine::Apple => "Apple Virtualization   ·   A raw disk image. Gives shared folders and an optional shared clipboard. Lacks snapshots, clone, resize, export, Trash, suspend and x86 guests, and the guest stops when its console closes.".into(),
-        DiskEngine::HyperV => "Hyper-V   ·   A VHDX disk. Gives snapshots and clones as full copies. When its console closes the guest can keep running in Hyper-V, as Settings or the close question say.".into(),
+        DiskEngine::Apple => boxcraft_i18n::tr("Apple Virtualization   ·   A raw disk image. Gives shared folders and an optional shared clipboard. Lacks snapshots, clone, resize, export, Trash, suspend and x86 guests, and the guest stops when its console closes.").into(),
+        DiskEngine::HyperV => boxcraft_i18n::tr("Hyper-V   ·   A VHDX disk. Gives snapshots and clones as full copies. When its console closes the guest can keep running in Hyper-V, as Settings or the close question say.").into(),
     }
 }
 
@@ -115,16 +116,19 @@ fn guided_eligibility(config: &Definition, recipe: Option<&guided::Recipe>, wind
     // Windows on Arm: the engine gives a machine labelled Windows the devices Windows has drivers for.
     if windows && recipe.is_none() && config.architecture.resolved() == Architecture::Aarch64 {
         if !super::APPLE_MANAGED_HOST {
-            return Err("Guided Windows setup on Arm64 needs an Apple silicon Mac.".into());
+            return Err(boxcraft_i18n::tr("Guided Windows setup on Arm64 needs an Apple silicon Mac.").into());
         }
         if !config.guest.starts_with("Windows") {
-            return Err("Guided Windows setup on Arm64 needs a machine whose guest OS is set to Windows. Change it in Settings.".into());
+            return Err(boxcraft_i18n::tr("Guided Windows setup on Arm64 needs a machine whose guest OS is set to Windows. Change it in Settings.").into());
         }
         if config.firmware == Firmware::Bios {
-            return Err("Guided Windows setup on Arm64 needs UEFI firmware.".into());
+            return Err(boxcraft_i18n::tr("Guided Windows setup on Arm64 needs UEFI firmware.").into());
         }
         if config.memory_mib < memory_mib || config.cpus < cpus || config.disk_gib < disk_gib {
-            return Err(format!("{requirements} Change them in Settings."));
+            return Err(boxcraft_i18n::tf!(
+                "{requirements} Change them in Settings.",
+                "{requirements} 在设置中更改它们。"
+            ));
         }
         return Ok(());
     }
@@ -135,10 +139,16 @@ fn guided_eligibility(config: &Definition, recipe: Option<&guided::Recipe>, wind
             || config.firmware == Firmware::Bios
             || config.guest.starts_with("Windows")
         {
-            return Err(format!("{requirements} Its guest OS must not be set to Windows."));
+            return Err(boxcraft_i18n::tf!(
+                "{requirements} Its guest OS must not be set to Windows.",
+                "{requirements} 它的客户机操作系统不能设置为 Windows。"
+            ));
         }
         if config.memory_mib < memory_mib || config.cpus < cpus || config.disk_gib < disk_gib {
-            return Err(format!("{requirements} Change them in Settings."));
+            return Err(boxcraft_i18n::tf!(
+                "{requirements} Change them in Settings.",
+                "{requirements} 在设置中更改它们。"
+            ));
         }
         return Ok(());
     }
@@ -146,14 +156,14 @@ fn guided_eligibility(config: &Definition, recipe: Option<&guided::Recipe>, wind
     let checked = windows && recipe.is_none() && !config.secure_boot.is_off() && config.tpm;
     if config.architecture.resolved() != Architecture::X86_64 || (config.firmware == Firmware::Uefi && !checked) {
         return Err(if windows && recipe.is_none() {
-            "Guided Windows setup requires x86-64 with BIOS firmware, or with UEFI, Secure Boot and a TPM 2.0 device."
+            boxcraft_i18n::tr("Guided Windows setup requires x86-64 with BIOS firmware, or with UEFI, Secure Boot and a TPM 2.0 device.")
         } else {
-            "Guided setup requires x86-64 with BIOS firmware."
+            boxcraft_i18n::tr("Guided setup requires x86-64 with BIOS firmware.")
         }
         .into());
     }
     if config.memory_mib < memory_mib || config.cpus < cpus || config.disk_gib < disk_gib {
-        return Err(format!("{requirements} Change them in Settings."));
+        return Err(boxcraft_i18n::tf!("{requirements} Change them in Settings.", "{requirements} 在设置中更改它们。"));
     }
     Ok(())
 }
@@ -251,7 +261,7 @@ impl Review {
                 let why = why.and_then(|offer| offer.firmware.clone().err());
                 Err(format!(
                     "Guided setup needs a QEMU disk. {}",
-                    why.unwrap_or_else(|| "Choose QEMU as the disk engine below.".into())
+                    why.unwrap_or_else(|| boxcraft_i18n::tr("Choose QEMU as the disk engine below.").into())
                 ))
             }
             _ => Ok(()),
@@ -295,7 +305,7 @@ impl Review {
             return;
         }
         let config = &machine.config;
-        section(ui, "Disk engine");
+        section(ui, boxcraft_i18n::tr("Disk engine"));
         let entries: Vec<Entry<DiskEngine>> = self
             .engines
             .iter()
@@ -309,10 +319,10 @@ impl Review {
             .collect();
         match self.engine {
             Some(mut picked) => {
-                Segmented::new("Disk engine", Bind::bound(&mut picked), &entries).show(ui);
+                Segmented::new(boxcraft_i18n::tr("Disk engine"), Bind::bound(&mut picked), &entries).show(ui);
                 self.pick_engine(picked);
             }
-            None => caption(ui, "No engine on this computer can run this machine from a disk."),
+            None => caption(ui, boxcraft_i18n::tr("No engine on this computer can run this machine from a disk.")),
         }
         for offer in &self.engines {
             match &offer.firmware {
@@ -320,11 +330,16 @@ impl Review {
                 Err(why) => caption(ui, &format!("{}   ·   Not available: {why}", offer.engine.label())),
             }
         }
-        caption(ui, "The engine is fixed once the disk exists. BoxCraft never converts a disk to the other engine.");
+        caption(
+            ui,
+            boxcraft_i18n::tr(
+                "The engine is fixed once the disk exists. BoxCraft never converts a disk to the other engine.",
+            ),
+        );
         // Apple's framework has no TPM, and its start refuses a machine that asks for one.
         if self.engine == Some(DiskEngine::Apple) && config.tpm {
             Text::new(
-                "This machine has a TPM, which Apple Virtualization does not provide. With this disk it will not start until the TPM is turned off (boxcraft-cli edit --tpm false).",
+                boxcraft_i18n::tr("This machine has a TPM, which Apple Virtualization does not provide. With this disk it will not start until the TPM is turned off (boxcraft-cli edit --tpm false)."),
             )
             .show(ui);
         }
@@ -349,30 +364,30 @@ impl Review {
     fn submit(&mut self, machine: &Machine) -> Result<Request, String> {
         if self.mode == Mode::Blank {
             if machine.disk.is_some() {
-                return Err("This machine already has a disk.".into());
+                return Err(boxcraft_i18n::tr("This machine already has a disk.").into());
             }
             return Ok(Request::Allocate(self.choice()));
         }
-        let iso = self.iso.clone().ok_or("Choose a trusted installer image.")?;
+        let iso = self.iso.clone().ok_or(boxcraft_i18n::tr("Choose a trusted installer image."))?;
         if self.mode == Mode::Guided {
             if machine.disk.is_some() {
-                return Err("Guided setup can only use a new virtual disk.".into());
+                return Err(boxcraft_i18n::tr("Guided setup can only use a new virtual disk.").into());
             }
             self.eligibility(&machine.config)?;
             let account = &self.account;
             if account.user.is_empty() {
-                return Err("Enter a username.".into());
+                return Err(boxcraft_i18n::tr("Enter a username.").into());
             }
             guided::validate(&account.user, &account.host, &account.password)?;
             if account.password != self.repeat {
-                return Err("Passwords do not match. Enter the same password twice.".into());
+                return Err(boxcraft_i18n::tr("Passwords do not match. Enter the same password twice.").into());
             }
             if self.recipe.is_some_and(|recipe| recipe.online.is_some()) && !self.online {
-                return Err("Agree to the network download above, or choose Manual install.".into());
+                return Err(boxcraft_i18n::tr("Agree to the network download above, or choose Manual install.").into());
             }
             if let Some(answers) = self.windows.as_mut().filter(|_| self.recipe.is_none()) {
                 if !answers.trusted {
-                    return Err("Compare the SHA-256 above with Microsoft's value and confirm that you trust this file, or choose Manual install.".into());
+                    return Err(boxcraft_i18n::tr("Compare the SHA-256 above with Microsoft's value and confirm that you trust this file, or choose Manual install.").into());
                 }
                 // Rendering the answer file is the check of every Windows rule. The text is discarded.
                 Zeroizing::new(windows::autounattend(
@@ -391,7 +406,7 @@ impl Review {
             return Ok(Request::Install { iso, account: std::mem::take(&mut self.account), online: self.online });
         }
         if !super::editor::network_offered(machine.config.network) {
-            return Err("For a disk boot, select another network mode in Settings.".into());
+            return Err(boxcraft_i18n::tr("For a disk boot, select another network mode in Settings.").into());
         }
         Ok(Request::Start { installer: Some(iso), devices: Passthrough::default(), engine: self.choice() })
     }
@@ -407,11 +422,11 @@ impl Review {
         let cfg = &machine.config;
         let existing = machine.disk.is_some();
         let operation = if existing {
-            "Boot installer"
+            boxcraft_i18n::tr("Boot installer")
         } else if self.iso.is_none() {
-            "Create disk"
+            boxcraft_i18n::tr("Create disk")
         } else {
-            "Install OS"
+            boxcraft_i18n::tr("Install OS")
         };
         heading(ui, &format!("{operation}   ·   {}", cfg.name));
         if let Some(path) = self.iso.as_ref() {
@@ -425,9 +440,11 @@ impl Review {
             let guided_host = super::PERSISTENT_HOST
                 || (super::APPLE_MANAGED_HOST && (self.windows.is_some() || self.recipe.is_some()));
             ui.horizontal_wrapped(|ui| {
-                for (mode, name) in
-                    [(Mode::Guided, "Guided setup"), (Mode::Manual, "Manual install"), (Mode::Blank, "Blank disk")]
-                {
+                for (mode, name) in [
+                    (Mode::Guided, boxcraft_i18n::tr("Guided setup")),
+                    (Mode::Manual, boxcraft_i18n::tr("Manual install")),
+                    (Mode::Blank, boxcraft_i18n::tr("Blank disk")),
+                ] {
                     let selected = mode == self.mode;
                     if Button::new(name)
                         .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
@@ -443,10 +460,12 @@ impl Review {
             if !guided_host && super::APPLE_MANAGED_HOST {
                 caption(
                     ui,
-                    "On a Mac, guided setup installs Windows 11 on Arm from Microsoft's English (United States) Arm64 image and the Arm64 images of Debian, Ubuntu Server and Fedora Server from Download ISO.",
+                    boxcraft_i18n::tr(
+                        "On a Mac, guided setup installs Windows 11 on Arm from Microsoft's English (United States) Arm64 image and the Arm64 images of Debian, Ubuntu Server and Fedora Server from Download ISO.",
+                    ),
                 );
             } else if !guided_host {
-                caption(ui, "Guided setup is available on Linux x86-64 hosts.");
+                caption(ui, boxcraft_i18n::tr("Guided setup is available on Linux x86-64 hosts."));
             } else if let Err(why) = &eligibility {
                 caption(ui, why);
             }
@@ -454,13 +473,25 @@ impl Review {
         let recipe = self.recipe.filter(|_| self.mode == Mode::Guided);
         if let Some(recipe) = recipe {
             caption(ui, &format!("Recipe   ·   {}. The full image is verified before creating a disk.", recipe.name()));
-            section(ui, "Guest account");
-            field(ui, "Username", &mut self.account.user, "Lowercase username", false);
-            field(ui, "Hostname", &mut self.account.host, "Computer name", false);
-            field(ui, "Password", &mut self.account.password, "Up to 128 printable ASCII characters", true);
-            field(ui, "Confirm", &mut self.repeat, "Repeat password", true);
+            section(ui, boxcraft_i18n::tr("Guest account"));
+            field(
+                ui,
+                boxcraft_i18n::tr("Username"),
+                &mut self.account.user,
+                boxcraft_i18n::tr("Lowercase username"),
+                false,
+            );
+            field(ui, boxcraft_i18n::tr("Hostname"), &mut self.account.host, boxcraft_i18n::tr("Computer name"), false);
+            field(
+                ui,
+                boxcraft_i18n::tr("Password"),
+                &mut self.account.password,
+                boxcraft_i18n::tr("Up to 128 printable ASCII characters"),
+                true,
+            );
+            field(ui, boxcraft_i18n::tr("Confirm"), &mut self.repeat, boxcraft_i18n::tr("Repeat password"), true);
             if let (Some(notice), Some(server)) = (recipe.online_notice(), recipe.online) {
-                section(ui, "Network install");
+                section(ui, boxcraft_i18n::tr("Network install"));
                 Text::new(notice).show(ui);
                 Checkbox::new(Bind::bound(&mut self.online))
                     .label(format!("Download packages from {server} during setup"))
@@ -471,80 +502,124 @@ impl Review {
         } else if let Some(answers) = self.windows.as_mut().filter(|_| self.mode == Mode::Guided) {
             caption(
                 ui,
-                "Windows from a file BoxCraft cannot verify. English (United States), one local administrator, the whole new disk.",
+                boxcraft_i18n::tr(
+                    "Windows from a file BoxCraft cannot verify. English (United States), one local administrator, the whole new disk.",
+                ),
             );
-            section(ui, "Guest account");
-            field(ui, "Username", &mut self.account.user, "Lowercase username", false);
-            field(ui, "Computer name", &mut self.account.host, "At most 15 characters", false);
-            field(ui, "Password", &mut self.account.password, "Up to 127 printable ASCII characters", true);
-            field(ui, "Confirm", &mut self.repeat, "Repeat password", true);
+            section(ui, boxcraft_i18n::tr("Guest account"));
+            field(
+                ui,
+                boxcraft_i18n::tr("Username"),
+                &mut self.account.user,
+                boxcraft_i18n::tr("Lowercase username"),
+                false,
+            );
+            field(
+                ui,
+                boxcraft_i18n::tr("Computer name"),
+                &mut self.account.host,
+                boxcraft_i18n::tr("At most 15 characters"),
+                false,
+            );
+            field(
+                ui,
+                boxcraft_i18n::tr("Password"),
+                &mut self.account.password,
+                boxcraft_i18n::tr("Up to 127 printable ASCII characters"),
+                true,
+            );
+            field(ui, boxcraft_i18n::tr("Confirm"), &mut self.repeat, boxcraft_i18n::tr("Repeat password"), true);
             section(ui, "Windows");
-            field(ui, "Edition", &mut answers.edition, "Such as Windows 11 Pro. Empty lets Setup ask", false);
-            field(ui, "Product key", &mut answers.key, "Optional. Empty installs without activation", false);
+            field(
+                ui,
+                boxcraft_i18n::tr("Edition"),
+                &mut answers.edition,
+                boxcraft_i18n::tr("Such as Windows 11 Pro. Empty lets Setup ask"),
+                false,
+            );
+            field(
+                ui,
+                boxcraft_i18n::tr("Product key"),
+                &mut answers.key,
+                boxcraft_i18n::tr("Optional. Empty installs without activation"),
+                false,
+            );
             Checkbox::new(Bind::bound(&mut answers.license))
-                .label("I accept the Microsoft Software License Terms")
+                .label(boxcraft_i18n::tr("I accept the Microsoft Software License Terms"))
                 .show(ui);
-            caption(ui, "Left unticked, Setup shows the terms in the console and waits for you.");
+            caption(ui, boxcraft_i18n::tr("Left unticked, Setup shows the terms in the console and waits for you."));
             // The driver disc is attached by itself to a machine whose adapter Windows has no driver for,
             // and the review says where it comes from: this package, or a download.
             let drivers = wants_drivers(cfg).then(|| boxcraft_engine::bundled_drivers().is_some());
             Text::new(windows::notice(windows_target(cfg), drivers)).show(ui);
-            section(ui, "Installer file");
+            section(ui, boxcraft_i18n::tr("Installer file"));
             if answers.digest.is_none() {
                 match answers.pending.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
                     Some(Ok(digest)) => answers.digest = Some(digest),
                     Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                     }
-                    _ => answers.digest = Some(Err("The file could not be read.".into())),
+                    _ => answers.digest = Some(Err(boxcraft_i18n::tr("The file could not be read.").into())),
                 }
             }
             Text::new(windows::UNVERIFIED).show(ui);
             match &answers.digest {
-                None => caption(ui, "SHA-256   ·   Reading the file…"),
+                None => caption(ui, boxcraft_i18n::tr("SHA-256   ·   Reading the file…")),
                 Some(Ok(digest)) => {
                     Text::new(format!("SHA-256   ·   {digest}")).show(ui);
                 }
                 Some(Err(why)) => caption(ui, &format!("SHA-256   ·   {why}")),
             }
-            if Button::new("Open Microsoft's download page").show(ui).clicked() {
+            if Button::new(boxcraft_i18n::tr("Open Microsoft's download page")).show(ui).clicked() {
                 let arm = cfg.architecture.resolved() == Architecture::Aarch64;
                 ui.ctx().open_url(egui::OpenUrl::new_tab(if arm { MICROSOFT_ARM64 } else { MICROSOFT }));
             }
             // Nothing to compare until the digest is on screen.
             if matches!(answers.digest, Some(Ok(_))) {
                 Checkbox::new(Bind::bound(&mut answers.trusted))
-                    .label("I compared this SHA-256 with the value Microsoft publishes and I trust this file")
+                    .label(boxcraft_i18n::tr(
+                        "I compared this SHA-256 with the value Microsoft publishes and I trust this file",
+                    ))
                     .show(ui);
             }
         } else if existing {
-            Text::new("The installer can overwrite this machine’s existing disk. Back up important files first.")
-                .show(ui);
+            Text::new(boxcraft_i18n::tr(
+                "The installer can overwrite this machine’s existing disk. Back up important files first.",
+            ))
+            .show(ui);
         } else if self.mode == Mode::Manual {
-            caption(ui, "Follow the installer in the console. It can write to the virtual disk.");
+            caption(ui, boxcraft_i18n::tr("Follow the installer in the console. It can write to the virtual disk."));
         } else {
-            caption(ui, "Create an empty disk now and attach an installer later. The machine will stay powered off.");
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Create an empty disk now and attach an installer later. The machine will stay powered off.",
+                ),
+            );
         }
         if super::APPLE_MANAGED_HOST
             && self.iso.is_some()
             && self.mode != Mode::Blank
             && cfg.network == Network::Disconnected
         {
-            caption(ui, "Network is disconnected. For a network installer, select NAT in machine settings.");
+            caption(
+                ui,
+                boxcraft_i18n::tr("Network is disconnected. For a network installer, select NAT in machine settings."),
+            );
         }
         Divider::horizontal().show(ui);
         if !existing {
             self.engine_picker(ui, machine);
         }
-        section(ui, if existing { "Existing disk" } else { "New virtual disk" });
+        section(ui, if existing { boxcraft_i18n::tr("Existing disk") } else { "New virtual disk" });
         let engine = if existing { disk_engine } else { self.engine };
         let firmware = match machine.disk.as_ref() {
             Some(disk) => disk.firmware,
             None => self.planned_firmware().or_else(|| compatibility(cfg).ok()).unwrap_or(cfg.firmware),
         };
         let network = match recipe {
-            Some(recipe) if recipe.online.is_some() => "NAT during install",
-            _ if self.mode == Mode::Guided => "Offline install",
+            Some(recipe) if recipe.online.is_some() => boxcraft_i18n::tr("NAT during install"),
+            _ if self.mode == Mode::Guided => boxcraft_i18n::tr("Offline install"),
             _ => cfg.network.label(),
         };
         Text::new(format!(
@@ -558,8 +633,9 @@ impl Review {
         .show(ui);
         caption(
             ui,
-            &format!(
+            &boxcraft_i18n::tf!(
                 "{} {}   ·   {} MiB memory   ·   No physical devices attached",
+                "{} {}   ·   {} MiB 内存   ·   未连接物理设备",
                 cfg.cpus,
                 super::virtual_cpus(cfg.cpus),
                 cfg.memory_mib
@@ -570,8 +646,9 @@ impl Review {
             directory.push(".machines");
             caption(
                 ui,
-                &format!(
+                &boxcraft_i18n::tf!(
                     "The disk grows as you use it. Firmware, architecture and capacity are fixed at creation.\nStorage   ·   {}",
+                    "磁盘会随使用而增长。固件、架构和容量在创建后固定。\n存储位置   ·   {}",
                     Path::new(&directory).display()
                 ),
             );
@@ -581,30 +658,34 @@ impl Review {
                 ui,
                 match cfg.network {
                     Network::Disconnected if recipe.is_some_and(|recipe| recipe.online.is_some()) => {
-                        "The installer powers off when finished. The next boot will be offline."
+                        boxcraft_i18n::tr("The installer powers off when finished. The next boot will be offline.")
                     }
                     Network::Disconnected => {
-                        "The installer powers off when finished. The next boot will also be offline."
+                        boxcraft_i18n::tr("The installer powers off when finished. The next boot will also be offline.")
                     }
-                    Network::Nat => "The installer powers off when finished. The next boot will use NAT networking.",
+                    Network::Nat => boxcraft_i18n::tr(
+                        "The installer powers off when finished. The next boot will use NAT networking.",
+                    ),
                     mode if !super::editor::network_offered(mode) => {
-                        "Before the next boot, choose another network mode in Settings."
+                        boxcraft_i18n::tr("Before the next boot, choose another network mode in Settings.")
                     }
-                    _ => "The installer powers off when finished. The next boot will use the saved network mode.",
+                    _ => boxcraft_i18n::tr(
+                        "The installer powers off when finished. The next boot will use the saved network mode.",
+                    ),
                 },
             );
         }
         if !self.error.is_empty() {
-            Text::new(self.error.clone()).show(ui);
+            Text::new(boxcraft_i18n::tr_str(&self.error).to_owned()).show(ui);
         }
         let mut result = Response::None;
         let verb = match (self.mode, recipe) {
-            (Mode::Blank, _) => "Create disk".into(),
+            (Mode::Blank, _) => boxcraft_i18n::tr("Create disk").into(),
             (Mode::Guided, Some(recipe)) => format!("Install {}", recipe.os),
-            (Mode::Guided, None) if self.windows.is_some() => "Install Windows".into(),
-            (Mode::Guided, None) => "Install".into(),
-            (Mode::Manual, _) if existing => "Boot ISO with disk".into(),
-            (Mode::Manual, _) => "Create disk and boot ISO".into(),
+            (Mode::Guided, None) if self.windows.is_some() => boxcraft_i18n::tr("Install Windows").into(),
+            (Mode::Guided, None) => boxcraft_i18n::tr("Install").into(),
+            (Mode::Manual, _) if existing => boxcraft_i18n::tr("Boot ISO with disk").into(),
+            (Mode::Manual, _) => boxcraft_i18n::tr("Create disk and boot ISO").into(),
         };
         ui.horizontal_wrapped(|ui| {
             let variant = if existing { Variant::DANGER } else { Variant::PRIMARY };
@@ -817,8 +898,10 @@ mod tests {
         assert!(matches!(review.submit(&machine), Ok(Request::Allocate(EngineChoice::Native))));
 
         // QEMU not found: the host's own engine is taken, and QEMU cannot be picked.
-        let missing =
-            vec![offer(DiskEngine::Qemu, Err("QEMU was not found")), offer(DiskEngine::Apple, Ok(Firmware::Uefi))];
+        let missing = vec![
+            offer(DiskEngine::Qemu, Err(boxcraft_i18n::tr("QEMU was not found"))),
+            offer(DiskEngine::Apple, Ok(Firmware::Uefi)),
+        ];
         let mut review = Review::with_media(&machine, Some("linux.iso".into()), None, None, missing);
         assert_eq!(review.engine, Some(DiskEngine::Apple));
         review.pick_engine(DiskEngine::Qemu);
@@ -853,10 +936,10 @@ mod tests {
         review.pick_engine(DiskEngine::Qemu);
         assert_eq!(review.eligibility(&machine.config), Ok(()));
         // Without QEMU the refusal carries the reason QEMU is missing.
-        let missing = vec![offer(DiskEngine::Qemu, Err("QEMU was not found")), engines[1].clone()];
+        let missing = vec![offer(DiskEngine::Qemu, Err(boxcraft_i18n::tr("QEMU was not found"))), engines[1].clone()];
         let review = Review::with_media(&machine, Some("linux.iso".into()), recipe, None, missing);
         assert_eq!(review.mode, Mode::Manual);
-        assert!(review.eligibility(&machine.config).unwrap_err().contains("QEMU was not found"));
+        assert!(review.eligibility(&machine.config).unwrap_err().contains(boxcraft_i18n::tr("QEMU was not found")));
     }
 
     #[test]
@@ -903,10 +986,12 @@ mod tests {
             labels(vec![offer(DiskEngine::Qemu, Ok(Firmware::Uefi)), offer(DiskEngine::Apple, Ok(Firmware::Uefi))]);
         assert!(has(&both, "QEMU", false) && has(&both, "Apple Virtualization", false), "{both:?}");
         assert!(has(&both, "Disk engine", false) && both.iter().any(|(label, _)| label.contains("GiB QCOW2")));
-        assert!(both.iter().any(|(label, _)| label.contains("fixed once the disk exists")));
+        assert!(both.iter().any(|(label, _)| label.contains(boxcraft_i18n::tr(
+            "The engine is fixed once the disk exists. BoxCraft never converts a disk to the other engine."
+        ))));
 
         let hidden = labels(vec![
-            offer(DiskEngine::Qemu, Err("QEMU was not found")),
+            offer(DiskEngine::Qemu, Err(boxcraft_i18n::tr("QEMU was not found"))),
             offer(DiskEngine::Apple, Ok(Firmware::Uefi)),
         ]);
         assert!(has(&hidden, "QEMU", true) && has(&hidden, "Apple Virtualization", false), "{hidden:?}");
@@ -971,7 +1056,9 @@ mod tests {
         (config.firmware, config.cpus) = (Firmware::Uefi, windows::CPUS);
         (config.memory_mib, config.disk_gib) = (windows::MEMORY_MIB, windows::DISK_GIB);
         config.secure_boot = boxcraft_engine::SecureBoot::Capable;
-        assert!(guided_eligibility(&config, None, true).unwrap_err().contains("Secure Boot and a TPM"));
+        assert!(
+            guided_eligibility(&config, None, true).unwrap_err().contains(boxcraft_i18n::tr("Secure Boot and a TPM"))
+        );
         config.tpm = true;
         assert_eq!(guided_eligibility(&config, None, true), Ok(()));
         assert!(guided_eligibility(&config, guided::RECIPES.first().copied(), false).is_err());
@@ -983,7 +1070,7 @@ mod tests {
     fn an_arm64_recipe_needs_an_arm64_uefi_machine_not_labelled_windows() {
         let arm = guided::RECIPES.iter().copied().find(|recipe| recipe.arch == Architecture::Aarch64);
         let mut config = ubuntu().config;
-        assert!(guided_eligibility(&config, arm, false).unwrap_err().contains("Arm64 QEMU disk machine"));
+        assert!(guided_eligibility(&config, arm, false).unwrap_err().contains("an Arm64 QEMU disk machine"));
         config.architecture = Architecture::Aarch64;
         assert_eq!(guided_eligibility(&config, arm, false), Ok(()));
         config.firmware = Firmware::Bios;

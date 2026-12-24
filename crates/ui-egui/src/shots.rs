@@ -101,7 +101,7 @@ fn walk_the_desktop_offscreen() {
                             "{:?} {:?}{}",
                             tree.role_of(key)?,
                             tree.name_of(key)?,
-                            if tree.is_disabled_key(key) { " (disabled)" } else { "" }
+                            if tree.is_disabled_key(key) { boxcraft_i18n::tr(" (disabled)") } else { "" }
                         ))
                     })
                     .collect();
@@ -109,7 +109,9 @@ fn walk_the_desktop_offscreen() {
                 std::fs::write(out.join(format!("{rest}.txt")), names.join("\n")).expect("labels");
             }
             "click" | "rclick" => match find(&fixture, rest, false) {
-                Some(target) if !on_screen(&fixture, &target) => log += &format!("OFF SCREEN {rest}\n"),
+                Some(target) if !on_screen(&fixture, &target) => {
+                    log += &boxcraft_i18n::tf!("OFF SCREEN {rest}\n", "屏幕外 {rest}\n")
+                }
                 Some(target) if step == "click" => {
                     fixture.click(&target);
                     fixture.settle();
@@ -121,7 +123,7 @@ fn walk_the_desktop_offscreen() {
                     fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
                     fixture.settle();
                 }
-                None => log += &format!("NOT FOUND {rest}\n"),
+                None => log += &boxcraft_i18n::tf!("NOT FOUND {rest}\n", "未找到 {rest}\n"),
             },
             // Keyboard focus, as a screen reader or Tab puts it there. `key Enter` or `key Space` then presses it.
             "focus-on" => match find(&fixture, rest, false) {
@@ -129,10 +131,12 @@ fn walk_the_desktop_offscreen() {
                     fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &target);
                     fixture.settle();
                 }
-                None => log += &format!("NOT FOUND {rest}\n"),
+                None => log += &boxcraft_i18n::tf!("NOT FOUND {rest}\n", "未找到 {rest}\n"),
             },
             "double" => match fixture.by_label(rest) {
-                Some(target) if !on_screen(&fixture, &target) => log += &format!("OFF SCREEN {rest}\n"),
+                Some(target) if !on_screen(&fixture, &target) => {
+                    log += &boxcraft_i18n::tf!("OFF SCREEN {rest}\n", "屏幕外 {rest}\n")
+                }
                 Some(target) => {
                     let pos = target.center();
                     // Apart from any click before it, so the two count as one double click.
@@ -149,7 +153,7 @@ fn walk_the_desktop_offscreen() {
                     }
                     fixture.settle();
                 }
-                None => log += &format!("NOT FOUND {rest}\n"),
+                None => log += &boxcraft_i18n::tf!("NOT FOUND {rest}\n", "未找到 {rest}\n"),
             },
             "move" => {
                 let mut xy = rest.split(' ').map(|n| n.parse::<f32>().expect("number"));
@@ -228,7 +232,12 @@ fn walk_the_desktop_offscreen() {
             "focus" => {
                 let tree = fixture.tree();
                 let key = craft_ui::testing::access::focused_key(tree);
-                log += &format!("FOCUS {rest}: {:?} {:?}\n", tree.role_of(key), tree.name_of(key));
+                log += &boxcraft_i18n::tf!(
+                    "FOCUS {rest}: {:?} {:?}\n",
+                    "聚焦 {rest}: {:?} {:?}\n",
+                    tree.role_of(key),
+                    tree.name_of(key)
+                );
             }
             "size" => {
                 let mut xy = rest.split(' ').map(|n| n.parse::<f32>().expect("number"));
@@ -241,7 +250,7 @@ fn walk_the_desktop_offscreen() {
                 let end = std::time::Instant::now() + std::time::Duration::from_millis(ms.parse().expect("ms"));
                 while find(&fixture, label, true).is_none() {
                     if std::time::Instant::now() > end {
-                        log += &format!("TIMED OUT {label}\n");
+                        log += &boxcraft_i18n::tf!("TIMED OUT {label}\n", "超时 {label}\n");
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -256,7 +265,7 @@ fn walk_the_desktop_offscreen() {
             #[cfg(target_os = "macos")]
             "menu" => {
                 if !app.borrow_mut().0.as_mut().is_some_and(|desktop| desktop.choose_native_menu_item(rest)) {
-                    log += &format!("UNAVAILABLE {rest}\n");
+                    log += &boxcraft_i18n::tf!("UNAVAILABLE {rest}\n", "不可用 {rest}\n");
                 }
                 fixture.settle();
             }
@@ -278,12 +287,12 @@ fn walk_the_desktop_offscreen() {
             }
             "host" => {
                 let reason = match rest {
-                    "disabled" => {
-                        "Hyper-V · Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart."
-                    }
-                    "denied" => {
-                        "Hyper-V · Hyper-V needs permission for this account. Add it to the Hyper-V Administrators group, then sign out and back in."
-                    }
+                    "disabled" => boxcraft_i18n::tr(
+                        "Hyper-V · Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart.",
+                    ),
+                    "denied" => boxcraft_i18n::tr(
+                        "Hyper-V · Hyper-V needs permission for this account. Add it to the Hyper-V Administrators group, then sign out and back in.",
+                    ),
                     _ => "",
                 };
                 if let Some(desktop) = &mut app.borrow_mut().0 {
@@ -296,13 +305,15 @@ fn walk_the_desktop_offscreen() {
                         desktop.host.status = Status::NativeReady;
                         desktop.host.fallback = Some(format!(
                             "Guests run in Hyper-V. {}",
-                            "Windows Hypervisor Platform is not turned on. Turn on the Windows Hypervisor Platform feature, then restart."
+                            boxcraft_i18n::tr(
+                                "Windows Hypervisor Platform is not turned on. Turn on the Windows Hypervisor Platform feature, then restart."
+                            )
                         ));
                     }
                 }
                 fixture.settle();
             }
-            other => log += &format!("UNKNOWN {other}\n"),
+            other => log += &boxcraft_i18n::tf!("UNKNOWN {other}\n", "未知 {other}\n"),
         }
     }
     std::fs::write(out.join("log.txt"), log).expect("log");
@@ -328,13 +339,17 @@ fn a_disabled_start_says_why_and_machine_keys_run_only_the_commands_that_are_on(
         (desktop.confirm_power.is_some(), desktop.confirm_remove)
     };
     // Start is off without an ISO, and pointing at it says what is missing.
-    let start = fixture.by_label("Start from ISO").expect("start button");
+    let start = fixture.by_label(boxcraft_i18n::tr("Start from ISO")).expect("start button");
     fixture.frame(vec![egui::Event::PointerMoved(start.center())]);
     fixture.advance(1.5);
     fixture.idle(3);
     let tree = fixture.tree();
-    let tips: Vec<_> =
-        tree.keys().into_iter().filter_map(|key| tree.name_of(key)).filter(|name| name.contains("ISO first")).collect();
+    let tips: Vec<_> = tree
+        .keys()
+        .into_iter()
+        .filter_map(|key| tree.name_of(key))
+        .filter(|name| name.contains(boxcraft_i18n::tr("ISO first")))
+        .collect();
     assert_eq!(tips.len(), 1, "{tips:?}");
     // The selected machine is powered off, so the reset key has nothing to reset.
     fixture.chord(Chord::new(Mods::CMD, Key::T));
@@ -430,7 +445,7 @@ fn a_refused_save_is_said_beside_its_field_and_reads_out() {
                 .filter_map(|key| tree.name_of(key).map(str::to_owned))
                 .collect()
         };
-        let categories = ["General", "System"];
+        let categories = [boxcraft_i18n::tr("General"), boxcraft_i18n::tr("System")];
         let marked: Vec<String> = named("ListItem")
             .into_iter()
             .filter(|name| categories.iter().any(|c| name.starts_with(&format!("{c},"))))
@@ -446,8 +461,8 @@ fn a_refused_save_is_said_beside_its_field_and_reads_out() {
         (named("Alert"), marked, focused, status)
     };
     click(&mut fixture, "Settings");
-    replace(&mut fixture, "Name", "Fedora lab");
-    click(&mut fixture, "Save changes");
+    replace(&mut fixture, boxcraft_i18n::tr("Name"), boxcraft_i18n::tr("Fedora lab"));
+    click(&mut fixture, boxcraft_i18n::tr("Save changes"));
     let (alerts, marked, focused, status) = said(&fixture, &app);
     assert!(status.contains("already exists"), "{status}");
     assert_eq!(alerts, std::slice::from_ref(&status), "the refusal is on the page as an alert");
@@ -458,11 +473,11 @@ fn a_refused_save_is_said_beside_its_field_and_reads_out() {
     assert_eq!(names, ["Zed", "Fedora lab"], "nothing was saved");
 
     // A field of another category: that category is selected and its field takes the focus.
-    replace(&mut fixture, "Name", "Zed");
-    click(&mut fixture, "System");
-    replace(&mut fixture, "Memory (MiB)", "abc");
-    click(&mut fixture, "General");
-    click(&mut fixture, "Save changes");
+    replace(&mut fixture, boxcraft_i18n::tr("Name"), "Zed");
+    click(&mut fixture, boxcraft_i18n::tr("System"));
+    replace(&mut fixture, boxcraft_i18n::tr("Memory (MiB)"), "abc");
+    click(&mut fixture, boxcraft_i18n::tr("General"));
+    click(&mut fixture, boxcraft_i18n::tr("Save changes"));
     let (alerts, marked, focused, status) = said(&fixture, &app);
     assert!(!status.is_empty() && alerts == std::slice::from_ref(&status), "{alerts:?} {status}");
     assert!(marked.len() == 1 && marked[0].starts_with("System"), "{marked:?}");
@@ -470,7 +485,7 @@ fn a_refused_save_is_said_beside_its_field_and_reads_out() {
     assert!(find(&fixture, "Memory (MiB)", false).is_some(), "System is shown");
 
     // A refusal about no field: the machine went away under the open page.
-    replace(&mut fixture, "Memory (MiB)", "2048");
+    replace(&mut fixture, boxcraft_i18n::tr("Memory (MiB)"), "2048");
     let mut other = Manager::open(Some(library)).expect("library");
     let zed = other.machines()[0].id;
     other.remove(zed).expect("removed elsewhere");
@@ -503,8 +518,11 @@ fn the_bios_choice_is_off_with_a_reason_while_the_architecture_is_arm64() {
         fixture.advance(1.5);
         fixture.idle(3);
         let tree = fixture.tree();
-        let why =
-            tree.keys().into_iter().filter_map(|key| tree.name_of(key)).any(|name| name.contains("UEFI firmware"));
+        let why = tree
+            .keys()
+            .into_iter()
+            .filter_map(|key| tree.name_of(key))
+            .any(|name| name.contains(boxcraft_i18n::tr("UEFI firmware")));
         (off, why)
     };
     assert_eq!(form(Architecture::Aarch64), (true, true));
@@ -537,7 +555,7 @@ fn a_running_machines_settings_keep_only_notes_and_list_labels_editable() {
             let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(label)).expect(label);
             tree.is_disabled_key(key)
         };
-        let why = fixture.texts().iter().any(|run| run.text.contains("power off the machine first"));
+        let why = fixture.texts().iter().any(|run| run.text.contains(boxcraft_i18n::tr("power off the machine first")));
         (off("Name"), off("Notes"), why)
     };
     assert_eq!(page(false), (false, false, false));
@@ -568,7 +586,7 @@ fn a_machines_actions_are_one_row_under_its_name_and_wrap_in_a_narrow_window() {
             of_role.filter_map(|key| Some(fixture.target(key)?.rect)).collect()
         };
         // The page is to the right of the machine list, and its first section is under the row.
-        let general = bounds("Label", "General").pop().expect("General section");
+        let general = bounds("Label", boxcraft_i18n::tr("General")).pop().expect("General section");
         let rows = tree.keys().into_iter().filter(|key| format!("{:?}", tree.role_of(*key)).contains("TreeItem"));
         let list = rows.filter_map(|key| Some(fixture.target(key)?.rect)).next().expect("the machine's row");
         let mut page: Vec<(&str, egui::Rect)> = tree
@@ -579,7 +597,9 @@ fn a_machines_actions_are_one_row_under_its_name_and_wrap_in_a_narrow_window() {
             .filter(|(_, rect)| rect.left() > list.right())
             .collect();
         // A section may carry its own button, as Shared folders does. No machine action is down there.
-        let in_section = |name: &str| ["Add a folder…", "Change shared folders…"].contains(&name);
+        let in_section = |name: &str| {
+            [boxcraft_i18n::tr("Add a folder…"), boxcraft_i18n::tr("Change shared folders…")].contains(&name)
+        };
         let under: Vec<_> = page
             .iter()
             .filter(|(name, rect)| rect.top() > general.top() && !in_section(name))
@@ -588,12 +608,12 @@ fn a_machines_actions_are_one_row_under_its_name_and_wrap_in_a_narrow_window() {
         assert!(under.is_empty(), "{width}: buttons under the sections: {under:?}");
         if crate::SHARES_HOST {
             // Shared folders is a section of its own with its button in it, not an action of the row.
-            let section = bounds("Label", "Shared folders").pop().expect("Shared folders section");
+            let section = bounds("Label", boxcraft_i18n::tr("Shared folders")).pop().expect("Shared folders section");
             let add = bounds("Button", "Add a folder…").pop().expect("the section's button");
             assert!(section.top() > general.top() && add.top() > section.bottom(), "{width}: {section:?} {add:?}");
         }
         // The row itself: under the toolbar's buttons, which share one line.
-        let toolbar = bounds("Button", "New").pop().expect("toolbar");
+        let toolbar = bounds("Button", boxcraft_i18n::tr("New")).pop().expect("toolbar");
         page.retain(|(_, rect)| rect.top() > toolbar.bottom());
         page.sort_by(|a, b| (a.1.top(), a.1.left()).partial_cmp(&(b.1.top(), b.1.left())).expect("finite"));
         page.retain(|(name, _)| !in_section(name));
@@ -715,7 +735,7 @@ fn removing_an_apple_disk_machine_offers_to_delete_its_files_and_frees_the_space
         tree.name_of(craft_ui::testing::access::focused_key(tree)).map(str::to_owned)
     };
     assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "the keyboard starts on what removes nothing");
-    click(&mut fixture, "Delete its files…");
+    click(&mut fixture, boxcraft_i18n::tr("Delete its files…"));
     let tree = fixture.tree();
     let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
     assert!(names.iter().any(|name| name.contains("cannot be undone") && name.contains("MiB")), "{names:?}");
@@ -740,7 +760,11 @@ fn the_machine_list_is_one_tab_stop_with_arrow_keys_and_new_takes_the_focus() {
     let library = folder.join("library.json");
     let mut manager = Manager::open(Some(library.clone())).expect("library");
     for name in ["Ant", "Bee", "Cat", "Dog", "Eel"] {
-        let definition = boxcraft_engine::Definition { name: name.into(), guest: "Other".into(), ..Default::default() };
+        let definition = boxcraft_engine::Definition {
+            name: name.into(),
+            guest: boxcraft_i18n::tr("Other").into(),
+            ..Default::default()
+        };
         manager.create(definition).expect("machine");
     }
     let app = Rc::new(RefCell::new(Late(None, library, None)));
@@ -762,7 +786,7 @@ fn the_machine_list_is_one_tab_stop_with_arrow_keys_and_new_takes_the_focus() {
         let tree = fixture.tree();
         tree.name_of(craft_ui::testing::access::focused_key(tree)).unwrap_or_default().to_owned()
     };
-    let row = |name: &str| format!("{name}, Other   ·   Powered off");
+    let row = |name: &str| boxcraft_i18n::tf!("{name}, Other   ·   Powered off", "{name}，其他 · 已关闭");
     let first = fixture.by_label(&row(&order[0])).expect("first row");
     fixture.click(&first);
     fixture.settle();

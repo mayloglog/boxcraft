@@ -11,8 +11,10 @@ workspace = true
 
 [dependencies]
 boxcraft-engine.workspace = true
+boxcraft-i18n.workspace = true
 boxcraft-provider.workspace = true
 craft-ui.workspace = true
+craft-host = { workspace = true, features = ["ui"] }
 craft-i18n.workspace = true
 craft-png.workspace = true
 egui.workspace = true
@@ -29,7 +31,6 @@ zeroize = "1.9"
 craft-fonts-build.workspace = true
 
 [dev-dependencies]
-craft-host.workspace = true
 craft-ui = { workspace = true, features = ["testing"] }
 egui_kittest = { version = "0.37", features = ["wgpu"] }
 tempfile.workspace = true

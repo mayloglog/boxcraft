@@ -385,7 +385,7 @@ mod tests {
             "OpenBSD",
             "Oracle Linux",
             "QNX",
-            "Red Hat Enterprise Linux",
+            boxcraft_i18n::tr("Red Hat Enterprise Linux"),
             "Rocky Linux",
             "Turbolinux",
             "Xandros",

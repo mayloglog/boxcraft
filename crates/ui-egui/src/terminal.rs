@@ -62,13 +62,13 @@ impl SerialView {
                     self.screen.feed(&std::mem::take(&mut port.earlier));
                     self.port = Some(port);
                     self.connecting = None;
-                    announce(ctx, "Serial terminal connected".to_owned(), Politeness::Polite);
+                    announce(ctx, boxcraft_i18n::tr("Serial terminal connected").to_owned(), Politeness::Polite);
                 }
                 result => {
                     let problem = result
                         .ok()
                         .and_then(Result::err)
-                        .unwrap_or_else(|| "The connection stopped unexpectedly".into());
+                        .unwrap_or_else(|| boxcraft_i18n::tr("The connection stopped unexpectedly").into());
                     announce(ctx, problem.clone(), Politeness::Assertive);
                     (self.problem, self.connecting) = (Some(problem), None);
                 }
@@ -78,7 +78,7 @@ impl SerialView {
             let (data, closed) = port.take();
             self.screen.feed(&data);
             if closed {
-                let problem = "The guest's serial port closed. The guest may have stopped.".to_owned();
+                let problem = boxcraft_i18n::tr("The guest's serial port closed. The guest may have stopped.").to_owned();
                 announce(ctx, problem.clone(), Politeness::Assertive);
                 (self.port, self.problem) = (None, Some(problem));
             }
@@ -87,7 +87,7 @@ impl SerialView {
 
     /// Send typed bytes. A failure ends the connection and says why.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let Some(port) = &mut self.port else { return Err("The serial terminal is not connected.".into()) };
+        let Some(port) = &mut self.port else { return Err(boxcraft_i18n::tr("The serial terminal is not connected.").into()) };
         port.send(bytes)
     }
 
@@ -102,21 +102,21 @@ impl SerialView {
         let mut retry = false;
         if let Some(problem) = &self.problem {
             problem_notice(ui, problem);
-            retry = action(ui, "Try again", "refresh", Variant::SECONDARY);
+            retry = action(ui, boxcraft_i18n::tr("Try again"), "refresh", Variant::SECONDARY);
         } else if self.connecting.is_some() {
-            caption(ui, "Connecting to the serial port…");
+            caption(ui, boxcraft_i18n::tr("Connecting to the serial port…"));
         }
         let area = ui.available_rect_before_wrap();
         let text = if captured { self.screen.text_with_cursor(CURSOR) } else { self.screen.text() };
         ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            drop(SelectableText::new("Serial terminal", &text).mono().multiline().show(ui));
+            drop(SelectableText::new(boxcraft_i18n::tr("Serial terminal"), &text).mono().multiline().show(ui));
         });
         (area, retry)
     }
 }
 
 fn problem_notice(ui: &mut Ui, message: &str) {
-    Notice::new(Tone::Bad, message.to_owned()).show(ui);
+    Notice::new(Tone::Bad, boxcraft_i18n::tr_str(message).to_owned()).show(ui);
 }
 
 /// The bytes a terminal sends for this pass's typing: text as UTF-8, keys as a VT100 sends them, in

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 zeroize = "1.9"
 boxcraft-model.workspace = true
+boxcraft-i18n.workspace = true
 craft-atomic.workspace = true
 craft-pcap.workspace = true
 # Catalog downloads: resumed with HTTP range requests and checked against the pinned SHA-256.

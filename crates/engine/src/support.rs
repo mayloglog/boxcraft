@@ -214,8 +214,11 @@ impl Manager {
             "library": {"machines": self.machines().len(), "included": machines.len()},
         });
         redactor.value(&mut installation);
-        let mut files =
-            vec![("README.txt".to_owned(), README.to_owned()), ("installation.json".to_owned(), pretty(&installation))];
+        let readme = README.strip_suffix('\n').unwrap_or(README);
+        let mut files = vec![
+            ("README.txt".to_owned(), format!("{}\n", boxcraft_i18n::tr(readme))),
+            ("installation.json".to_owned(), pretty(&installation)),
+        ];
 
         for (index, machine) in machines.into_iter().enumerate() {
             let mut definition = json!(machine);

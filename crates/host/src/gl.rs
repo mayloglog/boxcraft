@@ -242,10 +242,11 @@ pub(crate) fn evaluate(facts: Facts) -> Readiness3d {
             }
         }
         _ if report.render_nodes.is_empty() => Some(
-            "This computer has no GPU render node in /dev/dri. 3D needs a GPU with a Linux graphics driver.".to_owned(),
+            boxcraft_i18n::tr("This computer has no GPU render node in /dev/dri. 3D needs a GPU with a Linux graphics driver.").to_owned(),
         ),
-        _ if report.default_node.is_none() => Some(format!(
+        _ if report.default_node.is_none() => Some(boxcraft_i18n::tf!(
             "BoxCraft cannot open any render node ({}). Join the group that owns them, usually render: sudo usermod -aG render \"$USER\", then log out and in.",
+            "BoxCraft 无法打开任何渲染节点（{}）。请加入拥有这些节点的用户组，通常为 render：sudo usermod -aG render \"$USER\"，然后注销并重新登录。",
             report.render_nodes.iter().map(|n| n.path.as_str()).collect::<Vec<_>>().join(", ")
         )),
         _ => None,

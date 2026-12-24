@@ -26,8 +26,8 @@ impl MacosPlan {
         let image = &self.image;
         let source = match (&self.ipsw, self.size) {
             (Some(file), _) => file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            (None, Some(bytes)) => format!("Apple's latest for this Mac · {} download", gigabytes(bytes)),
-            (None, None) => "Apple's latest for this Mac".into(),
+            (None, Some(bytes)) => boxcraft_i18n::tf!("Apple's latest for this Mac · {} download", "此 Mac 的最新版本 · {} 下载", gigabytes(bytes)),
+            (None, None) => boxcraft_i18n::tr("Apple's latest for this Mac").into(),
         };
         let needs = if image.supported {
             format!(
@@ -36,7 +36,7 @@ impl MacosPlan {
                 image.memory.div_ceil(1 << 20)
             )
         } else {
-            "This Mac cannot run this macOS version.".into()
+            boxcraft_i18n::tr("This Mac cannot run this macOS version.").into()
         };
         format!("macOS {} ({}) · {source}\n{needs}", image.version, image.build)
     }
@@ -118,13 +118,13 @@ impl Review {
 
     fn submit(&mut self, machine: &Machine) -> Result<Request, String> {
         let Some(Ok(plan)) = &self.plan else {
-            return Err("Wait for Apple's framework to describe the restore image.".into());
+            return Err(boxcraft_i18n::tr("Wait for Apple's framework to describe the restore image.").into());
         };
         if let Some(refusal) = macos_refusal(&machine.config, Some(&plan.image)) {
             return Err(refusal);
         }
         if machine.disk.is_some() {
-            return Err("This machine already has a disk. Make a new machine for macOS.".into());
+            return Err(boxcraft_i18n::tr("This machine already has a disk. Make a new machine for macOS.").into());
         }
         let setup = match self.setup {
             Setup::Assistant => None,
@@ -138,11 +138,11 @@ impl Review {
                     remote_login: answers.remote_login,
                 })?;
                 if answers.password != self.repeat {
-                    return Err("Passwords do not match. Enter the same password twice.".into());
+                    return Err(boxcraft_i18n::tr("Passwords do not match. Enter the same password twice.").into());
                 }
                 if !answers.license {
                     return Err(
-                        "Accept Apple's licence above, or choose Setup Assistant to read it in the console.".into()
+                        boxcraft_i18n::tr("Accept Apple's licence above, or choose Setup Assistant to read it in the console.").into()
                     );
                 }
                 self.repeat.zeroize();
@@ -167,24 +167,24 @@ impl Review {
                 }
                 Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
                 Err(TryRecvError::Disconnected) => {
-                    self.plan = Some(Err("Apple's framework did not answer.".into()));
+                    self.plan = Some(Err(boxcraft_i18n::tr("Apple's framework did not answer.").into()));
                     self.pending = None;
                 }
             }
         }
         let cfg = &machine.config;
-        heading(ui, &format!("Install macOS   ·   {}", cfg.name));
-        section(ui, "Restore image");
+        heading(ui, &boxcraft_i18n::tf!("Install macOS   ·   {}", "安装 macOS · {}", cfg.name));
+        section(ui, boxcraft_i18n::tr("Restore image"));
         let downloads = match &self.plan {
             None => {
                 ui.horizontal(|ui| {
                     craft_ui::display::Spinner::new().show(ui);
-                    Text::new("Asking Apple's framework about the restore image…").show(ui);
+                    Text::new(boxcraft_i18n::tr("Asking Apple's framework about the restore image…")).show(ui);
                 });
                 false
             }
             Some(Err(why)) => {
-                Text::new(why.clone()).show(ui);
+                Text::new(boxcraft_i18n::tr_str(why).to_owned()).show(ui);
                 false
             }
             Some(Ok(plan)) => {
@@ -195,7 +195,7 @@ impl Review {
                             ui,
                             &format!(
                                 "BoxCraft downloads {} from Apple's servers into {} when you press the button below. It is Apple's software: BoxCraft never bundles or shares it, and you can delete it once macOS is installed.",
-                                size.map_or_else(|| "the image".into(), gigabytes),
+                                size.map_or_else(|| boxcraft_i18n::tr("the image").into(), gigabytes),
                                 self.directory.display()
                             ),
                         );
@@ -204,51 +204,51 @@ impl Review {
                     (Some(_), _) => {
                         caption(
                             ui,
-                            "Apple's installer reads this file. BoxCraft cannot check its digest: use a file you got from Apple.",
+                            boxcraft_i18n::tr("Apple's installer reads this file. BoxCraft cannot check its digest: use a file you got from Apple."),
                         );
                         false
                     }
                 }
             }
         };
-        section(ui, "Graphics");
-        Text::new("Apple's paravirtualized GPU: macOS in the guest draws with Metal, accelerated by this Mac's GPU. One display of 1920 × 1200.").show(ui);
-        section(ui, "First boot");
+        section(ui, boxcraft_i18n::tr("Graphics"));
+        Text::new(boxcraft_i18n::tr("Apple's paravirtualized GPU: macOS in the guest draws with Metal, accelerated by this Mac's GPU. One display of 1920 × 1200.")).show(ui);
+        section(ui, boxcraft_i18n::tr("First boot"));
         let entries =
-            [Entry::new(Setup::Assistant, "Setup Assistant"), Entry::new(Setup::Unattended, "Unattended setup")];
+            [Entry::new(Setup::Assistant, boxcraft_i18n::tr("Setup Assistant")), Entry::new(Setup::Unattended, boxcraft_i18n::tr("Unattended setup"))];
         let mut picked = self.setup;
-        Segmented::new("First boot", Bind::bound(&mut picked), &entries).show(ui);
+        Segmented::new(boxcraft_i18n::tr("First boot"), Bind::bound(&mut picked), &entries).show(ui);
         self.choose(picked);
         match self.setup {
             Setup::Assistant => caption(
                 ui,
-                "On the first boot you answer Setup Assistant in BoxCraft's console: language, Apple's licence and your account.",
+                boxcraft_i18n::tr("On the first boot you answer Setup Assistant in BoxCraft's console: language, Apple's licence and your account."),
             ),
             Setup::Unattended => {
                 caption(ui, MACOS_SETUP_NOTE);
-                field(ui, "Account name", &mut self.answers.user, "Lowercase, such as ada", false);
-                field(ui, "Full name", &mut self.answers.full_name, "Such as Ada Lovelace", false);
-                field(ui, "Password", &mut self.answers.password, "Up to 128 characters", true);
-                field(ui, "Confirm", &mut self.repeat, "Repeat password", true);
-                Checkbox::new(Bind::bound(&mut self.answers.autologin)).label("Log in automatically").show(ui);
+                field(ui, boxcraft_i18n::tr("Account name"), &mut self.answers.user, boxcraft_i18n::tr("Lowercase, such as ada"), false);
+                field(ui, "Full name", &mut self.answers.full_name, boxcraft_i18n::tr("Such as Ada Lovelace"), false);
+                field(ui, "Password", &mut self.answers.password, boxcraft_i18n::tr("Up to 128 characters"), true);
+                field(ui, boxcraft_i18n::tr("Confirm"), &mut self.repeat, boxcraft_i18n::tr("Repeat password"), true);
+                Checkbox::new(Bind::bound(&mut self.answers.autologin)).label(boxcraft_i18n::tr("Log in automatically")).show(ui);
                 Checkbox::new(Bind::bound(&mut self.answers.remote_login))
-                    .label("Turn on Remote Login (SSH) in the guest")
+                    .label(boxcraft_i18n::tr("Turn on Remote Login (SSH) in the guest"))
                     .show(ui);
                 Text::new(MACOS_LICENSE).show(ui);
                 Checkbox::new(Bind::bound(&mut self.answers.license))
-                    .label("I accept Apple's software licence agreement for macOS")
+                    .label(boxcraft_i18n::tr("I accept Apple's software licence agreement for macOS"))
                     .show(ui);
             }
         }
         Divider::horizontal().show(ui);
-        section(ui, "New virtual disk");
+        section(ui, boxcraft_i18n::tr("New virtual disk"));
         Text::new(format!(
             "{} GiB raw image   ·   Arm64   ·   Apple Virtualization   ·   {}",
             cfg.disk_gib,
             cfg.network.label()
         ))
         .show(ui);
-        caption(ui, &format!("{} {}   ·   {} MiB memory", cfg.cpus, super::virtual_cpus(cfg.cpus), cfg.memory_mib));
+        caption(ui, &boxcraft_i18n::tf!("{} {}   ·   {} MiB memory", "{} {} · {} MiB 内存", cfg.cpus, super::virtual_cpus(cfg.cpus), cfg.memory_mib));
         let mut directory = library.as_os_str().to_os_string();
         directory.push(".machines");
         caption(
@@ -271,11 +271,11 @@ impl Review {
             Text::new(refusal.clone()).show(ui);
         }
         if !self.error.is_empty() {
-            Text::new(self.error.clone()).show(ui);
+            Text::new(boxcraft_i18n::tr_str(&self.error).to_owned()).show(ui);
         }
         let mut result = Response::None;
         ui.horizontal_wrapped(|ui| {
-            let verb = if downloads { "Download and install macOS" } else { "Install macOS" };
+            let verb = if downloads { boxcraft_i18n::tr("Download and install macOS") } else { "Install macOS" };
             let ready = matches!(self.plan, Some(Ok(_))) && refusal.is_none();
             let hint = match &refusal {
                 Some(refusal) => TooltipSpec::new(verb).disabled_text(refusal.clone()),
@@ -294,7 +294,7 @@ impl Review {
                     Ok(request) => result = Response::Run(request),
                 }
             }
-            if Button::new("Cancel").show(ui).clicked() {
+            if Button::new(boxcraft_i18n::tr("Cancel")).show(ui).clicked() {
                 result = Response::Back;
             }
         });
@@ -405,7 +405,7 @@ mod tests {
             let button = tree
                 .keys()
                 .into_iter()
-                .find(|key| tree.name_of(*key) == Some("Download and install macOS"))
+                .find(|key| tree.name_of(*key) == Some(boxcraft_i18n::tr("Download and install macOS")))
                 .expect("the install button");
             let why =
                 tree.keys().into_iter().filter_map(|key| tree.name_of(key)).any(|name| name.contains("does not fit"));

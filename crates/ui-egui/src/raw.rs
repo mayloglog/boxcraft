@@ -41,9 +41,9 @@ const GROUPS: [(Place, &str, &str); 9] = [
 /// The button that opens a setting's own page, where this host has that page for this machine.
 fn own_page(place: Place, disk: bool, forwarding: bool, remote: bool) -> Option<&'static str> {
     match place {
-        Place::Forwarding if forwarding => Some("Port forwarding…"),
-        Place::Shares if SHARES_HOST => Some("Shared folders…"),
-        Place::RemoteDisplay if remote && disk => Some("Remote display…"),
+        Place::Forwarding if forwarding => Some(boxcraft_i18n::tr("Port forwarding…")),
+        Place::Shares if SHARES_HOST => Some(boxcraft_i18n::tr("Shared folders…")),
+        Place::RemoteDisplay if remote && disk => Some(boxcraft_i18n::tr("Remote display…")),
         _ => None,
     }
 }
@@ -71,18 +71,18 @@ fn label_width(ui: &Ui) -> f32 {
 
 /// The small print under a value.
 fn note(ui: &mut Ui, text: &str) {
-    Text::new(text.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+    Text::new(boxcraft_i18n::tr_str(text).to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
 }
 
 fn title(ui: &mut Ui, text: &'static str) {
-    Text::new(text).role(TypeRole::Title).show(ui);
+    Text::new(boxcraft_i18n::tr(text)).role(TypeRole::Title).show(ui);
     ui.add_space(6.);
 }
 
 fn problem(ui: &mut Ui, message: &str) {
     ui.horizontal_top(|ui| {
         Icon::new(IconId::new("x_circle").into()).tone(Tone::Bad).show(ui);
-        ui.vertical(|ui| Text::new(message.to_owned()).show(ui));
+        ui.vertical(|ui| Text::new(boxcraft_i18n::tr_str(message).to_owned()).show(ui));
     });
 }
 
@@ -92,22 +92,22 @@ fn row(ui: &mut Ui, setting: &Setting, was: Option<&str>, refusal: Option<&Refus
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(label);
-            Text::new(setting.label).show(ui);
+            Text::new(boxcraft_i18n::tr(setting.label)).show(ui);
         });
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 Text::new(setting.value.clone()).role(TypeRole::BodyStrong).show(ui);
                 if was.is_some() {
-                    Badge::new("Not saved yet").show(ui);
+                    Badge::new(boxcraft_i18n::tr("Not saved yet")).show(ui);
                 }
             });
             if let Some(was) = was {
-                note(ui, &format!("Saved: {was}"));
+                note(ui, &boxcraft_i18n::tf!("Saved: {was}", "已保存: {was}"));
             }
             note(ui, setting.about);
             match (setting.here, setting.here.note()) {
-                (Here::Refused, Some(text)) => problem(ui, &text),
-                (_, Some(text)) => note(ui, &text),
+                (Here::Refused, Some(text)) => problem(ui, boxcraft_i18n::tr_str(&text)),
+                (_, Some(text)) => note(ui, boxcraft_i18n::tr_str(&text)),
                 _ => {}
             }
             if let Some(refusal) = refusal.filter(|r| r.setting.as_deref().is_some_and(|path| setting.holds(path))) {
@@ -179,21 +179,30 @@ impl Raw {
         let forwarding = manager.forwarding(machine.id).is_ok();
         let remote = manager.remote_display_offered(machine.id).is_ok();
         let mut result = Response::None;
-        heading(ui, &format!("Configuration   ·   {}", machine.config.name));
+        heading(ui, &boxcraft_i18n::tf!("Configuration   ·   {}", "配置 · {}", machine.config.name));
         caption(
             ui,
-            "Everything BoxCraft has saved for this machine, in plain words. Each group has a button that opens the place to change it.",
+            boxcraft_i18n::tr(
+                "Everything BoxCraft has saved for this machine, in plain words. Each group has a button that opens the place to change it.",
+            ),
         );
         if edited {
             ui.horizontal_wrapped(|ui| {
                 Icon::new(IconId::new("warning").into()).show(ui);
                 Text::new(match (&self.refusal, changed.len()) {
-                    (Some(_), _) => {
-                        "The JSON under Advanced has a problem, so this page shows the saved settings.".to_owned()
+                    (Some(_), _) => boxcraft_i18n::tr(
+                        "The JSON under Advanced has a problem, so this page shows the saved settings.",
+                    )
+                    .to_owned(),
+                    (None, 1) => {
+                        boxcraft_i18n::tr("Showing 1 change from the JSON under Advanced. It is not saved yet.")
+                            .to_owned()
                     }
-                    (None, 1) => "Showing 1 change from the JSON under Advanced. It is not saved yet.".to_owned(),
                     (None, count) => {
-                        format!("Showing {count} changes from the JSON under Advanced. They are not saved yet.")
+                        boxcraft_i18n::tf!(
+                            "Showing {count} changes from the JSON under Advanced. They are not saved yet.",
+                            "显示来自高级设置下 JSON 的 {count} 个更改。它们还没有保存。"
+                        )
                     }
                 })
                 .show(ui);
@@ -218,10 +227,10 @@ impl Raw {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(label);
-                        Text::new(title).role(TypeRole::Title).show(ui);
+                        Text::new(boxcraft_i18n::tr(title)).role(TypeRole::Title).show(ui);
                     });
                     // Settings would open on the saved values, not on the edited JSON.
-                    let open = Button::new(button).icon(IconId::new("settings")).variant(Variant::SECONDARY);
+                    let open = Button::new(boxcraft_i18n::tr(button)).icon(IconId::new("settings")).variant(Variant::SECONDARY);
                     if open.enabled(!edited).show(ui).clicked() {
                         result = Response::Open(place);
                     }
@@ -230,7 +239,7 @@ impl Raw {
                 rows(ui, place, true);
                 ui.add_space(14.);
             }
-            title(ui, "Connections and snapshots");
+            title(ui, boxcraft_i18n::tr("Connections and snapshots"));
             for place in [Place::Forwarding, Place::Shares, Place::RemoteDisplay, Place::Snapshots] {
                 if !any(place, true) {
                     continue;
@@ -252,19 +261,19 @@ impl Raw {
                 ui,
                 // Linux and a Mac take them by itself before a start from a QEMU disk. Windows keeps the page.
                 if DISK_COPY_HOST {
-                    "Automatic snapshots are set on the Snapshots page, from the Machine menu."
+                    boxcraft_i18n::tr("Automatic snapshots are set on the Snapshots page, from the Machine menu.")
                 } else if APPLE_MANAGED_HOST {
-                    "For a disk QEMU runs, automatic snapshots are set on the Snapshots page, from the Machine menu. The saved number is kept."
+                    boxcraft_i18n::tr("For a disk QEMU runs, automatic snapshots are set on the Snapshots page, from the Machine menu. The saved number is kept.")
                 } else {
-                    "This computer cannot take snapshots. The saved number is kept for one that can."
+                    boxcraft_i18n::tr("This computer cannot take snapshots. The saved number is kept for one that can.")
                 },
             );
             ui.add_space(14.);
             if shown.iter().any(|setting| !used_here(setting)) {
-                title(ui, "Kept for Linux computers");
+                title(ui, boxcraft_i18n::tr("Kept for Linux computers"));
                 caption(
                     ui,
-                    "BoxCraft on a Linux computer uses these settings. For this machine, this computer keeps them as saved and does not read them. They can be changed under Advanced.",
+                    boxcraft_i18n::tr("BoxCraft on a Linux computer uses these settings. For this machine, this computer keeps them as saved and does not read them. They can be changed under Advanced."),
                 );
                 ui.add_space(6.);
                 for place in GROUPS.map(|group| group.0).into_iter().chain([Place::Forwarding, Place::RemoteDisplay]) {
@@ -272,21 +281,21 @@ impl Raw {
                 }
                 ui.add_space(14.);
             }
-            title(ui, "Identity");
+            title(ui, boxcraft_i18n::tr("Identity"));
             rows(ui, Place::Fixed, true);
-            caption(ui, "BoxCraft sets these once. They cannot be changed.");
+            caption(ui, boxcraft_i18n::tr("BoxCraft sets these once. They cannot be changed."));
             ui.add_space(14.);
-            Section::new("Advanced: edit as JSON").id_salt("advanced-json").open(Bind::bound(&mut self.advanced)).show(
+            Section::new(boxcraft_i18n::tr("Advanced: edit as JSON")).id_salt("advanced-json").open(Bind::bound(&mut self.advanced)).show(
                 ui,
                 |ui, _| {
                     caption(
                         ui,
-                        "The same settings as this machine's entry in the BoxCraft library. Saving applies the same checks as Settings. The ID, the disk entry, data disks, the creation time and shared folders cannot be changed here, and an attached disk fixes capacity, architecture and firmware.",
+                        boxcraft_i18n::tr("The same settings as this machine's entry in the BoxCraft library. Saving applies the same checks as Settings. The ID, the disk entry, data disks, the creation time and shared folders cannot be changed here, and an attached disk fixes capacity, architecture and firmware."),
                     );
                     ui.add_space(6.);
                     // A Fill field takes all the room it is given, so give it a fixed share of the page.
                     ui.allocate_ui(egui::vec2(ui.available_width(), 290.), |ui| {
-                        TextField::new("Machine definition (JSON)", Bind::bound(&mut self.text))
+                        TextField::new(boxcraft_i18n::tr("Machine definition (JSON)"), Bind::bound(&mut self.text))
                             .mono()
                             .lines(14)
                             .tab_inserts(true)
@@ -299,25 +308,25 @@ impl Raw {
                     } else if !self.error.is_empty() {
                         problem(ui, &self.error);
                     } else if !changed.is_empty() {
-                        Text::new("Saving will change:").show(ui);
+                        Text::new(boxcraft_i18n::tr("Saving will change:")).show(ui);
                         for (label, was, now) in &changed {
                             Text::new(format!("{label}: {was} → {now}")).show(ui);
                         }
                     } else if edited {
-                        caption(ui, "The edited JSON means the same as the saved settings.");
+                        caption(ui, boxcraft_i18n::tr("The edited JSON means the same as the saved settings."));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let save = Button::new("Save JSON").icon(IconId::new("check")).variant(Variant::PRIMARY);
+                        let save = Button::new(boxcraft_i18n::tr("Save JSON")).icon(IconId::new("check")).variant(Variant::PRIMARY);
                         if save.enabled(edited && self.refusal.is_none()).show(ui).clicked() {
                             result = Response::SaveRaw(self.text.clone());
                         }
-                        if Button::new("Discard JSON changes").enabled(edited).show(ui).clicked() {
+                        if Button::new(boxcraft_i18n::tr("Discard JSON changes")).enabled(edited).show(ui).clicked() {
                             self.text.clone_from(&self.saved);
                         }
                     });
                     if let Some(qemu) = &self.qemu {
                         Divider::horizontal().show(ui);
-                        section(ui, "QEMU command (preview, read-only)");
+                        section(ui, boxcraft_i18n::tr("QEMU command (preview, read-only)"));
                         caption(
                             ui,
                             "What BoxCraft would run for a start from disk with the saved definition, in the machine's disk \
@@ -326,16 +335,16 @@ impl Raw {
                         );
                         match qemu {
                             Ok(line) => {
-                                SelectableText::new("QEMU command preview", line).mono().multiline().show(ui);
+                                SelectableText::new(boxcraft_i18n::tr("QEMU command preview"), line).mono().multiline().show(ui);
                             }
-                            Err(reason) => caption(ui, &format!("No preview. {reason}")),
+                            Err(reason) => caption(ui, &boxcraft_i18n::tf!("No preview. {reason}", "无预览。{reason}")),
                         }
                     }
                 },
             );
         });
         Divider::horizontal().show(ui);
-        if Button::new("Done").show(ui).clicked() {
+        if Button::new(boxcraft_i18n::tr("Done")).show(ui).clicked() {
             result = Response::Back;
         }
         result

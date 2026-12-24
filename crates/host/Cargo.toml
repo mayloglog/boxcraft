@@ -13,6 +13,7 @@ workspace = true
 chrono = { workspace = true, features = ["now"] }
 serde.workspace = true
 boxcraft-model.workspace = true
+boxcraft-i18n.workspace = true
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 serde_json.workspace = true
@@ -33,6 +34,7 @@ uds_windows = "1.2"
 win32job = "2.1"
 # The Hyper-V WMI provider for GPU partitioning, through a safe API and no script host. MIT OR Apache-2.0.
 wmi = { version = "0.18", default-features = false }
+encoding_rs = "0.8"
 
 # Linux reads /proc/meminfo. Other hosts have no file to read for the memory they have.
 [target.'cfg(not(target_os = "linux"))'.dependencies]

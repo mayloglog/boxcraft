@@ -116,28 +116,35 @@ pub(super) fn shortcuts(
         (
             "Manager",
             vec![
-                (key(Command::New), "New machine"),
-                (key(Command::Settings), "Settings of the selected machine"),
-                (key(Command::Download), "Download an ISO"),
-                (key(Command::Inspect), "Inspect an appliance"),
-                (key(Command::AddExisting), "Add an existing machine or disk"),
-                (key(Command::Export), "Export the selected powered-off machine"),
+                (key(Command::New), boxcraft_i18n::tr("New machine")),
+                (key(Command::Settings), boxcraft_i18n::tr("Settings of the selected machine")),
+                (key(Command::Download), boxcraft_i18n::tr("Download an ISO")),
+                (key(Command::Inspect), boxcraft_i18n::tr("Inspect an appliance")),
+                (key(Command::AddExisting), boxcraft_i18n::tr("Add an existing machine or disk")),
+                (key(Command::Export), boxcraft_i18n::tr("Export the selected powered-off machine")),
                 (key(Command::Preferences), "BoxCraft preferences"),
             ],
         ),
         (
-            "Selected machine",
+            boxcraft_i18n::tr("Selected machine"),
             vec![
-                ("Double-click".into(), "Start it, or open its console"),
-                (key(Command::Clone), "Clone"),
-                (key(Command::Log), "Troubleshooting log"),
-                (key(Command::Remove), "Remove, after a question"),
-                (key(Command::Pause), "Pause or resume, while it runs in the background"),
+                (boxcraft_i18n::tr("Double-click").into(), boxcraft_i18n::tr("Start it, or open its console")),
+                (key(Command::Clone), boxcraft_i18n::tr("Clone")),
+                (key(Command::Log), boxcraft_i18n::tr("Troubleshooting log")),
+                (key(Command::Remove), boxcraft_i18n::tr("Remove, after a question")),
+                (key(Command::Pause), boxcraft_i18n::tr("Pause or resume, while it runs in the background")),
                 (
                     key(Command::Reset),
-                    if preferences.confirmations.reset { "Reset, after a question" } else { "Reset" },
+                    if preferences.confirmations.reset {
+                        boxcraft_i18n::tr("Reset, after a question")
+                    } else {
+                        boxcraft_i18n::tr("Reset")
+                    },
                 ),
-                (key(Command::StartBackground), "Start from its disk in the background, without its console"),
+                (
+                    key(Command::StartBackground),
+                    boxcraft_i18n::tr("Start from its disk in the background, without its console"),
+                ),
             ],
         ),
         (
@@ -145,11 +152,11 @@ pub(super) fn shortcuts(
             vec![
                 (
                     host(if preferences.console.capture_on_click { "Click or Ctrl+G" } else { "Ctrl+G" }),
-                    "Send input to the guest",
+                    boxcraft_i18n::tr("Send input to the guest"),
                 ),
-                (host("Ctrl+Alt"), "Release input"),
-                ("F10".into(), "Console menus"),
-                ("F11".into(), "Full screen"),
+                (host("Ctrl+Alt"), boxcraft_i18n::tr("Release input")),
+                ("F10".into(), boxcraft_i18n::tr("Console menus")),
+                ("F11".into(), boxcraft_i18n::tr("Full screen")),
             ],
         ),
     ]
@@ -255,15 +262,15 @@ struct ToolbarState {
 impl ToolbarState {
     fn boot_action(self, persistent_host: bool) -> Option<(&'static str, Command, bool)> {
         if self.suspended {
-            Some(("Resume", Command::StartDisk, self.start && persistent_host))
+            Some((boxcraft_i18n::tr("Resume"), Command::StartDisk, self.start && persistent_host))
         } else if self.macos {
-            Some((MACOS_INSTALL, Command::Install, self.manage))
+            Some((boxcraft_i18n::tr(MACOS_INSTALL), Command::Install, self.manage))
         } else if self.disk && self.media && persistent_host {
-            Some(("Boot installer…", Command::Install, self.start))
+            Some((boxcraft_i18n::tr("Boot installer…"), Command::Install, self.start))
         } else if self.disk {
-            Some(("Start VM", Command::StartDisk, self.start && persistent_host))
+            Some((boxcraft_i18n::tr("Start VM"), Command::StartDisk, self.start && persistent_host))
         } else if self.media {
-            Some(("Start from ISO", Command::Start, self.start))
+            Some((boxcraft_i18n::tr("Start from ISO"), Command::Start, self.start))
         } else {
             None
         }
@@ -301,11 +308,11 @@ impl ToolbarState {
             macos,
         } = self;
         [
-            ("boxcraft.new", "New…", New, available),
-            ("boxcraft.start-live", "Start from ISO", Start, start && media && !disk && !macos),
+            ("boxcraft.new", boxcraft_i18n::tr("New…"), New, available),
+            ("boxcraft.start-live", boxcraft_i18n::tr("Start from ISO"), Start, start && media && !disk && !macos),
             (
                 "boxcraft.start-disk",
-                if suspended { "Resume VM" } else { "Start VM" },
+                if suspended { boxcraft_i18n::tr("Resume VM") } else { boxcraft_i18n::tr("Start VM") },
                 StartDisk,
                 start && disk && MANAGED_DISK_HOST,
             ),
@@ -313,10 +320,10 @@ impl ToolbarState {
             (
                 "boxcraft.start-background",
                 match (suspended, no_console) {
-                    (true, _) => "Resume in background",
-                    (false, false) => "Start in background",
+                    (true, _) => boxcraft_i18n::tr("Resume in background"),
+                    (false, false) => boxcraft_i18n::tr("Start in background"),
                     // Said in the choice itself: the system menu and a row's menu show no caption.
-                    (false, true) => "Start in background (no console)",
+                    (false, true) => boxcraft_i18n::tr("Start in background (no console)"),
                 },
                 StartBackground,
                 start && disk && BACKGROUND_HOST,
@@ -324,47 +331,67 @@ impl ToolbarState {
             (
                 "boxcraft.install",
                 if disk {
-                    "Boot installer…"
+                    boxcraft_i18n::tr("Boot installer…")
                 } else if macos {
-                    MACOS_INSTALL
+                    boxcraft_i18n::tr(MACOS_INSTALL)
                 } else if media {
-                    "Install OS…"
+                    boxcraft_i18n::tr("Install OS…")
                 } else {
-                    "Create disk…"
+                    boxcraft_i18n::tr("Create disk…")
                 },
                 Install,
                 manage && (!disk || media) && !suspended,
             ),
-            ("boxcraft.connect", "Reconnect", Connect, reconnect),
-            ("boxcraft.console", "Show console", Console, console),
-            ("boxcraft.pause", if paused { "Resume" } else { "Pause" }, Pause, connect),
+            ("boxcraft.connect", boxcraft_i18n::tr("Reconnect"), Connect, reconnect),
+            ("boxcraft.console", boxcraft_i18n::tr("Show console"), Console, console),
+            (
+                "boxcraft.pause",
+                if paused { boxcraft_i18n::tr("Resume") } else { boxcraft_i18n::tr("Pause") },
+                Pause,
+                connect,
+            ),
             // A paused guest cannot answer the ACPI button.
-            ("boxcraft.shutdown", "Shut down", Shutdown, connect && !paused),
+            ("boxcraft.shutdown", boxcraft_i18n::tr("Shut down"), Shutdown, connect && !paused),
             // The engine saves the memory of a QEMU disk guest and says why for any other.
-            ("boxcraft.suspend", "Suspend", Suspend, (connect || running) && disk),
-            ("boxcraft.reset", "Reset…", Reset, connect),
-            ("boxcraft.power-off", "Power off…", PowerOff, connect || running),
-            ("boxcraft.discard-state", "Discard saved state…", DiscardState, idle && suspended),
-            ("boxcraft.settings", "Settings…", Settings, settings),
-            ("boxcraft.media", "Choose ISO…", Media, idle && !macos),
-            ("boxcraft.eject", "Clear ISO", Eject, idle && media),
-            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && forwarding),
-            ("boxcraft.shares", "Shared folders…", Shares, idle && SHARES_HOST),
+            ("boxcraft.suspend", boxcraft_i18n::tr("Suspend"), Suspend, (connect || running) && disk),
+            ("boxcraft.reset", boxcraft_i18n::tr("Reset…"), Reset, connect),
+            ("boxcraft.power-off", boxcraft_i18n::tr("Power off…"), PowerOff, connect || running),
+            ("boxcraft.discard-state", boxcraft_i18n::tr("Discard saved state…"), DiscardState, idle && suspended),
+            ("boxcraft.settings", boxcraft_i18n::tr("Settings…"), Settings, settings),
+            ("boxcraft.media", boxcraft_i18n::tr("Choose ISO…"), Media, idle && !macos),
+            ("boxcraft.eject", boxcraft_i18n::tr("Clear ISO"), Eject, idle && media),
+            ("boxcraft.forwarding", boxcraft_i18n::tr("Port forwarding…"), Forwarding, idle && forwarding),
+            ("boxcraft.shares", boxcraft_i18n::tr("Shared folders…"), Shares, idle && SHARES_HOST),
             // Works on a running guest too. Only QEMU on Linux and on a Mac has one, so other hosts do not list it.
-            ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && remote_display),
-            ("boxcraft.raw-config", "Configuration…", RawConfig, settings),
+            (
+                "boxcraft.remote-display",
+                boxcraft_i18n::tr("Remote display…"),
+                RemoteDisplay,
+                available && disk && remote_display,
+            ),
+            ("boxcraft.raw-config", boxcraft_i18n::tr("Configuration…"), RawConfig, settings),
             // Only Hyper-V has GPU partitions. The engine says so when the machine has none.
-            ("boxcraft.gpu-drivers", "Copy GPU driver to guest", GpuDrivers, running && disk && HYPERV_MANAGED_HOST),
-            ("boxcraft.snapshots", "Snapshots…", Snapshots, (manage || connect) && snapshots),
-            ("boxcraft.clone", "Clone…", Clone, manage && disk && clone),
+            (
+                "boxcraft.gpu-drivers",
+                boxcraft_i18n::tr("Copy GPU driver to guest"),
+                GpuDrivers,
+                running && disk && HYPERV_MANAGED_HOST,
+            ),
+            ("boxcraft.snapshots", boxcraft_i18n::tr("Snapshots…"), Snapshots, (manage || connect) && snapshots),
+            ("boxcraft.clone", boxcraft_i18n::tr("Clone…"), Clone, manage && disk && clone),
             // Any powered-off machine with a disk. The engine says which disks and firmware it exports.
-            ("boxcraft.export", "Export…", Export, idle && disk),
-            ("boxcraft.encryption", "Disk encryption…", Encryption, manage && PERSISTENT_HOST),
-            ("boxcraft.reveal", "Show disk folder", Reveal, available && disk),
-            ("boxcraft.captures", "Traffic captures…", Captures, available && disk && PERSISTENT_HOST),
-            ("boxcraft.log", "Troubleshooting log…", Log, available && disk && PERSISTENT_HOST),
+            ("boxcraft.export", boxcraft_i18n::tr("Export…"), Export, idle && disk),
+            ("boxcraft.encryption", boxcraft_i18n::tr("Disk encryption…"), Encryption, manage && PERSISTENT_HOST),
+            ("boxcraft.reveal", boxcraft_i18n::tr("Show disk folder"), Reveal, available && disk),
+            (
+                "boxcraft.captures",
+                boxcraft_i18n::tr("Traffic captures…"),
+                Captures,
+                available && disk && PERSISTENT_HOST,
+            ),
+            ("boxcraft.log", boxcraft_i18n::tr("Troubleshooting log…"), Log, available && disk && PERSISTENT_HOST),
             // In every state. A running guest is powered off first, after its own question.
-            ("boxcraft.remove", "Remove…", Remove, idle || running || (available && background)),
+            ("boxcraft.remove", boxcraft_i18n::tr("Remove…"), Remove, idle || running || (available && background)),
         ]
         .into_iter()
         .filter(|item| match item.2 {
@@ -382,43 +409,51 @@ impl ToolbarState {
         let Self { available, idle, background, disk, media, connect, running, .. } = self;
         let live = background || running || connect;
         Some(match command {
-            _ if !available => "Close the open page or wait for the current task first.",
+            _ if !available => boxcraft_i18n::tr("Close the open page or wait for the current task first."),
             Home | Download | Inspect | AddExisting | DisksAndMedia | Reload | About | Updates | Support | Detach
             | Preferences => {
                 return None;
             }
-            Pause | Shutdown | Reset | Connect if running => "This guest runs in this window. Use its console.",
-            Pause | Shutdown | Reset | PowerOff | Connect if !live => "Select a machine that runs in the background.",
-            Console if !self.console => "No guest runs in this window.",
-            Reveal | Log | Captures | RemoteDisplay if !disk => "Select a machine that has a disk.",
-            Remove if !idle && !live => "Select a machine first.",
+            Pause | Shutdown | Reset | Connect if running => {
+                boxcraft_i18n::tr("This guest runs in this window. Use its console.")
+            }
+            Pause | Shutdown | Reset | PowerOff | Connect if !live => {
+                boxcraft_i18n::tr("Select a machine that runs in the background.")
+            }
+            Console if !self.console => boxcraft_i18n::tr("No guest runs in this window."),
+            Reveal | Log | Captures | RemoteDisplay if !disk => boxcraft_i18n::tr("Select a machine that has a disk."),
+            Remove if !idle && !live => boxcraft_i18n::tr("Select a machine first."),
             // These work on a running machine too, or depend on more than this state knows.
             New | Pause | Shutdown | Reset | PowerOff | Connect | Console => return None,
             Reveal | Log | Captures | RemoteDisplay | Remove | Snapshots => return None,
             Settings | RawConfig if self.settings() => return None,
-            Suspend if !live => "Select a machine that is running.",
-            Suspend if !disk => "Only a guest that runs from a disk can be suspended.",
+            Suspend if !live => boxcraft_i18n::tr("Select a machine that is running."),
+            Suspend if !disk => boxcraft_i18n::tr("Only a guest that runs from a disk can be suspended."),
             Suspend => return None,
-            GpuDrivers if !running => "Start the machine from disk in this window first.",
+            GpuDrivers if !running => boxcraft_i18n::tr("Start the machine from disk in this window first."),
             GpuDrivers => return None,
-            DiscardState if !self.suspended => "This machine has no saved state.",
-            StartBackground if running => {
-                "This guest runs in this window. Where its console can be detached, Detach console leaves it running in the background."
-            }
-            StartBackground if live => "This machine already runs in the background.",
-            _ if live => "Power off the machine first.",
-            _ if !idle => "Select a powered-off machine first.",
-            StartBackground if !BACKGROUND_HOST => NO_BACKGROUND_HOST,
+            DiscardState if !self.suspended => boxcraft_i18n::tr("This machine has no saved state."),
+            StartBackground if running => boxcraft_i18n::tr(
+                "This guest runs in this window. Where its console can be detached, Detach console leaves it running in the background.",
+            ),
+            StartBackground if live => boxcraft_i18n::tr("This machine already runs in the background."),
+            _ if live => boxcraft_i18n::tr("Power off the machine first."),
+            _ if !idle => boxcraft_i18n::tr("Select a powered-off machine first."),
+            StartBackground if !BACKGROUND_HOST => boxcraft_i18n::tr(NO_BACKGROUND_HOST),
             // A live session is drawn by this window and ends with it.
-            StartBackground if !disk && media => {
-                "A live ISO session runs only in this window's console. Only a machine with a disk starts in the background."
+            StartBackground if !disk && media => boxcraft_i18n::tr(
+                "A live ISO session runs only in this window's console. Only a machine with a disk starts in the background.",
+            ),
+            Start | Media if self.macos => boxcraft_i18n::tr(MACOS_NO_ISO),
+            Start if !media && !disk => boxcraft_i18n::tr("Choose an ISO first."),
+            Eject if !media => boxcraft_i18n::tr("No ISO is chosen."),
+            StartDisk | StartBackground | Clone | Export if !disk => {
+                boxcraft_i18n::tr("Create the machine's disk first.")
             }
-            Start | Media if self.macos => MACOS_NO_ISO,
-            Start if !media && !disk => "Choose an ISO first.",
-            Eject if !media => "No ISO is chosen.",
-            StartDisk | StartBackground | Clone | Export if !disk => "Create the machine's disk first.",
             // A Mac has two engines, and only the machine's own says what its disk can do.
-            Clone if APPLE_MANAGED_HOST && !self.clone => "A disk of Apple Virtualization cannot be cloned.",
+            Clone if APPLE_MANAGED_HOST && !self.clone => {
+                boxcraft_i18n::tr("A disk of Apple Virtualization cannot be cloned.")
+            }
             _ => return None,
         })
     }
@@ -551,7 +586,9 @@ impl Desktop {
             Command::Preferences => self.open_preferences(),
             Command::Download => self.catalog = Some(Default::default()),
             Command::Inspect => self.dialogs.ask(
-                FileDialog::open().title("Inspect a virtual appliance").filter("Virtual appliance", &["ova", "ovf"]),
+                FileDialog::open()
+                    .title(boxcraft_i18n::tr("Inspect a virtual appliance"))
+                    .filter(boxcraft_i18n::tr("Virtual appliance"), &["ova", "ovf"]),
                 Pick::Appliance,
             ),
             Command::AddExisting => self.dialogs.ask(crate::existing::dialog(), Pick::Existing),
@@ -688,7 +725,7 @@ impl Desktop {
                     && let Ok(m) = self.manager.get(id)
                 {
                     let prefix: String = m.config.name.chars().take(75).collect();
-                    self.page = Some(drives::Page::Clone(format!("{prefix} copy")));
+                    self.page = Some(drives::Page::Clone(boxcraft_i18n::tf!("{prefix} copy", "{prefix} 复制")));
                 }
             }
             Command::Encryption => {
@@ -709,7 +746,7 @@ impl Desktop {
                     self.outside.reconnectable.insert(active.id);
                     self.session = None;
                     self.next_probe = None;
-                    self.message = "Console detached. Reconnect from the machine list.".into();
+                    self.message = boxcraft_i18n::tr("Console detached. Reconnect from the machine list.").into();
                 }
             }
             Command::Install
@@ -735,7 +772,7 @@ impl Desktop {
                     }
                     Command::Connect => self.begin(id, Request::Connect),
                     Command::Eject => {
-                        self.message = "ISO selection cleared.".into();
+                        self.message = boxcraft_i18n::tr("ISO selection cleared.").into();
                         self.set_media(id, None);
                     }
                     _ => unreachable!(),
@@ -756,7 +793,8 @@ impl Desktop {
                         if MANAGED_DISK_HOST {
                             self.review(id);
                         } else {
-                            self.message = "This host cannot boot a VM with a writable disk yet.".into();
+                            self.message =
+                                boxcraft_i18n::tr("This host cannot boot a VM with a writable disk yet.").into();
                         }
                         return;
                     }
@@ -886,14 +924,20 @@ impl Desktop {
                 }
             }
             Divider::horizontal().show(ui);
-            let favorite = if cfg.favorite { "Remove from favorites" } else { "Add to favorites" };
+            let favorite = if cfg.favorite {
+                boxcraft_i18n::tr("Remove from favorites")
+            } else {
+                boxcraft_i18n::tr("Add to favorites")
+            };
             if MenuItem::new(favorite).show(ui).ran {
                 picked = Some(MenuPick::Favorite(!cfg.favorite));
             }
             // A new group starts in Settings, General. This menu only moves between existing ones.
             let others = groups.iter().filter(|group| **group != cfg.group);
-            let none = (!cfg.group.is_empty()).then(|| ("Remove from group".to_owned(), ""));
-            for (label, group) in others.map(|group| (format!("Move to {group}"), *group)).chain(none) {
+            let none = (!cfg.group.is_empty()).then(|| (boxcraft_i18n::tr("Remove from group").to_owned(), ""));
+            for (label, group) in
+                others.map(|group| (boxcraft_i18n::tf!("Move to {group}", "移动到 {group}"), *group)).chain(none)
+            {
                 if MenuItem::new(label).show(ui).ran {
                     picked = Some(MenuPick::Group(group.to_owned()));
                 }
@@ -937,11 +981,11 @@ impl Desktop {
         let state = self.toolbar_state(!self.busy());
         let ToolbarState { available, idle, background, console, reconnect, .. } = state;
         let (primary_label, primary_action, primary_enabled) = if console {
-            ("Show console", Console, true)
+            (boxcraft_i18n::tr("Show console"), Console, true)
         } else if background {
-            ("Reconnect", Connect, reconnect)
+            (boxcraft_i18n::tr("Reconnect"), Connect, reconnect)
         } else {
-            state.boot_action(MANAGED_DISK_HOST).unwrap_or(("Start from ISO", Start, false))
+            state.boot_action(MANAGED_DISK_HOST).unwrap_or((boxcraft_i18n::tr("Start from ISO"), Start, false))
         };
         let pick = std::cell::Cell::new(None);
         // A command key is the manager's only while nothing else has the keys: not an open menu, not a dialog,
@@ -965,7 +1009,7 @@ impl Desktop {
                     item = item.shortcut(chord);
                 }
                 if let Some(reason) = state.unavailable(cmd).filter(|_| !enabled) {
-                    item = item.tooltip(TooltipSpec::new(label).disabled_text(reason));
+                    item = item.tooltip(TooltipSpec::new(label).disabled_text(boxcraft_i18n::tr_str(reason)));
                 }
                 if item.show(ui).ran {
                     pick.set(Some(cmd))
@@ -974,20 +1018,20 @@ impl Desktop {
             ui.horizontal(|ui| {
                 ui.add_space(8.);
                 MenuBar::new(
-                    "Main menu",
+                    boxcraft_i18n::tr("Main menu"),
                     vec![
-                        MenuTitle::new("&File", |ui| {
-                            item(ui, "Get started", Home, available);
+                        MenuTitle::new(boxcraft_i18n::tr("&File"), |ui| {
+                            item(ui, boxcraft_i18n::tr("Get started"), Home, available);
                             Divider::horizontal().show(ui);
-                            item(ui, "Download ISO…", Download, available);
-                            item(ui, "Inspect appliance…", Inspect, available);
-                            item(ui, "Add existing machine or disk…", AddExisting, available);
-                            item(ui, "Disks and media…", DisksAndMedia, available);
-                            item(ui, "Reload library", Reload, available);
+                            item(ui, boxcraft_i18n::tr("Download ISO…"), Download, available);
+                            item(ui, boxcraft_i18n::tr("Inspect appliance…"), Inspect, available);
+                            item(ui, boxcraft_i18n::tr("Add existing machine or disk…"), AddExisting, available);
+                            item(ui, boxcraft_i18n::tr("Disks and media…"), DisksAndMedia, available);
+                            item(ui, boxcraft_i18n::tr("Reload library"), Reload, available);
                             Divider::horizontal().show(ui);
-                            item(ui, "Preferences…", Preferences, available);
+                            item(ui, boxcraft_i18n::tr("Preferences…"), Preferences, available);
                         }),
-                        MenuTitle::new("&Machine", |ui| {
+                        MenuTitle::new(boxcraft_i18n::tr("&Machine"), |ui| {
                             let mut last = None;
                             for (_, label, command, enabled) in state.machine_items() {
                                 if last.is_some_and(|group| group != command.group()) {
@@ -997,12 +1041,16 @@ impl Desktop {
                                 item(ui, label, command, enabled);
                             }
                         }),
-                        MenuTitle::new("&Help", |ui| {
-                            let about_label = if state.nightly { "About BoxCraft Nightly" } else { "About BoxCraft" };
+                        MenuTitle::new(boxcraft_i18n::tr("&Help"), |ui| {
+                            let about_label = if state.nightly {
+                                boxcraft_i18n::tr("About BoxCraft Nightly")
+                            } else {
+                                boxcraft_i18n::tr("About BoxCraft")
+                            };
                             item(ui, about_label, About, available);
-                            item(ui, "Keyboard shortcuts", Shortcuts, available);
-                            item(ui, "Check for Updates…", Updates, available);
-                            item(ui, "Support bundle…", Support, available);
+                            item(ui, boxcraft_i18n::tr("Keyboard shortcuts"), Shortcuts, available);
+                            item(ui, boxcraft_i18n::tr("Check for Updates…"), Updates, available);
+                            item(ui, boxcraft_i18n::tr("Support bundle…"), Support, available);
                         }),
                     ],
                 )
@@ -1014,17 +1062,17 @@ impl Desktop {
             let width = ui.available_width();
             ui.add_space(7.);
             for (name, icon, cmd, enabled) in [
-                ("New", "plus", New, available),
-                ("Download ISO", "arrow_line_down", Download, available),
-                ("Inspect appliance", "file_text", Inspect, available),
-                ("Settings", "settings", Settings, idle),
-                ("Choose ISO", "folder_open", Media, idle && !state.macos),
+                (boxcraft_i18n::tr("New"), "plus", New, available),
+                (boxcraft_i18n::tr("Download ISO"), "arrow_line_down", Download, available),
+                (boxcraft_i18n::tr("Inspect appliance"), "file_text", Inspect, available),
+                (boxcraft_i18n::tr("Settings"), "settings", Settings, idle),
+                (boxcraft_i18n::tr("Choose ISO"), "folder_open", Media, idle && !state.macos),
             ] {
                 let mut button = Button::new(name).icon(IconId::new(icon)).variant(Variant::GHOST).enabled(enabled);
                 // A control that is off says why when pointed at.
                 let why = state.unavailable(cmd).filter(|_| !enabled);
                 if let Some(reason) = why {
-                    button = button.tooltip(TooltipSpec::new(name).disabled_text(reason));
+                    button = button.tooltip(TooltipSpec::new(name).disabled_text(boxcraft_i18n::tr_str(reason)));
                 }
                 let compact = if matches!(cmd, Download) {
                     // Measure the full label with the live theme, not the total toolbar width.
@@ -1041,7 +1089,7 @@ impl Desktop {
                 let clicked = if compact {
                     craft_ui::buttons::IconButton::new(IconId::new(icon))
                         .label(name)
-                        .tooltip(TooltipSpec::new(name).disabled_text(why.unwrap_or(name)))
+                        .tooltip(TooltipSpec::new(name).disabled_text(boxcraft_i18n::tr_str(why.unwrap_or(name))))
                         .variant(Variant::GHOST)
                         .enabled(enabled)
                         .show(ui)
@@ -1063,7 +1111,7 @@ impl Desktop {
                 .variant(Variant::PRIMARY)
                 .enabled(primary_enabled);
             if let Some(reason) = state.unavailable(primary_action).filter(|_| !primary_enabled) {
-                primary = primary.tooltip(TooltipSpec::new(primary_label).disabled_text(reason));
+                primary = primary.tooltip(TooltipSpec::new(primary_label).disabled_text(boxcraft_i18n::tr_str(reason)));
             }
             if primary.show(ui).clicked() {
                 pick.set(Some(primary_action));
@@ -1088,41 +1136,54 @@ impl Desktop {
 
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         ui.add_space(14.);
-        heading(ui, "Get started with BoxCraft");
-        caption(ui, "Create a machine, download an operating system, or bring a machine from VirtualBox or VMware.");
+        heading(ui, boxcraft_i18n::tr("Get started with BoxCraft"));
+        caption(
+            ui,
+            boxcraft_i18n::tr(
+                "Create a machine, download an operating system, or bring a machine from VirtualBox or VMware.",
+            ),
+        );
         ui.add_space(18.);
         // Open the remote page after the loop: it is not a manager command.
         let mut remote = false;
         for (label, icon, variant, command, about) in [
             (
-                "New machine",
+                boxcraft_i18n::tr("New machine"),
                 "plus",
                 Variant::PRIMARY,
                 Some(Command::New),
-                "Choose the hardware and an installer yourself.",
+                boxcraft_i18n::tr("Choose the hardware and an installer yourself."),
             ),
             (
-                "Download an OS",
+                boxcraft_i18n::tr("Download an OS"),
                 "arrow_line_down",
                 Variant::SECONDARY,
                 Some(Command::Download),
-                "Pick an installer from the catalog. Pinned images are verified.",
+                boxcraft_i18n::tr("Pick an installer from the catalog. Pinned images are verified."),
             ),
             (
-                "Open appliance",
+                boxcraft_i18n::tr("Open appliance"),
                 "file_text",
                 Variant::SECONDARY,
                 Some(Command::Inspect),
-                "Preview an OVF or OVA exported from VirtualBox or VMware before importing it.",
+                boxcraft_i18n::tr("Preview an OVF or OVA exported from VirtualBox or VMware before importing it."),
             ),
             (
-                "Add existing",
+                boxcraft_i18n::tr("Add existing"),
                 "folder_open",
                 Variant::SECONDARY,
                 Some(Command::AddExisting),
-                "Copy in a VirtualBox or VMware machine, or a VDI, VHD or VMDK disk. The original stays as it is.",
+                boxcraft_i18n::tr(
+                    "Copy in a VirtualBox or VMware machine, or a VDI, VHD or VMDK disk. The original stays as it is.",
+                ),
             ),
-            ("Remote host", "network", Variant::SECONDARY, None, "Use BoxCraft on another computer over SSH."),
+            (
+                "Remote host",
+                "network",
+                Variant::SECONDARY,
+                None,
+                boxcraft_i18n::tr("Use BoxCraft on another computer over SSH."),
+            ),
         ] {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -1144,7 +1205,7 @@ impl Desktop {
         if !self.manager.machines().is_empty() {
             ui.add_space(12.);
             Divider::horizontal().show(ui);
-            caption(ui, "Select a machine in the list to see its details and start it.");
+            caption(ui, boxcraft_i18n::tr("Select a machine in the list to see its details and start it."));
         }
     }
     pub(super) fn details(&mut self, ui: &mut Ui, id: MachineId) {
@@ -1185,7 +1246,7 @@ impl Desktop {
             heading(ui, &cfg.name);
             Badge::new(self.status(id)).show(ui);
             if cfg.favorite {
-                Badge::new("Favorite").show(ui);
+                Badge::new(boxcraft_i18n::tr("Favorite")).show(ui);
             }
         });
         if !cfg.notes.is_empty() {
@@ -1207,7 +1268,9 @@ impl Desktop {
                 && attached
                 && self.job.is_none();
             let usage = if attached { self.manager.disk_usage(id).ok() } else { None };
-            let size = usage.as_ref().map_or_else(|| "its space".to_owned(), |(_, used)| activity::bytes(*used));
+            let size = usage
+                .as_ref()
+                .map_or_else(|| boxcraft_i18n::tr("its space").to_owned(), |(_, used)| activity::bytes(*used));
             let deleting = self.confirm_delete_files == Some(id);
             let focus = std::mem::take(&mut self.focus_question);
             let mut result = None;
@@ -1215,9 +1278,13 @@ impl Desktop {
             let mut stop = None;
             if deleting {
                 Text::new(if live {
-                    format!("Power off {} and delete its files for good?", cfg.name)
+                    boxcraft_i18n::tf!(
+                        "Power off {} and delete its files for good?",
+                        "断电 {} 并彻底删除其文件？",
+                        cfg.name
+                    )
                 } else {
-                    format!("Delete {} and its files for good?", cfg.name)
+                    boxcraft_i18n::tf!("Delete {} and its files for good?", "彻底删除 {} 及其文件？", cfg.name)
                 })
                 .show(ui);
                 caption(
@@ -1230,14 +1297,16 @@ impl Desktop {
                 if live {
                     caption(
                         ui,
-                        "Power is cut first: unsaved work is lost. The files are deleted once the guest has stopped and released its disk. If it still holds the disk after 30 seconds, nothing is removed and the status line says why.",
+                        boxcraft_i18n::tr(
+                            "Power is cut first: unsaved work is lost. The files are deleted once the guest has stopped and released its disk. If it still holds the disk after 30 seconds, nothing is removed and the status line says why.",
+                        ),
                     );
                 }
                 if let Some((dir, _)) = &usage {
                     folder_line(ui, dir);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    let label = if live { "Power off and delete files" } else { "Delete files" };
+                    let label = if live { boxcraft_i18n::tr("Power off and delete files") } else { "Delete files" };
                     if action(ui, label, "trash", Variant::DANGER) {
                         if live {
                             stop = Some(true);
@@ -1245,8 +1314,10 @@ impl Desktop {
                             result = Some(self.manager.remove_deleting_files(id).map(removed_note));
                         }
                     }
-                    let back =
-                        Button::new("Back").icon(IconId::new("arrow_left_fixed")).variant(Variant::SECONDARY).show(ui);
+                    let back = Button::new(boxcraft_i18n::tr("Back"))
+                        .icon(IconId::new("arrow_left_fixed"))
+                        .variant(Variant::SECONDARY)
+                        .show(ui);
                     // The keyboard lands on the button that deletes nothing.
                     if focus {
                         back.response.request_focus();
@@ -1258,15 +1329,17 @@ impl Desktop {
                 });
             } else {
                 Text::new(if live {
-                    format!("Power off and remove {}?", cfg.name)
+                    boxcraft_i18n::tf!("Power off and remove {}?", "断电并移除 {}？", cfg.name)
                 } else {
-                    format!("Remove {}?", cfg.name)
+                    boxcraft_i18n::tf!("Remove {}?", "移除 {}？", cfg.name)
                 })
                 .show(ui);
                 if live {
                     caption(
                         ui,
-                        "This machine is running. Removing it cuts power first: unsaved work will be lost and the guest disk may be damaged.",
+                        boxcraft_i18n::tr(
+                            "This machine is running. Removing it cuts power first: unsaved work will be lost and the guest disk may be damaged.",
+                        ),
                     );
                 }
                 if let Some((dir, _)) = &usage {
@@ -1279,22 +1352,37 @@ impl Desktop {
                     );
                     folder_line(ui, dir);
                 } else {
-                    caption(ui, "It has no disk. External ISOs are kept.");
+                    caption(ui, boxcraft_i18n::tr("It has no disk. External ISOs are kept."));
                 }
                 let mut keep = false;
                 let mut delete = false;
                 let mut cancel = false;
                 ui.horizontal_wrapped(|ui| {
                     if attached {
-                        let label = if live { "Power off and keep its files" } else { "Keep its files" };
+                        let label = if live {
+                            boxcraft_i18n::tr("Power off and keep its files")
+                        } else {
+                            boxcraft_i18n::tr("Keep its files")
+                        };
                         keep = action(ui, label, "folder", Variant::SECONDARY);
-                        let label = if live { "Power off and delete its files…" } else { "Delete its files…" };
+                        let label = if live {
+                            boxcraft_i18n::tr("Power off and delete its files…")
+                        } else {
+                            boxcraft_i18n::tr("Delete its files…")
+                        };
                         delete = can_delete && action(ui, label, "trash", Variant::DANGER);
                     } else {
-                        let label = if live { "Power off and remove" } else { "Remove machine" };
+                        let label = if live {
+                            boxcraft_i18n::tr("Power off and remove")
+                        } else {
+                            boxcraft_i18n::tr("Remove machine")
+                        };
                         keep = action(ui, label, "trash", Variant::DANGER);
                     }
-                    let stay = Button::new("Cancel").icon(IconId::new("x_circle")).variant(Variant::SECONDARY).show(ui);
+                    let stay = Button::new(boxcraft_i18n::tr("Cancel"))
+                        .icon(IconId::new("x_circle"))
+                        .variant(Variant::SECONDARY)
+                        .show(ui);
                     if focus {
                         stay.response.request_focus();
                     }
@@ -1305,9 +1393,11 @@ impl Desktop {
                     caption(
                         ui,
                         if self.job.is_some() {
-                            "Its files can be deleted once the current task has finished."
+                            boxcraft_i18n::tr("Its files can be deleted once the current task has finished.")
                         } else {
-                            "BoxCraft cannot delete this machine's files here. Keep them, and delete the folder yourself to free the space."
+                            boxcraft_i18n::tr(
+                                "BoxCraft cannot delete this machine's files here. Keep them, and delete the folder yourself to free the space.",
+                            )
                         },
                     );
                 }
@@ -1318,7 +1408,9 @@ impl Desktop {
                         result = Some(
                             self.manager
                                 .remove(id)
-                                .map(|kept| format!("Machine removed. {}", kept_note(kept)))
+                                .map(|kept| {
+                                    boxcraft_i18n::tf!("Machine removed. {}", "机器已被删除。{}", kept_note(kept))
+                                })
                                 .map_err(|err| err.to_string()),
                         );
                     }
@@ -1341,9 +1433,9 @@ impl Desktop {
                 }
                 self.remove_when_off = Some(crate::RemoveWhenOff { id, delete, waited: None });
                 self.message = if delete {
-                    "Powering off. The machine is removed and its files deleted once it has stopped."
+                    boxcraft_i18n::tr("Powering off. The machine is removed and its files deleted once it has stopped.")
                 } else {
-                    "Powering off. The machine is removed once it has stopped."
+                    boxcraft_i18n::tr("Powering off. The machine is removed once it has stopped.")
                 }
                 .into();
             }
@@ -1364,20 +1456,20 @@ impl Desktop {
         if let Some(control) = self.confirm_power.clone().filter(|_| background || suspended) {
             let reset = control == Control::Reset;
             Text::new(if suspended {
-                "Discard the saved state? The guest loses its unsaved work and starts from its disk, as after a power cut."
+                boxcraft_i18n::tr("Discard the saved state? The guest loses its unsaved work and starts from its disk, as after a power cut.")
             } else if reset {
-                "Reset the guest now? Unsaved work will be lost."
+                boxcraft_i18n::tr("Reset the guest now? Unsaved work will be lost.")
             } else {
-                "Cut power? Unsaved work will be lost and the guest disk may be damaged."
+                boxcraft_i18n::tr("Cut power? Unsaved work will be lost and the guest disk may be damaged.")
             })
             .show(ui);
             let confirm = match (suspended, reset) {
-                (true, _) => "Discard saved state",
+                (true, _) => boxcraft_i18n::tr("Discard saved state"),
                 (false, true) => "Reset now",
                 (false, false) => "Power off now",
             };
             ui.horizontal(|ui| {
-                if action(ui, "Cancel", "x_circle", Variant::SECONDARY) {
+                if action(ui, boxcraft_i18n::tr("Cancel"), "x_circle", Variant::SECONDARY) {
                     self.confirm_power = None;
                 } else if action(ui, confirm, "square", Variant::DANGER) {
                     self.confirm_power = None;
@@ -1411,14 +1503,16 @@ impl Desktop {
         let remove_off = if !state.available {
             state.unavailable(Command::Remove)
         } else if state.suspended {
-            Some("Resume the machine and shut it down, or discard its saved state, first.")
+            Some(boxcraft_i18n::tr("Resume the machine and shut it down, or discard its saved state, first."))
         } else {
-            Some("Power off the machine first.")
+            Some(boxcraft_i18n::tr("Power off the machine first."))
         };
         if suspended {
             caption(
                 ui,
-                "Suspended: the guest's memory is saved in its folder. Resume continues where it stopped. Settings and disk changes wait until it has been resumed and shut down, or its saved state is discarded.",
+                boxcraft_i18n::tr(
+                    "Suspended: the guest's memory is saved in its folder. Resume continues where it stopped. Settings and disk changes wait until it has been resumed and shut down, or its saved state is discarded.",
+                ),
             );
         }
         // A button that is off says why when pointed at.
@@ -1430,7 +1524,7 @@ impl Desktop {
                      off: Option<&'static str>| {
             let mut button = Button::new(label).icon(IconId::new(icon)).variant(variant).enabled(on);
             if let Some(reason) = off.filter(|_| !on) {
-                button = button.tooltip(TooltipSpec::new(label).disabled_text(reason));
+                button = button.tooltip(TooltipSpec::new(label).disabled_text(boxcraft_i18n::tr_str(reason)));
             }
             button.show(ui).clicked()
         };
@@ -1443,11 +1537,14 @@ impl Desktop {
             .horizontal_wrapped(|ui| {
                 let mut choice = None;
                 if console {
-                    if action(ui, "Show console", "monitor", Variant::PRIMARY) {
+                    if action(ui, boxcraft_i18n::tr("Show console"), "monitor", Variant::PRIMARY) {
                         choice = Some(Choice::Run(Command::Console));
                     }
                 } else if background {
-                    if BACKGROUND_HOST && reconnect && action(ui, "Reconnect", "monitor", Variant::PRIMARY) {
+                    if BACKGROUND_HOST
+                        && reconnect
+                        && action(ui, boxcraft_i18n::tr("Reconnect"), "monitor", Variant::PRIMARY)
+                    {
                         choice = Some(Choice::Run(Command::Connect));
                     }
                 } else if running.is_none() {
@@ -1455,7 +1552,9 @@ impl Desktop {
                         if offer(ui, label, "play_filled", Variant::PRIMARY, enabled && firmware.is_ok(), None) {
                             choice = Some(Choice::Run(command));
                         }
-                    } else if state.idle && action(ui, "Choose ISO…", "folder_open", Variant::PRIMARY) {
+                    } else if state.idle
+                        && action(ui, boxcraft_i18n::tr("Choose ISO…"), "folder_open", Variant::PRIMARY)
+                    {
                         choice = Some(Choice::Run(Command::Media));
                     }
                     if MANAGED_DISK_HOST
@@ -1463,7 +1562,7 @@ impl Desktop {
                         && state.media
                         && offer(
                             ui,
-                            "Start from disk",
+                            boxcraft_i18n::tr("Start from disk"),
                             "drive",
                             Variant::SECONDARY,
                             state.start && firmware.is_ok(),
@@ -1473,11 +1572,19 @@ impl Desktop {
                         choice = Some(Choice::Run(Command::StartDisk));
                     }
                     if quiet_offered {
-                        let label = if state.suspended { "Resume in background" } else { "Start in background" };
-                        let about = if state.no_console { BACKGROUND_NO_CONSOLE } else { BACKGROUND_RECONNECT };
+                        let label = if state.suspended {
+                            boxcraft_i18n::tr("Resume in background")
+                        } else {
+                            boxcraft_i18n::tr("Start in background")
+                        };
+                        let about = boxcraft_i18n::tr(if state.no_console {
+                            BACKGROUND_NO_CONSOLE
+                        } else {
+                            BACKGROUND_RECONNECT
+                        });
                         let mut tip = TooltipSpec::new(about);
                         if let Some(reason) = quiet_off {
-                            tip = tip.disabled_text(reason);
+                            tip = tip.disabled_text(boxcraft_i18n::tr_str(reason));
                         }
                         if Button::new(label)
                             .icon(IconId::new("play"))
@@ -1496,18 +1603,50 @@ impl Desktop {
                         choice = Some(Choice::Run(command));
                     }
                 };
-                run(ui, "Settings", "settings", Variant::SECONDARY, state.settings(), Command::Settings);
+                run(
+                    ui,
+                    boxcraft_i18n::tr("Settings"),
+                    "settings",
+                    Variant::SECONDARY,
+                    state.settings(),
+                    Command::Settings,
+                );
                 if console && persistent {
-                    run(ui, "Detach console", "arrow_left_fixed", Variant::SECONDARY, true, Command::Detach);
+                    run(
+                        ui,
+                        boxcraft_i18n::tr("Detach console"),
+                        "arrow_left_fixed",
+                        Variant::SECONDARY,
+                        true,
+                        Command::Detach,
+                    );
                 }
                 if HYPERV_MANAGED_HOST && running.is_some() && cfg.gpu_partition {
-                    run(ui, "Copy GPU driver to guest", "monitor", Variant::SECONDARY, true, Command::GpuDrivers);
+                    run(
+                        ui,
+                        boxcraft_i18n::tr("Copy GPU driver to guest"),
+                        "monitor",
+                        Variant::SECONDARY,
+                        true,
+                        Command::GpuDrivers,
+                    );
                 }
                 if background && BACKGROUND_HOST {
-                    let toggle = if paused { ("Resume", "play") } else { ("Pause", "pause") };
+                    let toggle = if paused {
+                        (boxcraft_i18n::tr("Resume"), "play")
+                    } else {
+                        (boxcraft_i18n::tr("Pause"), "pause")
+                    };
                     run(ui, toggle.0, toggle.1, Variant::SECONDARY, true, Command::Pause);
                     // A paused guest cannot answer the request.
-                    if offer(ui, "Shut down", "circle", Variant::SECONDARY, !paused, Some("Resume the guest first.")) {
+                    if offer(
+                        ui,
+                        boxcraft_i18n::tr("Shut down"),
+                        "circle",
+                        Variant::SECONDARY,
+                        !paused,
+                        Some(boxcraft_i18n::tr("Resume the guest first.")),
+                    ) {
                         choice = Some(Choice::Run(Command::Shutdown));
                     }
                     let mut run = |ui: &mut Ui, label, icon, command: Command| {
@@ -1515,18 +1654,23 @@ impl Desktop {
                             choice = Some(Choice::Run(command));
                         }
                     };
-                    run(ui, "Reset…", "refresh", Command::Reset);
-                    run(ui, "Power off…", "square", Command::PowerOff);
+                    run(ui, boxcraft_i18n::tr("Reset…"), "refresh", Command::Reset);
+                    run(ui, boxcraft_i18n::tr("Power off…"), "square", Command::PowerOff);
                 }
                 if disk_actions {
                     let off = state.unavailable(Command::Install);
                     if pending {
-                        if offer(ui, "Recover disk", "drive", Variant::SECONDARY, state.manage, off) {
+                        if offer(ui, boxcraft_i18n::tr("Recover disk"), "drive", Variant::SECONDARY, state.manage, off)
+                        {
                             choice = Some(Choice::Recover);
                         }
                     } else if !attached && !macos {
                         // A macOS guest's install is its start action.
-                        let title = if has_iso { "Install OS…" } else { "Create disk…" };
+                        let title = if has_iso {
+                            boxcraft_i18n::tr("Install OS…")
+                        } else {
+                            boxcraft_i18n::tr("Create disk…")
+                        };
                         if offer(ui, title, "drive", Variant::SECONDARY, state.manage, off) {
                             choice = Some(Choice::Run(Command::Install));
                         }
@@ -1538,31 +1682,43 @@ impl Desktop {
                     if clone_supported(engine)
                         && attached
                         && data_disks.is_empty()
-                        && offer(ui, "Clone…", "cube", Variant::SECONDARY, state.manage, off)
+                        && offer(ui, boxcraft_i18n::tr("Clone…"), "cube", Variant::SECONDARY, state.manage, off)
                     {
                         choice = Some(Choice::Run(Command::Clone));
                     }
                 }
                 if !live {
                     let off = state.unavailable(Command::Forwarding);
-                    if forwarding && offer(ui, "Port forwarding…", "network", Variant::SECONDARY, state.idle, off) {
+                    if forwarding
+                        && offer(
+                            ui,
+                            boxcraft_i18n::tr("Port forwarding…"),
+                            "network",
+                            Variant::SECONDARY,
+                            state.idle,
+                            off,
+                        )
+                    {
                         choice = Some(Choice::Run(Command::Forwarding));
                     }
                     if cfg!(all(target_os = "linux", target_arch = "x86_64"))
-                        && offer(ui, "USB & GPU", "settings", Variant::SECONDARY, state.idle, off)
+                        && offer(ui, boxcraft_i18n::tr("USB & GPU"), "settings", Variant::SECONDARY, state.idle, off)
                     {
                         choice = Some(Choice::Devices);
                     }
-                    if has_iso && offer(ui, "Clear ISO", "x_circle", Variant::GHOST, state.idle, off) {
+                    if has_iso && offer(ui, boxcraft_i18n::tr("Clear ISO"), "x_circle", Variant::GHOST, state.idle, off)
+                    {
                         choice = Some(Choice::Run(Command::Eject));
                     }
-                    if state.suspended && state.idle && action(ui, "Discard saved state…", "trash", Variant::SECONDARY)
+                    if state.suspended
+                        && state.idle
+                        && action(ui, boxcraft_i18n::tr("Discard saved state…"), "trash", Variant::SECONDARY)
                     {
                         choice = Some(Choice::Run(Command::DiscardState));
                     }
                 }
                 // With the machine's other actions, and red: it is the one that cannot be taken back.
-                if offer(ui, "Remove…", "trash", Variant::DANGER, remove, remove_off) {
+                if offer(ui, boxcraft_i18n::tr("Remove…"), "trash", Variant::DANGER, remove, remove_off) {
                     choice = Some(Choice::Run(Command::Remove));
                 }
                 choice
@@ -1572,18 +1728,21 @@ impl Desktop {
         if running.is_some() {
             if !console {
                 if APPLE_MANAGED_HOST && attached {
-                    caption(ui, "The native console opens separately. Shut down the guest from its window.");
+                    caption(
+                        ui,
+                        boxcraft_i18n::tr("The native console opens separately. Shut down the guest from its window."),
+                    );
                 } else {
-                    caption(ui, "The native console opens separately. Close it to end the session.");
+                    caption(ui, boxcraft_i18n::tr("The native console opens separately. Close it to end the session."));
                 }
             } else if BACKGROUND_HOST && !persistent {
-                caption(ui, NO_DETACH);
+                caption(ui, boxcraft_i18n::tr(NO_DETACH));
             }
         } else if background {
             if !BACKGROUND_HOST {
-                caption(ui, "This machine is running in a separate native console.");
+                caption(ui, boxcraft_i18n::tr("This machine is running in a separate native console."));
             } else if !reconnect {
-                caption(ui, NO_CONSOLE);
+                caption(ui, boxcraft_i18n::tr(NO_CONSOLE));
             }
         } else {
             // A start button that is grey says why, in words beside it.
@@ -1597,7 +1756,7 @@ impl Desktop {
             // What the background choice gives up is said before it is taken, not only afterwards.
             // Off while the ordinary start is on, it says why in words: a tooltip needs a pointer.
             if quiet_offered && quiet_on && state.no_console {
-                caption(ui, BACKGROUND_NO_CONSOLE);
+                caption(ui, boxcraft_i18n::tr(BACKGROUND_NO_CONSOLE));
             } else if quiet_offered
                 && state.start
                 && firmware.is_ok()
@@ -1608,7 +1767,9 @@ impl Desktop {
             if pending {
                 caption(
                     ui,
-                    "An earlier disk creation was interrupted. Recover the existing disk to reattach it without starting the machine.",
+                    boxcraft_i18n::tr(
+                        "An earlier disk creation was interrupted. Recover the existing disk to reattach it without starting the machine.",
+                    ),
                 );
             }
         }
@@ -1629,10 +1790,12 @@ impl Desktop {
         if !live && let Some(devices) = &self.devices {
             caption(
                 ui,
-                "Optional for this boot only. Selected devices leave the host and become accessible to the guest.",
+                boxcraft_i18n::tr(
+                    "Optional for this boot only. Selected devices leave the host and become accessible to the guest.",
+                ),
             );
             if devices.is_empty() {
-                caption(ui, "No devices found.")
+                caption(ui, boxcraft_i18n::tr("No devices found."))
             }
             for d in devices {
                 let target = if d.gpu { &mut self.selected_devices.gpu } else { &mut self.selected_devices.usb };
@@ -1651,7 +1814,7 @@ impl Desktop {
                     caption(ui, msg);
                 }
                 for warning in &d.warnings {
-                    caption(ui, &format!("Note: {warning}"));
+                    caption(ui, &boxcraft_i18n::tf!("Note: {warning}", "注意：{warning}"));
                 }
                 // The full preparation replaces the short list for a GPU that has one.
                 if d.guide.is_empty() {
@@ -1664,7 +1827,9 @@ impl Desktop {
                 if !d.steps.is_empty() && d.guide.is_empty() {
                     caption(
                         ui,
-                        "Run these yourself, then choose USB & GPU again. BoxCraft does not change host drivers.",
+                        boxcraft_i18n::tr(
+                            "Run these yourself, then choose USB & GPU again. BoxCraft does not change host drivers.",
+                        ),
                     );
                 }
             }
@@ -1673,10 +1838,12 @@ impl Desktop {
             self.devices = Some(boxcraft_engine::devices());
         }
         // What a 3D display draws with, or that it cannot start here. Only QEMU on Linux reads the adapter.
-        let renderer = (PERSISTENT_HOST && cfg.display.is_3d())
-            .then(|| boxcraft_engine::renderer(&cfg))
-            .flatten()
-            .map(|renderer| renderer.unwrap_or_else(|_| "None: 3D cannot start here, see Settings → Display".into()));
+        let renderer = (PERSISTENT_HOST && cfg.display.is_3d()).then(|| boxcraft_engine::renderer(&cfg)).flatten().map(
+            |renderer| {
+                renderer
+                    .unwrap_or_else(|_| boxcraft_i18n::tr("None: 3D cannot start here, see Settings → Display").into())
+            },
+        );
         let width = ui.available_width();
         let column = if width >= 570. { (width * 0.6).floor() } else { width };
         // Rules nothing here applies are not counted.
@@ -1690,10 +1857,19 @@ impl Desktop {
         let listening = sample.as_ref().map(|sample| sample.remote_display.as_deref());
         let saved = cfg.remote_display.map(|s| std::net::SocketAddr::new(s.address(), s.port));
         let remote = match (listening, saved, background || running.is_some()) {
-            (Some(Some(address)), ..) => Some(format!("Listening on {address}   ·   Weak password, not encrypted")),
-            (Some(None), Some(saved), _) => Some(format!("Not listening   ·   Set to {saved}")),
-            (None, Some(saved), true) => Some(format!("Checking…   ·   Set to {saved}")),
-            (None, Some(saved), false) => Some(format!("Off until started   ·   {saved}")),
+            (Some(Some(address)), ..) => Some(boxcraft_i18n::tf!(
+                "Listening on {address}   ·   Weak password, not encrypted",
+                "正在监听 {address} · 密码弱，未加密"
+            )),
+            (Some(None), Some(saved), _) => {
+                Some(boxcraft_i18n::tf!("Not listening   ·   Set to {saved}", "未监听 · 已设置为 {saved}"))
+            }
+            (None, Some(saved), true) => {
+                Some(boxcraft_i18n::tf!("Checking…   ·   Set to {saved}", "检查中… · 设置为 {saved}"))
+            }
+            (None, Some(saved), false) => {
+                Some(boxcraft_i18n::tf!("Off until started   ·   {saved}", "关闭直到开始 · {saved}"))
+            }
             _ => None,
         };
         // A click on the preview opens this machine's console, as Show console or Reconnect does.
@@ -1706,50 +1882,51 @@ impl Desktop {
             ui.vertical(|ui| {
                 ui.set_width(column);
                 let mut general =
-                    vec![("Guest OS", cfg.guest.as_str()), ("Architecture", cfg.architecture.resolved().label())];
+                    vec![(boxcraft_i18n::tr("Guest OS"), cfg.guest.as_str()), (boxcraft_i18n::tr("Architecture"), cfg.architecture.resolved().label())];
                 if !cfg.group.is_empty() {
-                    general.push(("Group", &cfg.group));
+                    general.push((boxcraft_i18n::tr("Group"), &cfg.group));
                 }
                 // Machines saved before these times were recorded show neither.
-                general.extend(created.as_deref().map(|time| ("Created", time)));
-                general.extend(started.as_deref().map(|time| ("Last started", time)));
-                group(ui, "General", "cube", &general);
+                general.extend(created.as_deref().map(|time| (boxcraft_i18n::tr("Created"), time)));
+                general.extend(started.as_deref().map(|time| (boxcraft_i18n::tr("Last started"), time)));
+                group(ui, boxcraft_i18n::tr("General"), "cube", &general);
                 let (memory, mut cpus) = (format!("{} MiB", cfg.memory_mib), cfg.cpus.to_string());
                 let sockets = cfg.processor.sockets;
-                let cpu = format!(
+                let cpu = boxcraft_i18n::tf!(
                     "{}, virtualization {}",
-                    cfg.processor.model.label(),
-                    if cfg.processor.exposes_virtualization(super::NESTED.is_ok()) { "exposed" } else { "hidden" }
+                    "{}，虚拟化{}",
+                    boxcraft_i18n::tr(cfg.processor.model.label()),
+                    if cfg.processor.exposes_virtualization(super::NESTED.is_ok()) { boxcraft_i18n::tr("exposed") } else { boxcraft_i18n::tr("hidden") }
                 );
                 if super::PERSISTENT_HOST && sockets > 1 {
-                    cpus = format!("{cpus} ({sockets} sockets × {} cores)", cfg.cpus / sockets);
+                    cpus = boxcraft_i18n::tf!("{cpus} ({sockets} sockets × {} cores)", "{cpus}（{sockets} 插槽 × {} 核心）", cfg.cpus / sockets);
                 }
-                let mut system = vec![("Memory", memory.as_str()), ("Processors", &cpus), ("Firmware", fw)];
+                let mut system = vec![(boxcraft_i18n::tr("Memory"), memory.as_str()), (boxcraft_i18n::tr("Processors"), &cpus), (boxcraft_i18n::tr("Firmware"), fw)];
                 if macos {
-                    system.push(("Engine", boxcraft_engine::DiskEngine::Apple.label()));
+                    system.push((boxcraft_i18n::tr("Engine"), boxcraft_engine::DiskEngine::Apple.label()));
                 } else if boxcraft_engine::emulates(&cfg) {
-                    system.push(("Engine", "Software emulation (slow)"));
+                    system.push((boxcraft_i18n::tr("Engine"), boxcraft_i18n::tr("Software emulation (slow)")));
                 } else if cfg!(target_os = "macos")
                     && (engine == Some(boxcraft_engine::DiskEngine::Qemu)
                         || (!attached && boxcraft_engine::hypervisor_qemu(&cfg)))
                 {
                     // A live ISO, and a disk QEMU made. With no disk yet the review page picks the disk's engine.
-                    system.push(("Engine", "QEMU, Apple hypervisor"));
+                    system.push((boxcraft_i18n::tr("Engine"), "QEMU, Apple hypervisor"));
                 } else if !cfg!(target_os = "linux")
                     && let Some(engine) = engine
                 {
                     // Linux has one engine. Elsewhere a disk stays with the engine that made it.
-                    system.push(("Engine", engine.label()));
+                    system.push((boxcraft_i18n::tr("Engine"), engine.label()));
                 }
                 // Only QEMU reads the processor model and display adapter settings.
                 if super::PERSISTENT_HOST {
-                    system.insert(2, ("CPU", &cpu));
-                    system.push(("Display", cfg.display.resolved(cfg.architecture).label()));
+                    system.insert(2, (boxcraft_i18n::tr("CPU"), &cpu));
+                    system.push((boxcraft_i18n::tr("Display"), boxcraft_i18n::tr(cfg.display.resolved(cfg.architecture).label())));
                     if let Some(renderer) = &renderer {
-                        system.push(("Renderer", renderer));
+                        system.push((boxcraft_i18n::tr("Renderer"), renderer));
                     }
                     if cfg.monitors == 2 {
-                        system.push(("Monitors", "2"));
+                        system.push((boxcraft_i18n::tr("Monitors"), "2"));
                     }
                     if cfg.tpm {
                         system.push(("TPM", "2.0"));
@@ -1758,58 +1935,58 @@ impl Desktop {
                     match cfg.secure_boot {
                         boxcraft_engine::SecureBoot::Off => {}
                         boxcraft_engine::SecureBoot::Capable => {
-                            system.push(("Secure Boot", "Not enforcing, no keys enrolled"));
+                            system.push((boxcraft_i18n::tr("Secure Boot"), boxcraft_i18n::tr("Not enforcing, no keys enrolled")));
                         }
                         boxcraft_engine::SecureBoot::Enforcing => {
-                            system.push(("Secure Boot", "Enforcing, keys enrolled"))
+                            system.push((boxcraft_i18n::tr("Secure Boot"), boxcraft_i18n::tr("Enforcing, keys enrolled")))
                         }
                     }
                 }
-                group(ui, "System", "settings", &system);
+                group(ui, boxcraft_i18n::tr("System"), "settings", &system);
                 if attached {
                     let optical = match sample.as_ref() {
-                        Some(s) if s.optical_media => ("Optical drive", "ISO inserted"),
-                        Some(_) => ("Optical drive", "Empty"),
+                        Some(s) if s.optical_media => (boxcraft_i18n::tr("Optical drive"), boxcraft_i18n::tr("ISO inserted")),
+                        Some(_) => (boxcraft_i18n::tr("Optical drive"), "Empty"),
                         // "Empty" is a drive's word. No ISO is chosen here.
-                        None => ("Selected ISO", if has_iso { file.as_str() } else { "None" }),
+                        None => (boxcraft_i18n::tr("Selected ISO"), if has_iso { file.as_str() } else { boxcraft_i18n::tr("None") }),
                     };
                     let disk = match self.manager.disk_usage(id) {
                         Ok((_, used)) => {
-                            format!("{} GiB   ·   {} on this computer", cfg.disk_gib, activity::bytes(used))
+                            boxcraft_i18n::tf!("{} GiB   ·   {} on this computer", "{} GiB · 这台电脑上有 {}", cfg.disk_gib, activity::bytes(used))
                         }
                         Err(_) => format!("{} GiB", cfg.disk_gib),
                     };
                     let data = data_disks.join("   ·   ");
-                    let mut storage = vec![("Virtual disk", disk.as_str())];
+                    let mut storage = vec![(boxcraft_i18n::tr("Virtual disk"), disk.as_str())];
                     if !data_disks.is_empty() {
                         storage.push(("Data disks", &data));
                     }
                     storage.push(optical);
-                    group(ui, "Storage", "drive", &storage);
+                    group(ui, boxcraft_i18n::tr("Storage"), "drive", &storage);
                     if super::HYPERV_MANAGED_HOST {
                         // Saved forwarding rules are kept, but nothing on this host applies them.
-                        group(ui, "Network", "network", &[("Disk boot", cfg.network.label())]);
+                        group(ui, boxcraft_i18n::tr("Network"), "network", &[(boxcraft_i18n::tr("Disk boot"), cfg.network.label())]);
                     } else if PERSISTENT_HOST && running.is_some_and(|r| !r.session.has_network()) {
-                        group(ui, "Network", "network", &[("This session", "Offline   ·   Rules inactive")]);
+                        group(ui, boxcraft_i18n::tr("Network"), "network", &[(boxcraft_i18n::tr("This session"), boxcraft_i18n::tr("Offline   ·   Rules inactive"))]);
                     } else {
-                        group(ui, "Network", "network", &[("Disk boot", &network)]);
+                        group(ui, boxcraft_i18n::tr("Network"), "network", &[(boxcraft_i18n::tr("Disk boot"), &network)]);
                     }
                 } else {
                     let disk = if MANAGED_DISK_HOST {
-                        ("Virtual disk", format!("Not created yet   ·   {} GiB planned", cfg.disk_gib))
+                        (boxcraft_i18n::tr("Virtual disk"), boxcraft_i18n::tf!("Not created yet   ·   {} GiB planned", "尚未创建 · 计划容量 {} GiB", cfg.disk_gib))
                     } else {
-                        ("Virtual disk", "Not attached in live preview".to_owned())
+                        (boxcraft_i18n::tr("Virtual disk"), boxcraft_i18n::tr("Not attached in live preview").to_owned())
                     };
                     if macos {
-                        group(ui, "Storage", "drive", &[(disk.0, &disk.1)]);
-                        group(ui, "Network", "network", &[("Planned mode", &network)]);
+                        group(ui, boxcraft_i18n::tr("Storage"), "drive", &[(disk.0, &disk.1)]);
+                        group(ui, boxcraft_i18n::tr("Network"), "network", &[(boxcraft_i18n::tr("Planned mode"), &network)]);
                     } else {
-                        group(ui, "Storage", "drive", &[("Optical drive", &file), (disk.0, &disk.1)]);
+                        group(ui, boxcraft_i18n::tr("Storage"), "drive", &[(boxcraft_i18n::tr("Optical drive"), &file), (disk.0, &disk.1)]);
                         group(
                             ui,
-                            "Network",
+                            boxcraft_i18n::tr("Network"),
                             "network",
-                            &[("Planned mode", &network), ("Live session", "Offline   ·   Rules inactive")],
+                            &[(boxcraft_i18n::tr("Planned mode"), &network), (boxcraft_i18n::tr("Live session"), boxcraft_i18n::tr("Offline   ·   Rules inactive"))],
                         );
                     }
                 }
@@ -1826,11 +2003,11 @@ impl Desktop {
             });
             if width >= 570. {
                 ui.vertical(|ui| {
-                    section(ui, "Preview");
+                    section(ui, boxcraft_i18n::tr("Preview"));
                     let size = egui::vec2(ui.available_width(), ui.available_width() * 0.60);
                     // What a screen reader is told the picture is: the machine and its state, which the
                     // placeholder shows as text and a frame of the guest does not show at all.
-                    let pictured = format!("Preview of {}: {}", cfg.name, self.status(id));
+                    let pictured = boxcraft_i18n::tf!("Preview of {}: {}", "{} 的预览：{}", cfg.name, self.status(id));
                     let frame = running.and_then(|r| r.texture.as_ref()).or(picture.as_ref());
                     let preview = if let Some(t) = frame {
                         let fit = t.size_vec2() * (size.x / t.size_vec2().x).min(size.y / t.size_vec2().y);
@@ -1861,8 +2038,8 @@ impl Desktop {
                         let preview = ui
                             .interact(preview.rect, region, egui::Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Open the console");
-                        preview.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open the console"));
+                            .on_hover_text(boxcraft_i18n::tr("Open the console"));
+                        preview.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, boxcraft_i18n::tr("Open the console")));
                         open_console.set(preview.clicked());
                     } else if frame.is_none() {
                         // The drawn placeholder is a picture too. A frame or a saved picture is named above.
@@ -1874,16 +2051,16 @@ impl Desktop {
                         if let Some(sample) = &sample {
                             activity::show(ui, sample);
                         } else {
-                            section(ui, "Persistent storage");
+                            section(ui, boxcraft_i18n::tr("Persistent storage"));
                             if background && BACKGROUND_HOST {
-                                caption(ui, "Running from this disk. Changes are kept.");
+                                caption(ui, boxcraft_i18n::tr("Running from this disk. Changes are kept."));
                             } else if running.is_none() {
                                 if !MANAGED_DISK_HOST {
-                                    caption(ui, "This host cannot boot a VM with a writable disk yet.");
+                                    caption(ui, boxcraft_i18n::tr("This host cannot boot a VM with a writable disk yet."));
                                 } else if has_iso {
-                                    caption(ui, "Boot installer uses the attached ISO and writable disk.");
+                                    caption(ui, boxcraft_i18n::tr("Boot installer uses the attached ISO and writable disk."));
                                 } else {
-                                    caption(ui, "Start VM boots from this disk and keeps changes.");
+                                    caption(ui, boxcraft_i18n::tr("Start VM boots from this disk and keeps changes."));
                                 }
                             }
                         }
@@ -1891,11 +2068,11 @@ impl Desktop {
                             caption(ui, &state);
                         }
                     } else if macos {
-                        section(ui, "Installation");
-                        caption(ui, MACOS_INSTALL_NOTE);
+                        section(ui, boxcraft_i18n::tr("Installation"));
+                        caption(ui, boxcraft_i18n::tr(MACOS_INSTALL_NOTE));
                     } else {
-                        section(ui, "Live session");
-                        caption(ui, "Read-only ISO. No writable guest disk or network. Changes are lost at power off.");
+                        section(ui, boxcraft_i18n::tr("Live session"));
+                        caption(ui, boxcraft_i18n::tr("Read-only ISO. No writable guest disk or network. Changes are lost at power off."));
                     }
                 });
             }
@@ -1926,10 +2103,10 @@ impl Desktop {
         if macos {
             // Said under the preview where the page is wide enough for one.
             if width < 570. {
-                caption(ui, MACOS_INSTALL_NOTE);
+                caption(ui, boxcraft_i18n::tr(MACOS_INSTALL_NOTE));
             }
         } else if !has_iso && !attached {
-            caption(ui, "Choose an ISO to install a guest or start a live session.");
+            caption(ui, boxcraft_i18n::tr("Choose an ISO to install a guest or start a live session."));
         }
         if width < 570. {
             if attached {
@@ -1937,12 +2114,12 @@ impl Desktop {
                     caption(ui, &state);
                 }
                 if !MANAGED_DISK_HOST {
-                    caption(ui, "This host cannot boot a VM with a writable disk yet.");
+                    caption(ui, boxcraft_i18n::tr("This host cannot boot a VM with a writable disk yet."));
                 } else if has_iso {
-                    caption(ui, "Boot installer uses the attached ISO and writable disk.");
+                    caption(ui, boxcraft_i18n::tr("Boot installer uses the attached ISO and writable disk."));
                 }
             } else {
-                caption(ui, "Live boot has no writable disk or network. Changes are discarded.");
+                caption(ui, boxcraft_i18n::tr("Live boot has no writable disk or network. Changes are discarded."));
             }
         }
     }
@@ -2090,7 +2267,9 @@ pub(super) fn removed_note(outcome: boxcraft_engine::DiskRemoval) -> String {
             "Machine removed, but its files were not all deleted. {reason} Disks and media lists what is left at {}.",
             path.display()
         ),
-        boxcraft_engine::DiskRemoval::NoFolder => "Machine removed. It had no files to delete.".into(),
+        boxcraft_engine::DiskRemoval::NoFolder => {
+            boxcraft_i18n::tr("Machine removed. It had no files to delete.").into()
+        }
     }
 }
 
@@ -2102,7 +2281,7 @@ pub(super) fn kept_note(kept: Option<boxcraft_engine::KeptDisk>) -> String {
             kept.path.display(),
             activity::bytes(kept.bytes_on_host)
         ),
-        None => "It had no disk folder. External ISOs were kept.".into(),
+        None => boxcraft_i18n::tr("It had no disk folder. External ISOs were kept.").into(),
     }
 }
 
@@ -2147,15 +2326,16 @@ fn native_layout(
     };
     let item = |id, title| Item::new(id, title).enabled(state.available).into();
     let file = |id, title, command| keyed(Item::new(id, title).enabled(state.available), command).into();
-    let app_title = if state.nightly { "BoxCraft Nightly" } else { "BoxCraft" };
-    let about_title = if state.nightly { "About BoxCraft Nightly" } else { "About BoxCraft" };
+    let app_title = if state.nightly { boxcraft_i18n::tr("BoxCraft Nightly") } else { "BoxCraft" };
+    let about_title =
+        if state.nightly { boxcraft_i18n::tr("About BoxCraft Nightly") } else { boxcraft_i18n::tr("About BoxCraft") };
     let mut menus = vec![
         Menu::new(
             app_title,
             vec![
                 Item::new("boxcraft.about", about_title).role(ItemRole::About).into(),
                 // The Mac layout names it Settings… and gives it Command and comma, as the system does.
-                Item::new("boxcraft.preferences", "Preferences…")
+                Item::new("boxcraft.preferences", boxcraft_i18n::tr("Preferences…"))
                     .role(ItemRole::Settings)
                     .enabled(state.available)
                     .into(),
@@ -2163,25 +2343,25 @@ fn native_layout(
         )
         .role(MenuRole::App),
         Menu::new(
-            "File",
+            boxcraft_i18n::tr("File"),
             vec![
-                file("boxcraft.new", "New Machine…", Command::New),
-                file("boxcraft.download", "Download ISO…", Command::Download),
-                file("boxcraft.inspect", "Inspect Appliance…", Command::Inspect),
-                file("boxcraft.add-existing", "Add Existing Machine or Disk…", Command::AddExisting),
-                item("boxcraft.disks-and-media", "Disks and Media…"),
-                item("boxcraft.home", "Get Started"),
+                file("boxcraft.new", boxcraft_i18n::tr("New Machine…"), Command::New),
+                file("boxcraft.download", boxcraft_i18n::tr("Download ISO…"), Command::Download),
+                file("boxcraft.inspect", boxcraft_i18n::tr("Inspect Appliance…"), Command::Inspect),
+                file("boxcraft.add-existing", boxcraft_i18n::tr("Add Existing Machine or Disk…"), Command::AddExisting),
+                item("boxcraft.disks-and-media", boxcraft_i18n::tr("Disks and Media…")),
+                item("boxcraft.home", boxcraft_i18n::tr("Get Started")),
                 Node::Separator,
-                item("boxcraft.reload", "Reload Library"),
+                item("boxcraft.reload", boxcraft_i18n::tr("Reload Library")),
             ],
         )
         .role(MenuRole::File),
         Menu::new(
-            "Help",
+            boxcraft_i18n::tr("Help"),
             vec![
-                item("boxcraft.help", "Keyboard Shortcuts"),
-                item("boxcraft.updates", "Check for Updates…"),
-                item("boxcraft.support", "Support Bundle…"),
+                item("boxcraft.help", boxcraft_i18n::tr("Keyboard Shortcuts")),
+                item("boxcraft.updates", boxcraft_i18n::tr("Check for Updates…")),
+                item("boxcraft.support", boxcraft_i18n::tr("Support Bundle…")),
             ],
         )
         .role(MenuRole::Help),
@@ -2209,10 +2389,10 @@ fn native_layout(
                     })
                     .collect();
                 let menu = Menu::new(title.replace('&', ""), nodes);
-                if *title == "View" { menu.role(MenuRole::View) } else { menu }
+                if *title == boxcraft_i18n::tr("View") { menu.role(MenuRole::View) } else { menu }
             })
             .collect(),
-        None => vec![Menu::new("Machine", {
+        None => vec![Menu::new(boxcraft_i18n::tr("Machine"), {
             let mut nodes = Vec::new();
             let mut last = None;
             for (id, label, command, enabled) in state.machine_items() {
@@ -2239,7 +2419,8 @@ fn shares_section(ui: &mut Ui, shares: &[boxcraft_engine::Share], (on, reason): 
     let rows: Vec<(String, String)> = shares
         .iter()
         .map(|share| {
-            let access = if share.read_only { "Read-only" } else { "Read and write" };
+            let access =
+                if share.read_only { boxcraft_i18n::tr("Read-only") } else { boxcraft_i18n::tr("Read and write") };
             // The access first, then the host folder on a line of its own: paths are long.
             let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
             let path = match home.as_deref().and_then(|home| share.path.strip_prefix(home)) {
@@ -2250,12 +2431,16 @@ fn shares_section(ui: &mut Ui, shares: &[boxcraft_engine::Share], (on, reason): 
         })
         .collect();
     let rows: Vec<(&str, &str)> = rows.iter().map(|(tag, what)| (tag.as_str(), what.as_str())).collect();
-    let none = [("Folders", "None shared with the guest")];
+    let none = [(boxcraft_i18n::tr("Folders"), boxcraft_i18n::tr("None shared with the guest"))];
     group(ui, "Shared folders", "folder", if rows.is_empty() { &none } else { &rows });
-    let label = if shares.is_empty() { "Add a folder…" } else { "Change shared folders…" };
+    let label = if shares.is_empty() {
+        boxcraft_i18n::tr("Add a folder…")
+    } else {
+        boxcraft_i18n::tr("Change shared folders…")
+    };
     let mut button = Button::new(label).icon(IconId::new("folder")).variant(Variant::SECONDARY).enabled(on);
     if let Some(reason) = reason.filter(|_| !on) {
-        button = button.tooltip(TooltipSpec::new(label).disabled_text(reason));
+        button = button.tooltip(TooltipSpec::new(label).disabled_text(boxcraft_i18n::tr_str(reason)));
     }
     button.show(ui).clicked()
 }
@@ -2264,7 +2449,7 @@ fn group(ui: &mut Ui, name: &'static str, icon: &'static str, items: &[(&str, &s
     Divider::horizontal().show(ui);
     ui.horizontal(|ui| {
         Icon::new(IconId::new(icon).into()).show(ui);
-        Text::new(name).role(TypeRole::Title).show(ui);
+        Text::new(boxcraft_i18n::tr(name)).role(TypeRole::Title).show(ui);
     });
     for &(key, value) in items {
         ui.horizontal_top(|ui| {
@@ -2551,7 +2736,10 @@ fn a_disk_machine_starts_in_the_background_only_where_a_guest_outlives_its_conso
     let off = ToolbarState { available: true, idle: true, disk: true, start: true, ..Default::default() };
     assert_eq!(item(off).3, BACKGROUND_HOST);
     assert_eq!(listed(off), BACKGROUND_HOST);
-    assert_eq!(off.unavailable(Command::StartBackground), (!BACKGROUND_HOST).then_some(NO_BACKGROUND_HOST));
+    assert_eq!(
+        off.unavailable(Command::StartBackground),
+        (!BACKGROUND_HOST).then_some(boxcraft_i18n::tr(NO_BACKGROUND_HOST))
+    );
     // Wherever it is on, the ordinary start is on as well: it is a second choice, not a replacement.
     for state in [off, ToolbarState { media: true, ..off }, ToolbarState { suspended: true, ..off }] {
         let start = state.machine_items().into_iter().find(|item| item.2 == Command::StartDisk).expect("start");
@@ -2669,7 +2857,9 @@ fn passthrough_guide(ui: &mut Ui, device: &boxcraft_engine::Device) -> bool {
         device.guide.iter().filter(|step| !step.done).flat_map(|step| step.commands.iter().cloned()).collect();
     let again = ui
         .horizontal_wrapped(|ui| {
-            if !remaining.is_empty() && action(ui, "Copy the remaining commands", "copy", Variant::SECONDARY) {
+            if !remaining.is_empty()
+                && action(ui, boxcraft_i18n::tr("Copy the remaining commands"), "copy", Variant::SECONDARY)
+            {
                 ui.ctx().copy_text(remaining.join("\n"));
             }
             action(ui, "Check again", "refresh", Variant::GHOST)
@@ -2677,9 +2867,10 @@ fn passthrough_guide(ui: &mut Ui, device: &boxcraft_engine::Device) -> bool {
         .inner;
     caption(
         ui,
-        &format!(
-            "BoxCraft runs none of these and changes nothing on this computer. Run them yourself in a terminal, restart where a step says so, then choose Check again. {}",
-            boxcraft_engine::NOT_CHECKED_ON_HARDWARE
+        &boxcraft_i18n::tf!(
+            "BoxCraft runs none of these and changes nothing on this computer. Run them yourself in a terminal, restart where a step says so, then choose Check again. {note}",
+            "BoxCraft 不会执行这些命令，也不会改动本机。请自行在终端运行，按提示重启，再点“重新检查”。{note}",
+            note = boxcraft_i18n::tr(boxcraft_engine::NOT_CHECKED_ON_HARDWARE)
         ),
     );
     again
@@ -2706,7 +2897,10 @@ mod guide_tests {
             blocked: None,
             steps: Vec::new(),
             warnings: Vec::new(),
-            guide: vec![step("Turn on the IOMMU", true, "sudo true"), step("Raise the limit", done, "sudo false")],
+            guide: vec![
+                step(boxcraft_i18n::tr("Turn on the IOMMU"), true, "sudo true"),
+                step("Raise the limit", done, "sudo false"),
+            ],
         };
         for done in [false, true] {
             let asked = Rc::new(Cell::new(false));
@@ -2724,7 +2918,7 @@ mod guide_tests {
             assert!(names.iter().any(|n| n.contains("Turn on the IOMMU") && n.ends_with("Done")), "{names:?}");
             let last = if done { "Done" } else { "To do" };
             assert!(names.iter().any(|n| n.contains("Raise the limit") && n.ends_with(last)), "{names:?}");
-            assert_eq!(fixture.by_label("Copy the remaining commands").is_some(), !done);
+            assert_eq!(fixture.by_label(boxcraft_i18n::tr("Copy the remaining commands")).is_some(), !done);
             let again = fixture.by_label("Check again").expect("Check again");
             fixture.click(&again).settle();
             assert!(asked.get());

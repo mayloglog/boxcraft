@@ -32,8 +32,9 @@ fn fallback_loader(architecture: Architecture) -> &'static str {
 
 /// Why a UEFI machine that arrives without its variables file may not start, without claiming that it will.
 pub fn uefi_variables_note(architecture: Architecture) -> String {
-    format!(
+    boxcraft_i18n::tf!(
         "The UEFI variables file, which holds the boot entries, the boot order and Secure Boot keys. The machine an import makes gets new variables, so its firmware finds only the fallback loader on the disk, {}. Windows and most Linux installers put one there. BoxCraft has not looked for it on this disk: a guest that registered only its own boot entry will not start until its loader is copied there.",
+        "UEFI 变量文件保存启动项、启动顺序和安全启动密钥。导入后会生成新变量，固件只认磁盘上的备用启动程序 {}（Windows 和多数 Linux 安装器会写入）。BoxCraft 未检查此盘：仅注册自身启动项的客户机需先把启动程序复制到该位置才能启动。",
         fallback_loader(architecture)
     )
 }
@@ -42,7 +43,7 @@ pub fn uefi_variables_note(architecture: Architecture) -> String {
 /// The export itself reports the same sentences.
 pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<String>) {
     let mut carried =
-        vec!["The current contents of the system disk, compared with the source sector by sector.".into()];
+        vec![boxcraft_i18n::tr("The current contents of the system disk, compared with the source sector by sector.").into()];
     let mut left = Vec::new();
     if appliance {
         carried.push(format!(
@@ -57,16 +58,16 @@ pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<S
             config.architecture.resolved().label(),
             config.firmware.label()
         ));
-        left.push("Snapshots, the network setting and port rules, shared folders, discs and floppies, and every other hardware setting such as the display adapter, disk controller and sound. An import leaves the machine powered off and disconnected from the network.".into());
+        left.push(boxcraft_i18n::tr("Snapshots, the network setting and port rules, shared folders, discs and floppies, and every other hardware setting such as the display adapter, disk controller and sound. An import leaves the machine powered off and disconnected from the network.").into());
     } else {
-        left.push("The machine's settings: a disk file records none. Whoever imports it has to name the architecture, the firmware and, for a machine whose devices follow its guest label, the label.".into());
+        left.push(boxcraft_i18n::tr("The machine's settings: a disk file records none. Whoever imports it has to name the architecture, the firmware and, for a machine whose devices follow its guest label, the label.").into());
         left.push("Snapshots.".into());
     }
     if config.firmware == Firmware::Uefi {
         left.push(uefi_variables_note(config.architecture));
     }
     if !config.secure_boot.is_off() {
-        left.push("The Secure Boot setting. An imported machine has Secure Boot off.".into());
+        left.push(boxcraft_i18n::tr("The Secure Boot setting. An imported machine has Secure Boot off.").into());
     }
     if config.tpm {
         left.push(format!(

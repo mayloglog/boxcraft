@@ -82,15 +82,15 @@ impl Preview {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, manager: &Manager, idle: bool) -> bool {
-        heading(ui, "Appliance preview");
+        heading(ui, boxcraft_i18n::tr("Appliance preview"));
         Text::new(self.path.display().to_string()).shade(Shade::Muted).elide(Elide::Path).show(ui);
         if self.importing() {
-            Text::new("Copying the virtual disk…").role(TypeRole::Title).show(ui);
-            caption(ui, "Large disks can take a few minutes. The source files will not be changed.");
+            Text::new(boxcraft_i18n::tr("Copying the virtual disk…")).role(TypeRole::Title).show(ui);
+            caption(ui, boxcraft_i18n::tr("Large disks can take a few minutes. The source files will not be changed."));
             return false;
         }
         ui.add_space(14.);
-        section(ui, "Declared resources");
+        section(ui, boxcraft_i18n::tr("Declared resources"));
         Text::new(format!(
             "Systems  {}    ·    Disks  {}    ·    Networks  {}",
             self.appliance.systems.len(),
@@ -98,20 +98,20 @@ impl Preview {
             self.appliance.networks,
         ))
         .show(ui);
-        caption(ui, "Preview only. Files and signatures have not been verified.");
-        let unsaid = "Not said";
+        caption(ui, boxcraft_i18n::tr("Preview only. Files and signatures have not been verified."));
+        let unsaid = boxcraft_i18n::tr("Not said");
         let mut rows = Vec::new();
         if let Some(machine) = self.appliance.machine.as_ref().filter(|m| **m != Default::default()) {
             rows.extend([
-                ("Architecture", machine.architecture.map_or(unsaid, Architecture::label).to_owned()),
-                ("Firmware", machine.firmware.map_or(unsaid, Firmware::label).to_owned()),
-                ("Guest label", machine.guest.as_deref().unwrap_or(unsaid).to_owned()),
-                ("Processors", machine.cpus.map_or_else(|| unsaid.to_owned(), |n| n.to_string())),
-                ("Memory", machine.memory_mib.map_or_else(|| unsaid.to_owned(), |n| format!("{n} MiB"))),
+                (boxcraft_i18n::tr("Architecture"), machine.architecture.map_or(unsaid, Architecture::label).to_owned()),
+                (boxcraft_i18n::tr("Firmware"), machine.firmware.map_or(unsaid, Firmware::label).to_owned()),
+                (boxcraft_i18n::tr("Guest label"), machine.guest.as_deref().unwrap_or(unsaid).to_owned()),
+                (boxcraft_i18n::tr("Processors"), machine.cpus.map_or_else(|| unsaid.to_owned(), |n| n.to_string())),
+                (boxcraft_i18n::tr("Memory"), machine.memory_mib.map_or_else(|| unsaid.to_owned(), |n| format!("{n} MiB"))),
             ]);
         }
         if let Some(bytes) = self.appliance.disk_bytes {
-            rows.push(("Disk size", activity::bytes(bytes)));
+            rows.push((boxcraft_i18n::tr("Disk size"), activity::bytes(bytes)));
         }
         for (key, value) in rows {
             ui.horizontal_top(|ui| {
@@ -123,12 +123,12 @@ impl Preview {
             });
         }
         ui.add_space(12.);
-        section(ui, "Virtual systems");
+        section(ui, boxcraft_i18n::tr("Virtual systems"));
         for name in self.appliance.systems.iter().take(128) {
             Text::new(name.chars().take(160).collect::<String>()).show(ui);
         }
         if self.appliance.systems.len() > 128 {
-            caption(ui, "Showing the first 128 systems. Use the CLI to list all systems.");
+            caption(ui, boxcraft_i18n::tr("Showing the first 128 systems. Use the CLI to list all systems."));
         }
         ui.add_space(16.);
         let single_disk = self.appliance.systems.len() == 1 && self.appliance.disks == 1;
@@ -139,26 +139,26 @@ impl Preview {
         } else if !imports {
             caption(
                 ui,
-                "You can inspect this appliance here. The desktop imports appliances on Linux x86-64 and on Apple silicon Macs. Where QEMU runs disks, boxcraft-cli import-appliance imports it on this computer.",
+                boxcraft_i18n::tr("You can inspect this appliance here. The desktop imports appliances on Linux x86-64 and on Apple silicon Macs. Where QEMU runs disks, boxcraft-cli import-appliance imports it on this computer."),
             );
         } else {
-            caption(ui, "Import requires one virtual machine and one disk.");
+            caption(ui, boxcraft_i18n::tr("Import requires one virtual machine and one disk."));
         }
         ui.add_space(8.);
-        !self.importing() && action(ui, "Close preview", "x_circle", Variant::SECONDARY)
+        !self.importing() && action(ui, boxcraft_i18n::tr("Close preview"), "x_circle", Variant::SECONDARY)
     }
 
     fn show_form(&mut self, ui: &mut Ui, manager: &Manager, idle: bool) {
-        section(ui, "Import a copy");
+        section(ui, boxcraft_i18n::tr("Import a copy"));
         if APPLE_MANAGED_HOST {
-            caption(ui, crate::existing::IMPORT_ENGINE);
+            caption(ui, boxcraft_i18n::tr(crate::existing::IMPORT_ENGINE));
         }
-        caption(ui, "Supported disks: uncompressed raw or a single self-contained stream-optimized VMDK.");
+        caption(ui, boxcraft_i18n::tr("Supported disks: uncompressed raw or a single self-contained stream-optimized VMDK."));
         caption(
             ui,
-            "Import copies the disk and creates a powered-off machine with the processor count, memory and guest label the appliance states. Network devices and other appliance settings are not applied.",
+            boxcraft_i18n::tr("Import copies the disk and creates a powered-off machine with the processor count, memory and guest label the appliance states. Network devices and other appliance settings are not applied."),
         );
-        TextField::new("Machine name", Bind::bound(&mut self.form.name)).placeholder("Machine name").show(ui);
+        TextField::new(boxcraft_i18n::tr("Machine name"), Bind::bound(&mut self.form.name)).placeholder(boxcraft_i18n::tr("Machine name")).show(ui);
         // Said at the field, before Import, which stays off until the name is free.
         let wanted = self.form.name.trim();
         let taken = manager.has_name(wanted);
@@ -166,7 +166,7 @@ impl Preview {
             problem(ui, &name_taken(wanted, &manager.free_name(wanted)));
         }
         ui.horizontal_wrapped(|ui| {
-            Text::new("Architecture").show(ui);
+            Text::new(boxcraft_i18n::tr("Architecture")).show(ui);
             for architecture in [Architecture::X86, Architecture::X86_64, Architecture::Aarch64] {
                 if crate::existing::choice(ui, architecture.label(), self.form.architecture == Some(architecture)) {
                     self.form.architecture = Some(architecture);
@@ -180,7 +180,7 @@ impl Preview {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            Text::new("Firmware").show(ui);
+            Text::new(boxcraft_i18n::tr("Firmware")).show(ui);
             for firmware in [Firmware::Bios, Firmware::Uefi] {
                 let offered = match self.form.architecture {
                     Some(Architecture::X86) => firmware == Firmware::Bios,
@@ -197,26 +197,26 @@ impl Preview {
         if let (Some(architecture), Some(firmware)) = (self.form.architecture, self.form.firmware) {
             let left_out = self.appliance.machine.as_ref().is_some_and(|machine| machine.tpm_left_out);
             ui.add_space(6.);
-            section(ui, "Not carried over");
+            section(ui, boxcraft_i18n::tr("Not carried over"));
             for line in import_notes(architecture, firmware, left_out) {
                 Text::new(line).show(ui);
             }
             ui.add_space(6.);
         }
-        Checkbox::new(Bind::bound(&mut self.form.trusted)).label("I trust this appliance’s source").show(ui);
+        Checkbox::new(Bind::bound(&mut self.form.trusted)).label(boxcraft_i18n::tr("I trust this appliance’s source")).show(ui);
         if !idle {
-            caption(ui, "End or detach the running session before importing.");
+            caption(ui, boxcraft_i18n::tr("End or detach the running session before importing."));
         }
         // The engine's own reason, shown before the copy is asked for and again if the import refuses.
         let refusal = self.host_refusal();
         if let Some(reason) = &refusal {
-            Text::new(format!("This import is not available here. {reason}")).show(ui);
+            Text::new(boxcraft_i18n::tf!("This import is not available here. {reason}", "此导入此处不可用。{reason}")).show(ui);
         }
         if !self.error.is_empty() {
             problem(ui, &self.error);
         }
         let request = self.form.request(idle && refusal.is_none() && !taken);
-        if Button::new("Import appliance")
+        if Button::new(boxcraft_i18n::tr("Import appliance"))
             .icon(IconId::new("drive"))
             .enabled(request.is_some())
             .variant(Variant::PRIMARY)
@@ -256,11 +256,11 @@ impl Desktop {
         let Some(result) = &preview.result else { return };
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.message = "Wait for the appliance copy to finish before closing.".into();
+            self.message = boxcraft_i18n::tr("Wait for the appliance copy to finish before closing.").into();
         }
         let outcome = match result.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("The appliance import worker stopped unexpectedly.".into()),
+            Err(TryRecvError::Disconnected) => Err(boxcraft_i18n::tr("The appliance import worker stopped unexpectedly.").into()),
             Ok(outcome) => outcome,
         };
         preview.result = None;
@@ -268,10 +268,10 @@ impl Desktop {
             Ok(id) => match self.manager.reload() {
                 Ok(()) => {
                     self.select(Some(id));
-                    self.message = "Appliance imported. Review its settings before starting.".into();
+                    self.message = boxcraft_i18n::tr("Appliance imported. Review its settings before starting.").into();
                 }
                 Err(error) => {
-                    preview.error = format!("The disk copy was imported. Reload the library to see it: {error}")
+                    preview.error = boxcraft_i18n::tf!("The disk copy was imported. Reload the library to see it: {error}", "磁盘拷贝已导入。重新加载库以查看它：{error}")
                 }
             },
             Err(error) => preview.error = error,

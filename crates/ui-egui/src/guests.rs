@@ -85,8 +85,11 @@ impl Outside {
                         match &mut picture.texture {
                             Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
                             None => {
-                                picture.texture =
-                                    Some(ctx.load_texture("background guest", image, egui::TextureOptions::LINEAR));
+                                picture.texture = Some(ctx.load_texture(
+                                    boxcraft_i18n::tr("background guest"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                ));
                             }
                         }
                     }
@@ -185,21 +188,22 @@ impl StartCheck<'_> {
     /// Why Start is unavailable, with what to do about it. None when the machine can start.
     pub fn reason(&self) -> Option<String> {
         Some(if !self.selected {
-            "Select a machine in the list to start it.".into()
+            boxcraft_i18n::tr("Select a machine in the list to start it.").into()
         } else if self.working {
-            "BoxCraft is still working on another request. Start is available once it finishes.".into()
+            boxcraft_i18n::tr("BoxCraft is still working on another request. Start is available once it finishes.")
+                .into()
         } else if self.page_open {
-            "Close the open page first, then start the machine.".into()
+            boxcraft_i18n::tr("Close the open page first, then start the machine.").into()
         } else if let Some(name) = self.console_held_by {
             format!(
                 "{name} is running in this window, and on this computer the window holds one guest at a time. Shut {name} down or power it off, then start this machine."
             )
         } else if let Some(host) = self.host {
-            format!("This computer cannot start a guest yet. {host}")
+            boxcraft_i18n::tf!("This computer cannot start a guest yet. {host}", "这台电脑尚无法启动虚拟机。{host}")
         } else if let Some(firmware) = self.firmware {
             firmware.to_owned()
         } else if self.nothing_to_boot {
-            "Choose an ISO or create a disk first. This machine has nothing to boot from.".into()
+            boxcraft_i18n::tr("Choose an ISO or create a disk first. This machine has nothing to boot from.").into()
         } else {
             return None;
         })
@@ -288,7 +292,7 @@ impl Desktop {
         let host = match &self.host.status {
             Status::Available { .. } | Status::NativeReady => None,
             Status::Unavailable { reason } => Some(reason.as_str()),
-            _ => Some("BoxCraft has no hypervisor it can use here."),
+            _ => Some(boxcraft_i18n::tr("BoxCraft has no hypervisor it can use here.")),
         };
         StartCheck {
             selected: machine.is_some(),
@@ -312,7 +316,11 @@ fn a_disabled_start_says_what_holds_it_and_how_to_free_it() {
     let held = StartCheck { console_held_by: Some("Fedora"), ..ready }.reason().expect("reason");
     assert!(held.contains("Fedora") && held.contains("power it off"), "{held}");
     // The host's own words reach the user, as do the firmware's.
-    let host = StartCheck { host: Some("Turn on Hyper-V."), firmware: Some("x86 needs QEMU."), ..ready };
+    let host = StartCheck {
+        host: Some(boxcraft_i18n::tr("Turn on Hyper-V.")),
+        firmware: Some(boxcraft_i18n::tr("x86 needs QEMU.")),
+        ..ready
+    };
     assert!(host.reason().is_some_and(|why| why.ends_with("Turn on Hyper-V.")));
     assert_eq!(StartCheck { host: None, ..host }.reason().as_deref(), Some("x86 needs QEMU."));
     // A request in progress outranks what comes after it, and every blocked state has words.

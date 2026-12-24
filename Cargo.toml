@@ -19,6 +19,7 @@ boxcraft-engine = { path = "crates/engine" }
 boxcraft-provider = { path = "crates/provider" }
 boxcraft-mcp = { path = "crates/mcp" }
 boxcraft-ui-egui = { path = "crates/ui-egui" }
+boxcraft-i18n = { path = "crates/i18n" }
 
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d5d340ef93f4f829ca51067c02301f8028a37329", features = ["app"] }
 craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "d5d340ef93f4f829ca51067c02301f8028a37329" }
@@ -61,6 +62,7 @@ proptest = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+sys-locale = "0.3.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 tempfile = "3"
 thiserror = "2"

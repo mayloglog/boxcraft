@@ -91,19 +91,19 @@ pub(super) fn bytes(value: u64) -> String {
 }
 
 pub(super) fn show(ui: &mut Ui, sample: &Activity) {
-    section(ui, "Disk activity");
-    Text::new(format!("{} read   ·   {} written", bytes(sample.read_bytes), bytes(sample.written_bytes))).show(ui);
+    section(ui, boxcraft_i18n::tr("Disk activity"));
+    Text::new(boxcraft_i18n::tf!("{} read   ·   {} written", "{} 已读 · {} 篇已写", bytes(sample.read_bytes), bytes(sample.written_bytes))).show(ui);
     if let Some(memory) = memory(sample) {
-        section(ui, "Guest memory");
+        section(ui, boxcraft_i18n::tr("Guest memory"));
         Text::new(memory).show(ui);
     }
 }
 
 /// Configured against balloon-adjusted memory, for a session that has a balloon.
 fn memory(sample: &Activity) -> Option<String> {
-    let mut line = format!("{} of {} MiB in the guest", sample.balloon_bytes? >> 20, sample.memory_bytes >> 20);
+    let mut line = boxcraft_i18n::tf!("{} of {} MiB in the guest", "客户机中的 {} 的 {} MiB", sample.balloon_bytes? >> 20, sample.memory_bytes >> 20);
     if let Some(available) = sample.guest_available_bytes {
-        line += &format!("   ·   {} MiB available inside", available >> 20);
+        line += &boxcraft_i18n::tf!("   ·   {} MiB available inside", "   · 内部可用 {} MiB", available >> 20);
     }
     Some(line)
 }

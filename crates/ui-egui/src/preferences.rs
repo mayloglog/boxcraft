@@ -2,7 +2,7 @@
 //! their limits and the file belong to the engine, so `boxcraft-cli preferences` shows and changes the
 //! same ones. A change is saved as it is made.
 use super::{Desktop, Pick, action, caption, gaps, heading, section};
-use boxcraft_engine::{Control, Definition, Manager, Network, OnClose, PreferenceStore, Preferences};
+use boxcraft_engine::{Control, Definition, LanguageChoice, Manager, Network, OnClose, PreferenceStore, Preferences};
 use craft_dialogs::FileDialog;
 use craft_theme::Variant;
 use craft_theme::variant::Tone;
@@ -12,6 +12,7 @@ use craft_ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowCo
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::notices::Notice;
+use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -38,11 +39,24 @@ pub(super) struct Panel {
     typed: [String; 3],
     /// Why what the page holds now is not saved: a number out of range, until it is typed again.
     problem: String,
+    /// Whether `problem` is a failed disk write rather than a refused draft. An unsaved choice
+    /// stays visible in the combo box so it can be retried.
+    save_failed: bool,
     /// The hardware field `problem` is about, shown under that field rather than at the top of the page.
     field: Option<usize>,
     /// Why the last library choice was not taken. It stays until another change is made.
     refused: String,
     confirm_restore: bool,
+    /// Text in the display-language combo box, kept while the user types to filter options.
+    language_text: String,
+}
+
+fn language_label(choice: LanguageChoice) -> &'static str {
+    match choice {
+        LanguageChoice::System => boxcraft_i18n::tr("System"),
+        LanguageChoice::En => boxcraft_i18n::tr("English"),
+        LanguageChoice::ZhHans => "简体中文",
+    }
 }
 
 impl Panel {
@@ -63,9 +77,11 @@ impl Panel {
             category: Category::default(),
             typed: Default::default(),
             problem: String::new(),
+            save_failed: false,
             field: None,
             refused: String::new(),
             confirm_restore: false,
+            language_text: String::new(),
         };
         panel.retype();
         panel
@@ -85,29 +101,35 @@ impl Panel {
         self.open = true;
         self.confirm_restore = false;
         self.problem.clear();
+        self.save_failed = false;
         self.field = None;
         self.refused.clear();
+        self.language_text = language_label(self.store.get().ui.language).to_owned();
         self.retype();
     }
 
-    /// Save `next` when it differs. A refusal is shown on the page and changes nothing.
+    /// Save `next` when it differs. Returns `true` only when the value is confirmed written.
+    /// A refusal or a failed write is shown on the page and changes no saved preference.
     fn apply(&mut self, next: Result<Preferences, String>) -> bool {
         // Nothing is written, and no file is made, until a value differs.
+        let mut write_failed = false;
         let saved = next.and_then(|next| {
             if next == *self.store.get() {
                 return Ok(false);
             }
-            self.store.replace(next).map(|()| true)
+            self.store.replace(next).map(|()| true).inspect_err(|_| write_failed = true)
         });
         match saved {
             Ok(changed) => {
                 self.problem.clear();
+                self.save_failed = false;
                 if changed {
                     self.refused.clear();
                 }
                 changed
             }
             Err(problem) => {
+                self.save_failed = write_failed;
                 self.problem = problem;
                 false
             }
@@ -235,7 +257,7 @@ impl Desktop {
     pub(super) fn start_with_preferences(&mut self, note: Option<String>) {
         let mut notes: Vec<_> = note.into_iter().chain(self.preferences.store.notes().iter().cloned()).collect();
         if self.nightly.as_ref().is_some_and(|n| n.previous_unclean) {
-            notes.push("Previous BoxCraft Nightly session ended unexpectedly.".to_owned());
+            notes.push(boxcraft_i18n::tr("Previous BoxCraft Nightly session ended unexpectedly.").to_owned());
         }
         if !notes.is_empty() {
             self.message = notes.join("  ");
@@ -286,13 +308,18 @@ impl Desktop {
     /// A library file was chosen on the preferences page. It opens at the next start.
     pub(super) fn choose_library(&mut self, path: &Path) {
         if path_overlaps_any(path, &self.preferences.forbidden_roots) {
-            self.preferences.refused = "Nightly builds cannot open a stable BoxCraft library.".to_owned();
+            self.preferences.refused =
+                boxcraft_i18n::tr("Nightly builds cannot open a stable BoxCraft library.").to_owned();
             return;
         }
         match self.preferences.get().with("library.path", path.to_string_lossy().into_owned().into()) {
             Ok(next) => {
                 if self.preferences.apply(Ok(next)) {
-                    self.message = format!("{} opens the next time BoxCraft starts.", path.display());
+                    self.message = boxcraft_i18n::tf!(
+                        "{} opens the next time BoxCraft starts.",
+                        "{} 会在下次启动 BoxCraft 时打开。",
+                        path.display()
+                    );
                 }
             }
             Err(why) => self.preferences.refused = why,
@@ -300,10 +327,19 @@ impl Desktop {
     }
 
     pub(super) fn preferences_page(&mut self, ui: &mut Ui) {
-        heading(ui, if self.nightly.is_some() { "BoxCraft Nightly preferences" } else { "BoxCraft preferences" });
+        heading(
+            ui,
+            if self.nightly.is_some() {
+                boxcraft_i18n::tr("BoxCraft Nightly preferences")
+            } else {
+                boxcraft_i18n::tr("BoxCraft preferences")
+            },
+        );
         caption(
             ui,
-            "For every machine and library you use on this computer. A machine's own choices are in its Settings. A change is saved as you make it.",
+            boxcraft_i18n::tr(
+                "For every machine and library you use on this computer. A machine's own choices are in its Settings. A change is saved as you make it.",
+            ),
         );
         ui.add_space(gaps(ui).item);
         for note in self.preferences.store.notes() {
@@ -313,21 +349,23 @@ impl Desktop {
         let general = if self.preferences.field.is_none() { self.preferences.problem.as_str() } else { "" };
         for problem in [general, self.preferences.refused.as_str()] {
             if !problem.is_empty() {
-                Notice::new(Tone::Bad, format!("Not changed. {problem}")).announce(Politeness::Assertive).show(ui);
+                Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
+                    .announce(Politeness::Assertive)
+                    .show(ui);
             }
         }
         let current = self.preferences.get().clone();
         let mut draft = current.clone();
         let (mut back, mut restore, mut reveal, mut pick) = (false, false, false, None);
         ui.horizontal_wrapped(|ui| {
-            back = action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY);
+            back = action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::SECONDARY);
             if self.preferences.confirm_restore {
-                Text::new("Put every preference back to its default?").show(ui);
-                restore = action(ui, "Restore defaults", "refresh", Variant::DANGER);
-                if Button::new("Cancel").show(ui).clicked() {
+                Text::new(boxcraft_i18n::tr("Put every preference back to its default?")).show(ui);
+                restore = action(ui, boxcraft_i18n::tr("Restore defaults"), "refresh", Variant::DANGER);
+                if Button::new(boxcraft_i18n::tr("Cancel")).show(ui).clicked() {
                     self.preferences.confirm_restore = false;
                 }
-            } else if Button::new("Restore defaults…")
+            } else if Button::new(boxcraft_i18n::tr("Restore defaults…"))
                 .variant(Variant::SECONDARY)
                 .enabled(current != Preferences::default())
                 .show(ui)
@@ -338,66 +376,117 @@ impl Desktop {
         });
         ui.add_space(gaps(ui).item);
         let categories = [
-            Entry::new(Category::General, "General"),
-            Entry::new(Category::NewMachines, "New machines"),
-            Entry::new(Category::RunningGuests, "Running guests"),
+            Entry::new(Category::General, boxcraft_i18n::tr("General")),
+            Entry::new(Category::NewMachines, boxcraft_i18n::tr("New machines")),
+            Entry::new(Category::RunningGuests, boxcraft_i18n::tr("Running guests")),
         ];
-        Segmented::new("Preferences category", Bind::bound(&mut self.preferences.category), &categories).show(ui);
+        Segmented::new(
+            boxcraft_i18n::tr("Preferences category"),
+            Bind::bound(&mut self.preferences.category),
+            &categories,
+        )
+        .show(ui);
         Divider::horizontal().show(ui);
         ui.add_space(gaps(ui).item);
         match self.preferences.category {
             Category::General => {
-                section(ui, "Updates");
+                section(ui, boxcraft_i18n::tr("Language"));
+                let options: Vec<Entry<String>> = LanguageChoice::ALL
+                    .into_iter()
+                    .map(|choice| {
+                        let label = language_label(choice);
+                        Entry::new(label.to_owned(), label)
+                    })
+                    .collect();
+                Field::new(boxcraft_i18n::tr("Display language"))
+                    .layout(FieldLayout::Above)
+                    .help(Help::Text(
+                        boxcraft_i18n::tr(
+                            "System follows your computer's language. Choose a language to use in BoxCraft right away.",
+                        )
+                        .into(),
+                    ))
+                    .show(ui, |ui, _| {
+                        ComboBox::new(
+                            boxcraft_i18n::tr("Display language"),
+                            Bind::bound(&mut self.preferences.language_text),
+                            &options,
+                        )
+                        .id_salt(boxcraft_i18n::tr("Display language"))
+                        .sizing(Sizing::Fill)
+                        .show(ui);
+                        if let Some(language) = LanguageChoice::ALL
+                            .into_iter()
+                            .find(|choice| language_label(*choice) == self.preferences.language_text)
+                        {
+                            draft.ui.language = language;
+                        }
+                    });
+                ui.add_space(gaps(ui).section);
+                section(ui, boxcraft_i18n::tr("Updates"));
                 if self.nightly.is_some() {
                     caption(
                         ui,
-                        "Update checks and self-updates are disabled in BoxCraft Nightly so it never reads or changes stable update pins.",
+                        boxcraft_i18n::tr(
+                            "Update checks and self-updates are disabled in BoxCraft Nightly so it never reads or changes stable update pins.",
+                        ),
                     );
                 } else {
                     Checkbox::new(Bind::bound(&mut draft.updates.check_at_start))
-                        .label("Check for updates when BoxCraft starts")
+                        .label(boxcraft_i18n::tr("Check for updates when BoxCraft starts"))
                         .show(ui);
                     caption(
                         ui,
-                        "Off by default: BoxCraft contacts no service unless you ask. With this on, every start asks GitHub for the newest release and says nothing unless there is one. Help → Check for Updates… works either way.",
+                        boxcraft_i18n::tr(
+                            "Off by default: BoxCraft contacts no service unless you ask. With this on, every start asks GitHub for the newest release and says nothing unless there is one. Help → Check for Updates… works either way.",
+                        ),
                     );
                 }
                 ui.add_space(gaps(ui).section);
-                section(ui, "Library");
+                section(ui, boxcraft_i18n::tr("Library"));
                 let open_now = self.manager.path().to_owned();
                 let readout = |ui: &mut Ui, label: &'static str, path: &Path| {
                     let path = path.display().to_string();
                     Field::new(label).value(path.clone()).show(ui, |ui, _| Text::new(path.clone()).show(ui));
                 };
-                readout(ui, "Open now", &open_now);
+                readout(ui, boxcraft_i18n::tr("Open now"), &open_now);
                 // Named on the command line, or changed since this window opened.
                 let next = current
                     .library()
                     .or_else(|| self.preferences.default_library.clone())
                     .or_else(boxcraft_engine::default_library);
                 if let Some(next) = next.filter(|next| *next != open_now) {
-                    readout(ui, "At the next start", &next);
+                    readout(ui, boxcraft_i18n::tr("At the next start"), &next);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    reveal = action(ui, "Reveal", "folder", Variant::SECONDARY);
+                    reveal = action(ui, boxcraft_i18n::tr("Reveal"), "folder", Variant::SECONDARY);
                     let idle = !self.dialogs.is_open() && self.dialogs.queued() == 0;
-                    if Button::new("Open another library…").variant(Variant::SECONDARY).enabled(idle).show(ui).clicked()
+                    if Button::new(boxcraft_i18n::tr("Open another library…"))
+                        .variant(Variant::SECONDARY)
+                        .enabled(idle)
+                        .show(ui)
+                        .clicked()
                     {
                         pick = Some(
                             FileDialog::open()
-                                .title("Choose a BoxCraft library file")
-                                .filter("BoxCraft library", &["json"]),
+                                .title(boxcraft_i18n::tr("Choose a BoxCraft library file"))
+                                .filter(boxcraft_i18n::tr("BoxCraft library"), &["json"]),
                         );
                     }
-                    if Button::new("New library…").variant(Variant::SECONDARY).enabled(idle).show(ui).clicked() {
+                    if Button::new(boxcraft_i18n::tr("New library…"))
+                        .variant(Variant::SECONDARY)
+                        .enabled(idle)
+                        .show(ui)
+                        .clicked()
+                    {
                         pick = Some(
                             FileDialog::save()
-                                .title("Choose where the new library file goes")
+                                .title(boxcraft_i18n::tr("Choose where the new library file goes"))
                                 .file_name("library.boxcraft.json")
-                                .filter("BoxCraft library", &["json"]),
+                                .filter(boxcraft_i18n::tr("BoxCraft library"), &["json"]),
                         );
                     }
-                    if Button::new("Use the default library")
+                    if Button::new(boxcraft_i18n::tr("Use the default library"))
                         .variant(Variant::SECONDARY)
                         .enabled(!current.library.path.is_empty())
                         .show(ui)
@@ -408,36 +497,45 @@ impl Desktop {
                 });
                 caption(
                     ui,
-                    "The library is the file that lists your machines. Their disks are kept in the folder beside it. Another library opens the next time BoxCraft starts, and boxcraft-cli uses it too unless --library names one. Nothing is moved or copied.",
+                    boxcraft_i18n::tr(
+                        "The library is the file that lists your machines. Their disks are kept in the folder beside it. Another library opens the next time BoxCraft starts, and boxcraft-cli uses it too unless --library names one. Nothing is moved or copied.",
+                    ),
                 );
                 ui.add_space(gaps(ui).section);
-                section(ui, "Preferences file");
+                section(ui, boxcraft_i18n::tr("Preferences file"));
                 match self.preferences.store.file() {
                     Some(file) => caption(
                         ui,
-                        &format!(
+                        &boxcraft_i18n::tf!(
                             "{}   ·   boxcraft-cli preferences prints these values, and its set and reset change them.",
+                            "{}   ·   boxcraft-cli preferences 可查看这些值，其 set 和 reset 子命令可修改。",
                             file.display()
                         ),
                     ),
-                    None => {
-                        caption(ui, "These preferences are not saved: this window keeps them only while it is open.")
-                    }
+                    None => caption(
+                        ui,
+                        boxcraft_i18n::tr(
+                            "These preferences are not saved: this window keeps them only while it is open.",
+                        ),
+                    ),
                 }
             }
             Category::NewMachines => {
-                section(ui, "Network");
-                let modes = [Entry::new(Network::Nat, "NAT"), Entry::new(Network::Disconnected, "Disconnected")];
-                Field::new("Network mode")
+                section(ui, boxcraft_i18n::tr("Network"));
+                let modes = [
+                    Entry::new(Network::Nat, "NAT"),
+                    Entry::new(Network::Disconnected, boxcraft_i18n::tr("Disconnected")),
+                ];
+                Field::new(boxcraft_i18n::tr("Network mode"))
                     .layout(FieldLayout::Above)
                     .help(Help::Text(
-                        "NAT by default: the guest is online through this computer without any setup. Disconnected gives a new machine no network until you choose one in its Settings.".into(),
+                        boxcraft_i18n::tr("NAT by default: the guest is online through this computer without any setup. Disconnected gives a new machine no network until you choose one in its Settings.").into(),
                     ))
                     .show(ui, |ui, _| {
-                        Segmented::new("Network mode", Bind::bound(&mut draft.new_machines.network), &modes).show(ui)
+                        Segmented::new(boxcraft_i18n::tr("Network mode"), Bind::bound(&mut draft.new_machines.network), &modes).show(ui)
                     });
                 ui.add_space(gaps(ui).section);
-                section(ui, "Hardware for an installer BoxCraft does not recognise");
+                section(ui, boxcraft_i18n::tr("Hardware for an installer BoxCraft does not recognise"));
                 // What is wrong with each number, under its field: a refusal, or a disk the library's volume
                 // cannot hold, which is saved and only warned about as Settings does at create.
                 let mut below: [Option<Help>; 3] = Default::default();
@@ -447,13 +545,22 @@ impl Desktop {
                     *slot = Some(Help::Status(Tone::Warn, why.into()));
                 }
                 if let Some(slot) = self.preferences.field.and_then(|index| below.get_mut(index)) {
-                    *slot = Some(Help::Status(Tone::Bad, format!("Not changed. {}", self.preferences.problem).into()));
+                    *slot = Some(Help::Status(
+                        Tone::Bad,
+                        boxcraft_i18n::tf!("Not changed. {}", "未更改。{}", self.preferences.problem).into(),
+                    ));
                 }
                 let typed = &mut self.preferences.typed;
                 // One label column, so the three fields start at the same place.
-                FieldGroup::new("Hardware").show(ui, |ui, _| {
-                    for ((label, text), help) in
-                        ["Virtual CPUs", "Memory (MiB)", "Disk (GiB)"].into_iter().zip(typed.iter_mut()).zip(&below)
+                FieldGroup::new(boxcraft_i18n::tr("Hardware")).show(ui, |ui, _| {
+                    for ((label, text), help) in [
+                        boxcraft_i18n::tr("Virtual CPUs"),
+                        boxcraft_i18n::tr("Memory (MiB)"),
+                        boxcraft_i18n::tr("Disk (GiB)"),
+                    ]
+                    .into_iter()
+                    .zip(typed.iter_mut())
+                    .zip(&below)
                     {
                         let field = Field::new(label);
                         let field = match help {
@@ -467,17 +574,19 @@ impl Desktop {
                 });
                 caption(
                     ui,
-                    "Also used for a machine made with no installer. A recognised installer suggests its own hardware, and you can change all of it before the machine is created.",
+                    boxcraft_i18n::tr(
+                        "Also used for a machine made with no installer. A recognised installer suggests its own hardware, and you can change all of it before the machine is created.",
+                    ),
                 );
             }
             Category::RunningGuests => {
-                section(ui, "Closing the window");
+                section(ui, boxcraft_i18n::tr("Closing the window"));
                 if super::BACKGROUND_HOST {
                     let choices = OnClose::ALL.map(|choice| Entry::new(choice, choice.label()));
-                    Field::new("Guests that can run without the window")
+                    Field::new(boxcraft_i18n::tr("Guests that can run without the window"))
                         .layout(FieldLayout::Above)
                         .help(Help::Text(
-                            "Ask by default: closing the window asks whether to keep such a guest running or cut its power. Keep running leaves it running in the background without the question. A machine set to keep running in its own Settings always does. A guest that lives in this window still asks, because closing it cuts its power.".into(),
+                            boxcraft_i18n::tr("Ask by default: closing the window asks whether to keep such a guest running or cut its power. Keep running leaves it running in the background without the question. A machine set to keep running in its own Settings always does. A guest that lives in this window still asks, because closing it cuts its power.").into(),
                         ))
                         .show(ui, |ui, _| {
                             Segmented::new(
@@ -490,13 +599,15 @@ impl Desktop {
                 } else {
                     caption(
                         ui,
-                        "On this computer every guest runs inside the window, so closing it always asks before a guest loses power.",
+                        boxcraft_i18n::tr(
+                            "On this computer every guest runs inside the window, so closing it always asks before a guest loses power.",
+                        ),
                     );
                 }
                 ui.add_space(gaps(ui).section);
-                section(ui, "Console");
+                section(ui, boxcraft_i18n::tr("Console"));
                 Checkbox::new(Bind::bound(&mut draft.console.capture_on_click))
-                    .label("Click the guest display to send it input")
+                    .label(boxcraft_i18n::tr("Click the guest display to send it input"))
                     .show(ui);
                 caption(
                     ui,
@@ -505,16 +616,18 @@ impl Desktop {
                     ),
                 );
                 ui.add_space(gaps(ui).section);
-                section(ui, "Questions");
+                section(ui, boxcraft_i18n::tr("Questions"));
                 Checkbox::new(Bind::bound(&mut draft.confirmations.reset))
-                    .label("Ask before resetting a guest")
+                    .label(boxcraft_i18n::tr("Ask before resetting a guest"))
                     .show(ui);
                 Checkbox::new(Bind::bound(&mut draft.confirmations.power_off))
-                    .label("Ask before cutting a guest's power")
+                    .label(boxcraft_i18n::tr("Ask before cutting a guest's power"))
                     .show(ui);
                 caption(
                     ui,
-                    "On by default. Both lose the guest's unsaved work, and a power cut can damage its disk. Removing a machine, discarding a saved state and closing the window always ask.",
+                    boxcraft_i18n::tr(
+                        "On by default. Both lose the guest's unsaved work, and a power cut can damage its disk. Removing a machine, discarding a saved state and closing the window always ask.",
+                    ),
                 );
             }
         }
@@ -542,13 +655,34 @@ impl Desktop {
             (next, field) = (Ok(Preferences::default()), None);
         }
         let before = self.preferences.problem.clone();
-        if self.preferences.apply(next) && restore {
-            self.message = "Every preference is back at its default.".into();
+        let confirmed_save = self.preferences.apply(next);
+        if confirmed_save && restore {
+            self.message = boxcraft_i18n::tr("Every preference is back at its default.").into();
+        }
+        // A rejected draft or a restore must not replay a stale completed language selection
+        // on the next frame. A failed write keeps the unsaved choice visible so it can be retried;
+        // an incomplete filter text is always left alone.
+        if restore || (!self.preferences.problem.is_empty() && !self.preferences.save_failed) {
+            let saved_label = language_label(self.preferences.get().ui.language);
+            if LanguageChoice::ALL.into_iter().any(|choice| language_label(choice) == self.preferences.language_text) {
+                self.preferences.language_text = saved_label.to_owned();
+            }
+        }
+        // Only adopt a language that was confirmed written, so the UI never diverges from the file.
+        if confirmed_save && self.preferences.get().ui.language != current.ui.language {
+            boxcraft_i18n::init(self.preferences.get().ui.language.as_str());
+            self.preferences.language_text = language_label(self.preferences.get().ui.language).to_owned();
+            crate::install_host(ui.ctx());
+            ui.ctx().request_repaint();
         }
         self.preferences.field = if self.preferences.problem.is_empty() { None } else { field };
         // The general notice at the top announces itself. One under a field is read out here, once.
         if self.preferences.field.is_some() && self.preferences.problem != before {
-            announce(ui.ctx(), format!("Not changed. {}", self.preferences.problem), Politeness::Assertive);
+            announce(
+                ui.ctx(),
+                boxcraft_i18n::tf!("Not changed. {}", "未更改。{}", self.preferences.problem),
+                Politeness::Assertive,
+            );
         }
         if restore {
             self.preferences.confirm_restore = false;
@@ -569,12 +703,12 @@ impl Desktop {
 /// A refused hardware number in words, without the preference's key: the page names the field already.
 fn hardware_refusal(key: &str, text: &str, why: &str) -> String {
     if text.parse::<u64>().is_err() {
-        return "Type a whole number.".into();
+        return boxcraft_i18n::tr("Type a whole number.").into();
     }
     let words = why.strip_prefix(key).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(why);
     // The reader's own wording for a number wider than the field holds.
-    if words.starts_with("invalid value") {
-        return "That number is too large.".into();
+    if words.starts_with(boxcraft_i18n::tr("invalid value")) {
+        return boxcraft_i18n::tr("That number is too large.").into();
     }
     words.to_owned()
 }

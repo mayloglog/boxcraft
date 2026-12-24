@@ -83,10 +83,10 @@ enum Reply {
 
 fn control_label(control: RemoteControl) -> &'static str {
     match control {
-        RemoteControl::Start => "Start from disk",
-        RemoteControl::Pause => "Pause",
-        RemoteControl::Resume => "Resume",
-        RemoteControl::Shutdown => "Shut down",
+        RemoteControl::Start => boxcraft_i18n::tr("Start from disk"),
+        RemoteControl::Pause => boxcraft_i18n::tr("Pause"),
+        RemoteControl::Resume => boxcraft_i18n::tr("Resume"),
+        RemoteControl::Shutdown => boxcraft_i18n::tr("Shut down"),
     }
 }
 
@@ -135,7 +135,9 @@ impl Page {
         let result = match pending.reply.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("The remote request stopped unexpectedly.".into()),
+            Err(TryRecvError::Disconnected) => {
+                Err(boxcraft_i18n::tr("The remote request stopped unexpectedly.").into())
+            }
         };
         let current = self.visible && pending.generation == self.generation;
         self.pending = None;
@@ -160,7 +162,9 @@ impl Page {
                 self.error = Some(message);
                 self.offer_setup = setup;
             }
-            Err(error) => self.error = Some(format!("Remote request failed: {error}")),
+            Err(error) => {
+                self.error = Some(boxcraft_i18n::tf!("Remote request failed: {error}", "远程请求失败：{error}"))
+            }
         }
     }
 
@@ -212,7 +216,8 @@ impl Page {
             }
             Intent::Control(id, control) => {
                 let Some((destination, target)) = host.control_target(id, control, Instant::now()) else {
-                    self.error = Some("Check current machine status before sending a command.".into());
+                    self.error =
+                        Some(boxcraft_i18n::tr("Check current machine status before sending a command.").into());
                     return;
                 };
                 let label = control_label(control);
@@ -222,7 +227,10 @@ impl Page {
                 self.start(ctx, move || {
                     boxcraft_provider::send_control(control, &destination, id)
                         .map(|()| {
-                            Reply::Controlled(format!("{label} requested for {target}. Check status to confirm."))
+                            Reply::Controlled(boxcraft_i18n::tf!(
+                                "{label} requested for {target}. Check status to confirm.",
+                                "已请求 {target} 的 {label}。检查状态以确认。"
+                            ))
                         })
                         .map_err(|error| {
                             format!(
@@ -248,7 +256,7 @@ impl Page {
     fn control_node(&mut self, ctx: &Context, id: VmId, control: RemoteControl) {
         let Some(host) = &mut self.node else { return };
         let Some(target) = host.control_target(id, control, Instant::now()) else {
-            self.error = Some("Check current machine status before sending a command.".into());
+            self.error = Some(boxcraft_i18n::tr("Check current machine status before sending a command.").into());
             return;
         };
         let label = node_control_label(control);
@@ -257,9 +265,17 @@ impl Page {
         host.checked = None;
         self.start(ctx, move || {
             node.power(id, control.into(), allow, false)
-                .map(|()| Reply::Controlled(format!("{label} requested for {target}. Check status to confirm.")))
+                .map(|()| {
+                    Reply::Controlled(boxcraft_i18n::tf!(
+                        "{label} requested for {target}. Check status to confirm.",
+                        "已请求 {target} 的 {label}。检查状态以确认。"
+                    ))
+                })
                 .map_err(|error| {
-                    format!("{label} was not confirmed for {target}: {error}. Check status before trying again.")
+                    boxcraft_i18n::tf!(
+                        "{label} was not confirmed for {target}: {error}. Check status before trying again.",
+                        "未能确认 {target} 的 {label}：{error}。尝试前请检查状态。"
+                    )
                 })
         });
     }
@@ -268,13 +284,13 @@ impl Page {
         ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::NONE.inner_margin(18).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(760.));
-                if action(ui, "Back to this computer", "arrow_left_fixed", Variant::GHOST) {
+                if action(ui, boxcraft_i18n::tr("Back to this computer"), "arrow_left_fixed", Variant::GHOST) {
                     self.close();
                     return;
                 }
                 ui.add_space(12.);
-                heading(ui, "Remote host");
-                caption(ui, "View another computer’s machines over SSH: a BoxCraft library, or a node that answers pvesh. Local machines are unchanged.");
+                heading(ui, boxcraft_i18n::tr("Remote host"));
+                caption(ui, boxcraft_i18n::tr("View another computer’s machines over SSH: a BoxCraft library, or a node that answers pvesh. Local machines are unchanged."));
                 ui.add_space(10.);
                 let busy = self.pending.is_some();
                 let draining = self.pending.as_ref().is_some_and(|pending| pending.generation != self.generation);
@@ -284,8 +300,8 @@ impl Page {
                 self.focus_alias &= !focus;
                 let field = ui
                     .allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
-                        let field = TextField::new("SSH host or alias", Bind::bound(&mut self.alias))
-                            .placeholder("user@host or SSH alias")
+                        let field = TextField::new(boxcraft_i18n::tr("SSH host or alias"), Bind::bound(&mut self.alias))
+                            .placeholder(boxcraft_i18n::tr("user@host or SSH alias"))
                             .sizing(Sizing::Fill)
                             .enabled(!busy || draining)
                             .submits();
@@ -299,11 +315,11 @@ impl Page {
                     self.offer_setup = false;
                     self.notice = None;
                 }
-                caption(ui, "Configure SSH and verify the host key before connecting.");
+                caption(ui, boxcraft_i18n::tr("Configure SSH and verify the host key before connecting."));
                 ui.add_space(super::gaps(ui).inline);
                 let enter = field.submitted;
                 let ready = !busy && !self.alias.trim().is_empty();
-                if Button::new(if self.connected.is_some() || self.node.is_some() { "Refresh" } else { "Connect" })
+                if Button::new(if self.connected.is_some() || self.node.is_some() { boxcraft_i18n::tr("Refresh") } else { boxcraft_i18n::tr("Connect") })
                     .variant(Variant::PRIMARY)
                     .enabled(ready)
                     .show(ui)
@@ -314,19 +330,19 @@ impl Page {
                 }
                 ui.add_space(super::gaps(ui).inline);
                 if draining {
-                    caption(ui, "The previous connection is closing. You can enter a different host now.");
+                    caption(ui, boxcraft_i18n::tr("The previous connection is closing. You can enter a different host now."));
                 } else if busy {
-                    caption(ui, "Waiting for the SSH host… Returning to this computer does not cancel a request.");
+                    caption(ui, boxcraft_i18n::tr("Waiting for the SSH host… Returning to this computer does not cancel a request."));
                 }
                 if let Some(error) = &self.error {
                     problem(ui, error);
                     if self.offer_setup
-                        && Button::new("Open the setup guide").variant(Variant::SECONDARY).show(ui).clicked()
+                        && Button::new(boxcraft_i18n::tr("Open the setup guide")).variant(Variant::SECONDARY).show(ui).clicked()
                     {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(SETUP));
                     }
                     if let Some(command) = diagnostics_command(&self.alias) {
-                        caption(ui, &format!("To see what SSH reported, run: {command}"));
+                        caption(ui, &boxcraft_i18n::tf!("To see what SSH reported, run: {command}", "要查看 SSH 报告的内容，请运行：{command}"));
                     }
                 }
                 if let Some(notice) = &self.notice {
@@ -358,7 +374,7 @@ fn diagnostics_command(alias: &str) -> Option<String> {
 fn node_control_label(control: RemoteControl) -> &'static str {
     match control {
         // A node starts a VM as it is configured, not from a BoxCraft disk.
-        RemoteControl::Start => "Start",
+        RemoteControl::Start => boxcraft_i18n::tr("Start"),
         other => control_label(other),
     }
 }
@@ -367,8 +383,8 @@ fn node_state(state: Option<State>) -> &'static str {
     match state {
         Some(State::Running) => "running",
         Some(State::Paused) => "paused",
-        Some(State::Off) => "powered off",
-        None => "not reported",
+        Some(State::Off) => boxcraft_i18n::tr("powered off"),
+        None => boxcraft_i18n::tr("not reported"),
     }
 }
 
@@ -398,47 +414,76 @@ impl NodeHost {
         if !self.controls(id, now).contains(&control) {
             return None;
         }
-        Some(format!("VM {id} on {}", self.node.destination().as_str()))
+        Some(boxcraft_i18n::tf!("VM {id} on {}", "虚拟机 {id} 在 {}", self.node.destination().as_str()))
     }
 
     fn show(&mut self, ui: &mut Ui, busy: bool) -> Option<Intent> {
-        section(ui, "Remote node");
+        section(ui, boxcraft_i18n::tr("Remote node"));
         let version = &self.node.version.version;
-        Text::new(format!("{}   ·   pvesh   ·   version {version}", self.node.name.as_str()))
-            .role(TypeRole::Title)
+        Text::new(boxcraft_i18n::tf!(
+            "{}   ·   pvesh   ·   version {version}",
+            "{} · pvesh · 版本 {version}",
+            self.node.name.as_str()
+        ))
+        .role(TypeRole::Title)
+        .show(ui);
+        caption(
+            ui,
+            boxcraft_i18n::tr(
+                "No BoxCraft provider answered on this host. It answered pvesh, the command line of Proxmox VE, so BoxCraft reads its virtual machines through that command.",
+            ),
+        );
+        caption(
+            ui,
+            boxcraft_i18n::tr(
+                "This was written from the published documentation and has not been run against a real node yet.",
+            ),
+        );
+        caption(
+            ui,
+            &boxcraft_i18n::tf!(
+                "Not offered here: {}. Stop and reset are in the CLI only.",
+                "未在此提供：{}。停止和重置仅在 CLI 中进行。",
+                NOT_OFFERED.join(", ")
+            ),
+        );
+        Checkbox::new(Bind::bound(&mut self.allow_power))
+            .label(boxcraft_i18n::tr("Allow power controls for this host"))
             .show(ui);
         caption(
             ui,
-            "No BoxCraft provider answered on this host. It answered pvesh, the command line of Proxmox VE, so BoxCraft reads its virtual machines through that command.",
-        );
-        caption(ui, "This was written from the published documentation and has not been run against a real node yet.");
-        caption(ui, &format!("Not offered here: {}. Stop and reset are in the CLI only.", NOT_OFFERED.join(", ")));
-        Checkbox::new(Bind::bound(&mut self.allow_power)).label("Allow power controls for this host").show(ui);
-        caption(
-            ui,
-            "Off until you turn it on, and off again after Refresh or leaving this page. The node’s own permissions for the SSH account still apply.",
+            boxcraft_i18n::tr(
+                "Off until you turn it on, and off again after Refresh or leaving this page. The node’s own permissions for the SSH account still apply.",
+            ),
         );
         ui.add_space(12.);
-        section(ui, "Remote machines");
+        section(ui, boxcraft_i18n::tr("Remote machines"));
         if self.machines.is_empty() {
-            caption(ui, "No remote machines.");
+            caption(ui, boxcraft_i18n::tr("No remote machines."));
         }
         let mut intent = None;
         let now = Instant::now();
         for machine in &self.machines {
             ui.push_id(machine.id, |ui| {
                 egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
-                    let number = format!("VM {}", machine.id);
+                    let number = boxcraft_i18n::tf!("VM {}", "虚拟机 {}", machine.id);
                     Text::new(machine.name.clone().unwrap_or_else(|| number.clone())).role(TypeRole::Title).show(ui);
                     // Only what the node reported: a missing member leaves its part out.
                     let mut facts: Vec<String> = machine.name.is_some().then_some(number).into_iter().collect();
                     facts.extend(machine.cpus.map(|cpus| format!("{cpus} {}", if cpus == 1 { "CPU" } else { "CPUs" })));
                     facts.extend(machine.memory_mib.map(|mib| format!("{mib} MiB")));
-                    facts.push(format!("Listed as {}", node_state(machine.state)));
+                    facts.push(boxcraft_i18n::tf!("Listed as {}", "列为 {}", node_state(machine.state)));
                     facts.extend(machine.template.then(|| "Template".to_owned()));
-                    facts.extend(machine.lock.as_ref().map(|lock| format!("Locked: {lock}")));
+                    facts.extend(
+                        machine.lock.as_ref().map(|lock| boxcraft_i18n::tf!("Locked: {lock}", "已锁定: {lock}")),
+                    );
                     caption(ui, &facts.join("   ·   "));
-                    if Button::new("Check status").variant(Variant::SECONDARY).enabled(!busy).show(ui).clicked() {
+                    if Button::new(boxcraft_i18n::tr("Check status"))
+                        .variant(Variant::SECONDARY)
+                        .enabled(!busy)
+                        .show(ui)
+                        .clicked()
+                    {
                         intent = Some(Intent::NodeCheck(machine.id));
                     }
                     if let Some((checked, at)) = &self.checked
@@ -448,9 +493,15 @@ impl NodeHost {
                         let state = node_state(checked.state);
                         if age < STATUS_MAX_AGE {
                             ui.ctx().request_repaint_after(STATUS_MAX_AGE - age);
-                            caption(ui, &format!("Last checked: {state}"));
+                            caption(ui, &boxcraft_i18n::tf!("Last checked: {state}", "上次检查：{state}"));
                         } else {
-                            caption(ui, &format!("Previously {state}. Check status again."));
+                            caption(
+                                ui,
+                                &boxcraft_i18n::tf!(
+                                    "Previously {state}. Check status again.",
+                                    "之前的状态：{state}。请再次检查状态。"
+                                ),
+                            );
                         }
                     }
                     let controls = self.controls(machine.id, now);
@@ -501,20 +552,23 @@ impl Connected {
             return None;
         }
         let machine = self.machines.iter().find(|machine| machine.id == id)?;
-        Some((self.destination.clone(), format!("{} on {}", machine.config.name, self.destination.as_str())))
+        Some((
+            self.destination.clone(),
+            boxcraft_i18n::tf!("{} on {}", "{} 在 {}", machine.config.name, self.destination.as_str()),
+        ))
     }
 
     fn show(&self, ui: &mut Ui, busy: bool) -> Option<Intent> {
-        section(ui, "Remote provider");
+        section(ui, boxcraft_i18n::tr("Remote provider"));
         let info = &self.report.host;
         Text::new(format!("{}   ·   {}   ·   {}", info.os, info.arch, info.backend)).role(TypeRole::Title).show(ui);
         caption(
             ui,
             match &info.status {
-                BackendStatus::Available | BackendStatus::NativeReady => "Virtualization available",
+                BackendStatus::Available | BackendStatus::NativeReady => boxcraft_i18n::tr("Virtualization available"),
                 BackendStatus::Unavailable { reason } => reason,
-                BackendStatus::Planned => "Virtualization support is planned.",
-                BackendStatus::Unsupported => "Virtualization is not supported.",
+                BackendStatus::Planned => boxcraft_i18n::tr("Virtualization support is planned."),
+                BackendStatus::Unsupported => boxcraft_i18n::tr("Virtualization is not supported."),
             },
         );
         caption(
@@ -524,18 +578,18 @@ impl Connected {
                 && self.report.operations.managed_state
                 && (self.report.operations.start_from_disk || self.report.operations.power)
             {
-                "Check a machine’s status to see which remote controls are available."
+                boxcraft_i18n::tr("Check a machine’s status to see which remote controls are available.")
             } else {
-                "This provider is read-only in the desktop."
+                boxcraft_i18n::tr("This provider is read-only in the desktop.")
             },
         );
         if !self.report.operations.managed_state {
-            caption(ui, "This provider reports definitions but not live VM state.");
+            caption(ui, boxcraft_i18n::tr("This provider reports definitions but not live VM state."));
         }
         ui.add_space(12.);
-        section(ui, "Remote machines");
+        section(ui, boxcraft_i18n::tr("Remote machines"));
         if self.machines.is_empty() {
-            caption(ui, "No remote machines.");
+            caption(ui, boxcraft_i18n::tr("No remote machines."));
         }
         let mut intent = None;
         let now = Instant::now();
@@ -545,7 +599,11 @@ impl Connected {
                     Text::new(machine.config.name.clone()).role(TypeRole::Title).show(ui);
                     caption(ui, &machine.config.guest);
                     if self.report.operations.managed_state
-                        && Button::new("Check status").variant(Variant::SECONDARY).enabled(!busy).show(ui).clicked()
+                        && Button::new(boxcraft_i18n::tr("Check status"))
+                            .variant(Variant::SECONDARY)
+                            .enabled(!busy)
+                            .show(ui)
+                            .clicked()
                     {
                         intent = Some(Intent::Check(machine.id));
                     }
@@ -553,12 +611,18 @@ impl Connected {
                         && checked.status.id == machine.id
                     {
                         let age = now.saturating_duration_since(checked.at);
-                        let state = checked.status.state.as_deref().unwrap_or("Not reported");
+                        let state = checked.status.state.as_deref().unwrap_or(boxcraft_i18n::tr("Not reported"));
                         if age < STATUS_MAX_AGE {
                             ui.ctx().request_repaint_after(STATUS_MAX_AGE - age);
-                            caption(ui, &format!("Last checked: {state}"));
+                            caption(ui, &boxcraft_i18n::tf!("Last checked: {state}", "上次检查：{state}"));
                         } else {
-                            caption(ui, &format!("Previously {state}. Check status again."));
+                            caption(
+                                ui,
+                                &boxcraft_i18n::tf!(
+                                    "Previously {state}. Check status again.",
+                                    "之前的状态：{state}。请再次检查状态。"
+                                ),
+                            );
                         }
                     }
                     let controls = self.controls(machine.id, now);

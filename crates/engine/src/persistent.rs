@@ -69,17 +69,28 @@ impl Manager {
         if HOST && self.runs_on_qemu(id) {
             return Ok(());
         }
+        let subject = boxcraft_i18n::tr_str(subject);
         Err(match self.disk_engine(id) {
-            Some(crate::DiskEngine::Apple) => format!(
-                "{subject} offered only for a disk QEMU runs, such as one made with boxcraft-cli. Apple's Virtualization framework runs this machine's disk."
+            Some(crate::DiskEngine::Apple) => boxcraft_i18n::tf!(
+                "{subject} offered only for a disk QEMU runs, such as one made with boxcraft-cli. Apple's Virtualization framework runs this machine's disk.",
+                "{subject}仅适用于由 QEMU 运行的磁盘（例如用 boxcraft-cli 创建的磁盘）。此机器的磁盘由 Apple 虚拟化框架运行。",
+                subject = subject
             ),
-            Some(crate::DiskEngine::HyperV) => {
-                format!("{subject} offered only for a disk QEMU runs. Hyper-V runs this machine's disk.")
-            }
-            _ if HOST => format!(
-                "{subject} offered only for a disk QEMU runs. This machine has no disk yet, and a disk made here belongs to Apple's Virtualization framework. Create its disk with boxcraft-cli instead."
+            Some(crate::DiskEngine::HyperV) => boxcraft_i18n::tf!(
+                "{subject} offered only for a disk QEMU runs. Hyper-V runs this machine's disk.",
+                "{subject}仅适用于由 QEMU 运行的磁盘。此机器的磁盘由 Hyper-V 运行。",
+                subject = subject
             ),
-            _ => format!("{subject} offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac."),
+            _ if HOST => boxcraft_i18n::tf!(
+                "{subject} offered only for a disk QEMU runs. This machine has no disk yet, and a disk made here belongs to Apple's Virtualization framework. Create its disk with boxcraft-cli instead.",
+                "{subject}仅适用于由 QEMU 运行的磁盘。此机器尚无磁盘，而在此创建的磁盘属于 Apple 虚拟化框架，请改用 boxcraft-cli 创建磁盘。",
+                subject = subject
+            ),
+            _ => boxcraft_i18n::tf!(
+                "{subject} offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+                "{subject}仅提供给 Linux x86-64 或 Apple 芯片 Mac 上由 QEMU 运行的磁盘客户机。",
+                subject = subject
+            ),
         })
     }
 }

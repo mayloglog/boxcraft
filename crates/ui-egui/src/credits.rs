@@ -42,9 +42,9 @@ impl View {
     }
 
     fn contributors(&mut self, ui: &mut Ui, all: &[Contributor], commits: u64) {
-        section(ui, "Contributors");
+        section(ui, boxcraft_i18n::tr("Contributors"));
         if all.is_empty() {
-            caption(ui, "No contributor data was built into this copy.");
+            caption(ui, boxcraft_i18n::tr("No contributor data was built into this copy."));
             return;
         }
         caption(
@@ -60,12 +60,12 @@ impl View {
         let keys: Vec<_> =
             SortKey::ALL.into_iter().map(|key| Entry::new(key.label().to_owned(), key.label())).collect();
         ui.horizontal_wrapped(|ui| {
-            Segmented::new("Contributor names", Bind::bound(&mut self.names), &names).show(ui);
+            Segmented::new(boxcraft_i18n::tr("Contributor names"), Bind::bound(&mut self.names), &names).show(ui);
             ui.add_space(8.);
             let mut chosen = self.key.label().to_owned();
             ui.allocate_ui(egui::vec2(170., 30.), |ui| {
-                ComboBox::new("Sort contributors by", Bind::bound(&mut chosen), &keys)
-                    .id_salt("Sort contributors by")
+                ComboBox::new(boxcraft_i18n::tr("Sort contributors by"), Bind::bound(&mut chosen), &keys)
+                    .id_salt(boxcraft_i18n::tr("Sort contributors by"))
                     .sizing(Sizing::Fill)
                     .show(ui);
             });
@@ -75,7 +75,7 @@ impl View {
             }
             // The icon marks this as the control that turns the order round, not a caption.
             let (order, icon) =
-                if self.ascending { ("Ascending", "sort_ascending") } else { ("Descending", "sort_descending") };
+                if self.ascending { (boxcraft_i18n::tr("Ascending"), "sort_ascending") } else { (boxcraft_i18n::tr("Descending"), "sort_descending") };
             if Button::new(order).icon(IconId::new(icon)).variant(Variant::GHOST).show(ui).clicked() {
                 self.ascending = !self.ascending;
             }
@@ -83,7 +83,7 @@ impl View {
         ui.add_space(4.);
         table(7).show(ui, |ui, _| {
             for title in
-                ["Name", "Merged PRs", "Commits", "Lines added", "Lines deleted", "First commit", "Last commit"]
+                [boxcraft_i18n::tr("Name"), boxcraft_i18n::tr("Merged PRs"), boxcraft_i18n::tr("Commits"), boxcraft_i18n::tr("Lines added"), boxcraft_i18n::tr("Lines deleted"), boxcraft_i18n::tr("First commit"), boxcraft_i18n::tr("Last commit")]
             {
                 caption(ui, title);
             }
@@ -111,14 +111,14 @@ fn table(columns: usize) -> Grid {
 }
 
 fn models(ui: &mut Ui) {
-    section(ui, "AI models");
+    section(ui, boxcraft_i18n::tr("AI models"));
     if MODELS.is_empty() {
-        caption(ui, "No model credits were built into this copy.");
+        caption(ui, boxcraft_i18n::tr("No model credits were built into this copy."));
         return;
     }
-    caption(ui, "Named in the Co-Authored-By lines of commits.");
+    caption(ui, boxcraft_i18n::tr("Named in the Co-Authored-By lines of commits."));
     table(5).show(ui, |ui, _| {
-        for title in ["Company", "Model", "Version", "Commits", "Share of commits"] {
+        for title in [boxcraft_i18n::tr("Company"), boxcraft_i18n::tr("Model"), boxcraft_i18n::tr("Version"), boxcraft_i18n::tr("Commits"), boxcraft_i18n::tr("Share of commits")] {
             caption(ui, title);
         }
         for model in MODELS {

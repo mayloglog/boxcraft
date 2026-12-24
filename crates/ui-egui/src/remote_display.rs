@@ -51,63 +51,63 @@ impl Page {
 
     fn read(&self) -> Result<RemoteDisplay, String> {
         let port = self.port.trim().parse().ok().filter(|port| *port >= 1024);
-        let port = port.ok_or("Enter a port from 1024 to 65535.")?;
-        let address = self.address().ok_or("Enter an IP address such as 127.0.0.1. Host names are not accepted.")?;
+        let port = port.ok_or(boxcraft_i18n::tr("Enter a port from 1024 to 65535."))?;
+        let address = self.address().ok_or(boxcraft_i18n::tr("Enter an IP address such as 127.0.0.1. Host names are not accepted."))?;
         let setting = RemoteDisplay { port, address: Some(address) };
         if setting.exposed() && !self.expose {
-            return Err("Tick the box to accept that other computers can reach this address, or use 127.0.0.1.".into());
+            return Err(boxcraft_i18n::tr("Tick the box to accept that other computers can reach this address, or use 127.0.0.1.").into());
         }
         if self.running && self.password.is_empty() {
-            return Err("Enter a password. BoxCraft never opens the remote display without one.".into());
+            return Err(boxcraft_i18n::tr("Enter a password. BoxCraft never opens the remote display without one.").into());
         }
         Ok(setting)
     }
 
     pub fn show(&mut self, ui: &mut Ui, machine: &Machine) -> Response {
-        heading(ui, &format!("Remote display   ·   {}", machine.config.name));
+        heading(ui, &boxcraft_i18n::tf!("Remote display   ·   {}", "远程显示 · {}", machine.config.name));
         caption(
             ui,
-            "Lets another VNC client see this guest's screen and use its keyboard and mouse while it runs from disk. Off unless you turn it on here. Guided setup and live ISO sessions never listen.",
+            boxcraft_i18n::tr("Lets another VNC client see this guest's screen and use its keyboard and mouse while it runs from disk. Off unless you turn it on here. Guided setup and live ISO sessions never listen."),
         );
         ui.add_space(8.);
         ui.horizontal(|ui| {
             Icon::new(IconId::new("warning").into()).show(ui);
-            Text::new("This is weakly protected").role(TypeRole::Title).show(ui);
+            Text::new(boxcraft_i18n::tr("This is weakly protected")).role(TypeRole::Title).show(ui);
         });
-        Text::new("VNC's password check is old and weak: only 8 characters count, a recorded sign-in can be cracked offline and nothing slows down guessing. The screen, keystrokes and pointer travel unencrypted. Keep the address 127.0.0.1, which only programs on this computer can reach, and connect from another computer through an SSH tunnel, for example ssh -L 5901:127.0.0.1:5901 you@this-computer.").show(ui);
+        Text::new(boxcraft_i18n::tr("VNC's password check is old and weak: only 8 characters count, a recorded sign-in can be cracked offline and nothing slows down guessing. The screen, keystrokes and pointer travel unencrypted. Keep the address 127.0.0.1, which only programs on this computer can reach, and connect from another computer through an SSH tunnel, for example ssh -L 5901:127.0.0.1:5901 you@this-computer.")).show(ui);
         ui.add_space(8.);
         if self.at_start {
-            Text::new("This machine's remote display is saved. Enter the password to open it for this session, or continue without it and nothing will listen.").show(ui);
+            Text::new(boxcraft_i18n::tr("This machine's remote display is saved. Enter the password to open it for this session, or continue without it and nothing will listen.")).show(ui);
         }
         match (&self.listening, self.running) {
             (Some(address), _) => {
-                Text::new(format!("Listening on {address} now. Applying a change disconnects its clients.")).show(ui)
+                Text::new(boxcraft_i18n::tf!("Listening on {address} now. Applying a change disconnects its clients.", "现在正在监听 {address}。应用更改会断开其客户端连接。")).show(ui)
             }
-            (None, true) => Text::new("Not listening.").show(ui),
+            (None, true) => Text::new(boxcraft_i18n::tr("Not listening.")).show(ui),
             (None, false) => Text::new(
-                "The machine is off. After the next start from disk BoxCraft asks for the password, and nothing listens before you give it.",
+                boxcraft_i18n::tr("The machine is off. After the next start from disk BoxCraft asks for the password, and nothing listens before you give it."),
             )
             .show(ui),
         };
         ui.add_space(12.);
-        section(ui, "Listener");
-        crate::install::field(ui, "Port", &mut self.port, "1024 to 65535", false);
-        crate::install::field(ui, "Address", &mut self.address, "127.0.0.1", false);
+        section(ui, boxcraft_i18n::tr("Listener"));
+        crate::install::field(ui, "Port", &mut self.port, boxcraft_i18n::tr("1024 to 65535"), false);
+        crate::install::field(ui, boxcraft_i18n::tr("Address"), &mut self.address, "127.0.0.1", false);
         if self.address() != Some(RemoteDisplay::LOOPBACK) {
             ui.horizontal(|ui| {
                 Icon::new(IconId::new("warning").into()).show(ui);
-                Text::new("Not this computer only").role(TypeRole::Title).show(ui);
+                Text::new(boxcraft_i18n::tr("Not this computer only")).role(TypeRole::Title).show(ui);
             });
-            Text::new("Every computer that can reach this address can watch the unencrypted traffic and try passwords for as long as the guest runs. BoxCraft does not check or change your firewall. BoxCraft asks for this agreement again each time it opens the listener.").show(ui);
+            Text::new(boxcraft_i18n::tr("Every computer that can reach this address can watch the unencrypted traffic and try passwords for as long as the guest runs. BoxCraft does not check or change your firewall. BoxCraft asks for this agreement again each time it opens the listener.")).show(ui);
             Checkbox::new(Bind::bound(&mut self.expose))
-                .label("Let other computers reach this guest's screen and keyboard at this address")
+                .label(boxcraft_i18n::tr("Let other computers reach this guest's screen and keyboard at this address"))
                 .show(ui);
         } else {
             self.expose = false;
         }
         if self.running {
-            crate::install::field(ui, "Password", &mut self.password, "Exactly 8 letters, digits or symbols", true);
-            caption(ui, "Never saved. BoxCraft asks for it again after each start. Use one you use nowhere else.");
+            crate::install::field(ui, boxcraft_i18n::tr("Password"), &mut self.password, boxcraft_i18n::tr("Exactly 8 letters, digits or symbols"), true);
+            caption(ui, boxcraft_i18n::tr("Never saved. BoxCraft asks for it again after each start. Use one you use nowhere else."));
         }
         Divider::horizontal().show(ui);
         if !self.error.is_empty() {
@@ -116,9 +116,9 @@ impl Page {
         let mut result = Response::None;
         ui.horizontal_wrapped(|ui| {
             let label = match (self.running, self.listening.is_some()) {
-                (false, _) => "Save",
-                (true, false) => "Turn on",
-                (true, true) => "Apply",
+                (false, _) => boxcraft_i18n::tr("Save"),
+                (true, false) => boxcraft_i18n::tr("Turn on"),
+                (true, true) => boxcraft_i18n::tr("Apply"),
             };
             if action(ui, label, "check", Variant::PRIMARY) {
                 match self.read() {
@@ -133,12 +133,12 @@ impl Page {
                 }
             }
             if (machine.config.remote_display.is_some() || self.listening.is_some())
-                && action(ui, "Turn off", "x_circle", Variant::SECONDARY)
+                && action(ui, boxcraft_i18n::tr("Turn off"), "x_circle", Variant::SECONDARY)
             {
                 result = Response::RemoteDisplay(Action::Off);
             }
             let back =
-                if self.at_start { Button::new("Continue without it").show(ui).clicked() } else { super::cancel(ui) };
+                if self.at_start { Button::new(boxcraft_i18n::tr("Continue without it")).show(ui).clicked() } else { super::cancel(ui) };
             if back {
                 result = Response::Back;
             }
