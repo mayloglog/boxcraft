@@ -1,7 +1,7 @@
 //! Local stdio MCP server. Only the launching user can select the library or enable writes.
-use std::cell::RefCell;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use boxcraft_engine::{
     Control, Definition, Frame, Host, LiveSession, MachineId, Manager, SnapshotAction, catalog, plan_install,
@@ -25,6 +25,65 @@ enum Output {
     Frame(Frame),
 }
 
+#[derive(Clone, Default)]
+struct SessionCleanup {
+    library: Option<PathBuf>,
+    downloads: Arc<download::Downloads>,
+    /// Live guests are children of this process and end with it, as they end with `boxcraft-cli live`.
+    lives: Arc<Mutex<Vec<(MachineId, LiveSession)>>>,
+}
+
+impl SessionCleanup {
+    fn new(library: Option<PathBuf>) -> Self {
+        Self { library, downloads: Default::default(), lives: Default::default() }
+    }
+
+    fn take_lives(&self) -> Vec<(MachineId, LiveSession)> {
+        std::mem::take(&mut *self.lives.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+}
+
+#[cfg(unix)]
+struct TerminationGuard {
+    handle: signal_hook::iterator::Handle,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl TerminationGuard {
+    fn install(cleanup: SessionCleanup) -> io::Result<Self> {
+        Self::install_with(cleanup, |sig| std::process::exit(128 + sig))
+    }
+
+    fn install_with(cleanup: SessionCleanup, on_exit: impl FnOnce(i32) + Send + 'static) -> io::Result<Self> {
+        use signal_hook::consts::signal::{SIGINT, SIGTERM};
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT])?;
+        let handle = signals.handle();
+        let worker = std::thread::Builder::new().name("mcp-signal".into()).spawn(move || {
+            if let Some(sig) = signals.forever().next() {
+                finish_on_signal(&cleanup, sig, on_exit);
+            }
+        })?;
+        Ok(Self { handle, worker: Some(worker) })
+    }
+}
+
+#[cfg(unix)]
+fn finish_on_signal(cleanup: &SessionCleanup, sig: i32, on_exit: impl FnOnce(i32)) {
+    cleanup.finish();
+    on_exit(sig);
+}
+
+#[cfg(unix)]
+impl Drop for TerminationGuard {
+    fn drop(&mut self) {
+        self.handle.close();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 struct LibraryTools {
     library: Option<PathBuf>,
     machine: Option<MachineId>,
@@ -34,9 +93,7 @@ struct LibraryTools {
     guest_agent: Scope,
     /// The only host folders a tool argument may name a file in.
     roots: Roots,
-    downloads: download::Downloads,
-    /// Live guests are children of this process and end with it, as they end with `boxcraft-cli live`.
-    lives: RefCell<Vec<(MachineId, LiveSession)>>,
+    cleanup: SessionCleanup,
 }
 
 /// What the launching user grants one MCP session.
@@ -88,6 +145,8 @@ pub fn serve(session: Session) -> Result<(), String> {
     })?;
     let mut tools = LibraryTools::new(library, machine, allow_write, allow_capture, input, roots);
     tools.guest_agent = guest_agent;
+    #[cfg(unix)]
+    let _termination = TerminationGuard::install(tools.cleanup.clone()).map_err(|error| error.to_string())?;
     tools.run(io::stdin().lock(), io::stdout().lock()).map_err(|error| error.to_string())
 }
 
@@ -116,17 +175,8 @@ impl LibraryTools {
         input: Scope,
         roots: Roots,
     ) -> Self {
-        Self {
-            library,
-            machine,
-            allow_write,
-            allow_capture,
-            input,
-            guest_agent: Scope::Off,
-            roots,
-            downloads: Default::default(),
-            lives: Default::default(),
-        }
+        let cleanup = SessionCleanup::new(library.clone());
+        Self { library, machine, allow_write, allow_capture, input, guest_agent: Scope::Off, roots, cleanup }
     }
 
     /// Input reaches a guest only under a grant that names its scope, checked again at every call.
@@ -165,14 +215,16 @@ impl LibraryTools {
                 output.flush()?;
             }
         }
-        server.tools().finish();
+        server.tools().cleanup.finish();
         Ok(())
     }
+}
 
+impl SessionCleanup {
     /// End what lives only as long as the session: downloads, which leave no partial file, and live guests.
     fn finish(&self) {
         self.downloads.cancel();
-        for (id, mut session) in self.lives.take() {
+        for (id, mut session) in self.take_lives() {
             if matches!(session.try_wait(), Ok(None)) {
                 let _ = session.force_stop();
                 for _ in 0..100 {
@@ -187,7 +239,9 @@ impl LibraryTools {
             }
         }
     }
+}
 
+impl LibraryTools {
     fn inventory(&self) -> Result<Value, String> {
         let manager = Manager::open(self.library.clone()).map_err(|error| error.to_string())?;
         let machines: Vec<_> = manager
@@ -234,7 +288,11 @@ impl LibraryTools {
         let data = match name {
             "host_capabilities" => json!(Host::probe()),
             "list_bridges" => json!(boxcraft_engine::bridging()),
-            "plan_installer" => json!(plan_install(&file("iso", Access::Read)?)?),
+            "plan_installer" => {
+                let iso = file("iso", Access::Read)?;
+                let plan = plan_install(&iso)?;
+                boxcraft_engine::installer_plan_report(&iso, plan)
+            }
             "machine_log" => {
                 let id = id()?;
                 let log = open()?.launch_log(id)?;
@@ -285,8 +343,10 @@ impl LibraryTools {
             }
             "get_machine" => json!(open()?.get(id()?)?),
             "machine_activity" => {
+                let manager = open()?;
                 let id = id()?;
-                json!({"id":id,"activity":open()?.activity(id)?})
+                manager.get(id)?;
+                json!({"id":id,"activity":manager.activity(id)?})
             }
             "machine_status" => {
                 let manager = open()?;
@@ -684,6 +744,7 @@ impl LibraryTools {
                     return Err("disposable cannot be combined with installer".into());
                 }
                 let manager = open()?;
+                manager.get(id)?;
                 // A suspended machine does not boot: its saved memory is loaded, as the CLI reports it.
                 let boot = match (disposable, manager.is_suspended(id), &installer) {
                     (true, ..) => "disposable",
@@ -700,9 +761,8 @@ impl LibraryTools {
                 if disposable {
                     result["disposable"] = json!(true);
                 }
-                if let Some(notice) = session.notice() {
-                    result["notice"] = json!(notice);
-                }
+                let win_notice = windows_qemu_session_notice(cfg!(target_os = "windows"), manager.disk_engine(id));
+                attach_start_notices(&mut result, session.notice(), win_notice);
                 result
             }
             "start_live" => {
@@ -715,9 +775,10 @@ impl LibraryTools {
                 // A headless QEMU guest answers by machine ID. A host that has only its provider's own
                 // console window for a live guest gives this session nothing to see or press.
                 let reachable = manager.is_running(id);
-                let mut lives = self.lives.borrow_mut();
+                let mut lives = self.cleanup.lives.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 lives.retain_mut(|(_, session)| matches!(session.try_wait(), Ok(None)));
                 lives.push((id, session));
+                drop(lives);
                 let mut started = json!({"id":id, "requested":"live", "ends_with_session":true, "reachable":reachable});
                 if !reachable {
                     started["note"] = json!(
@@ -732,14 +793,16 @@ impl LibraryTools {
                     Value::Null => self.roots.write().first().cloned().ok_or("No write root was given")?,
                     _ => file("directory", Access::Write)?,
                 };
-                self.downloads.follow(image, &directory)?
+                self.cleanup.downloads.follow(image, &directory)?
             }
             "power" => {
                 let id = id()?;
                 let control = match args["action"].as_str() {
                     // Not a console control: QEMU saves the guest's memory and then stops.
                     Some("suspend") => {
-                        open()?.suspend(id)?;
+                        let manager = open()?;
+                        manager.get(id)?;
+                        manager.suspend(id)?;
                         return Ok(Output::Json(json!({"id":id, "requested":"suspend"})));
                     }
                     Some("pause") => Control::Pause,
@@ -755,6 +818,7 @@ impl LibraryTools {
                     _ => return Err("Unknown power action".into()),
                 };
                 let manager = open()?;
+                manager.get(id)?;
                 manager.control(id, control.clone())?;
                 let mut done = json!({"id":id, "requested":args["action"]});
                 // A paused guest's clock stood still. Say whether it was corrected, as `power resume` does.
@@ -847,6 +911,57 @@ fn install(
         done["virtio_drivers"] = json!(started.virtio_drivers);
     }
     Ok(done)
+}
+
+fn windows_qemu_session_notice(is_windows: bool, engine: Option<boxcraft_engine::DiskEngine>) -> Option<&'static str> {
+    (is_windows && engine == Some(boxcraft_engine::DiskEngine::Qemu)).then_some(
+        "On Windows, QEMU guests stop when the MCP or REST server ends. Shut the guest down before stopping the server.",
+    )
+}
+
+fn attach_start_notices(result: &mut Value, session_notice: Option<&str>, windows_qemu_notice: Option<&str>) {
+    if windows_qemu_notice.is_some() {
+        result["ends_with_session"] = json!(true);
+    }
+    let combined = match (session_notice, windows_qemu_notice) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (Some(a), None) => Some(a.to_owned()),
+        (None, Some(b)) => Some(b.to_owned()),
+        (None, None) => None,
+    };
+    if let Some(notice) = combined {
+        result["notice"] = json!(notice);
+    }
+}
+
+#[test]
+fn start_machine_reports_windows_qemu_session_lifetime_and_merges_notices() {
+    use boxcraft_engine::DiskEngine;
+    assert!(windows_qemu_session_notice(true, Some(DiskEngine::Qemu)).is_some());
+    assert!(windows_qemu_session_notice(true, Some(DiskEngine::HyperV)).is_none());
+    assert!(windows_qemu_session_notice(false, Some(DiskEngine::Qemu)).is_none());
+    assert!(windows_qemu_session_notice(true, None).is_none());
+
+    let mut plain = json!({"id": "1", "requested": "start"});
+    attach_start_notices(&mut plain, None, None);
+    assert!(plain.get("ends_with_session").is_none() && plain.get("notice").is_none());
+
+    let mut win_only = json!({"id": "1", "requested": "start"});
+    let win_msg = windows_qemu_session_notice(true, Some(DiskEngine::Qemu));
+    attach_start_notices(&mut win_only, None, win_msg);
+    assert_eq!(win_only["ends_with_session"], json!(true));
+    assert!(win_only["notice"].as_str().unwrap().contains("Windows"));
+
+    let mut both = json!({"id": "1", "requested": "start"});
+    attach_start_notices(&mut both, Some("NAT note."), win_msg);
+    assert_eq!(both["ends_with_session"], json!(true));
+    let merged = both["notice"].as_str().unwrap();
+    assert!(merged.contains("NAT note.") && merged.contains("Windows"), "{merged}");
+
+    let mut session_only = json!({"id": "1", "requested": "start"});
+    attach_start_notices(&mut session_only, Some("DNS note."), None);
+    assert!(session_only.get("ends_with_session").is_none());
+    assert_eq!(session_only["notice"], json!("DNS note."));
 }
 
 fn installers() -> Value {

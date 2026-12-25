@@ -10,7 +10,7 @@ mod existing;
 mod export;
 mod guest_tools;
 pub mod install;
-pub use existing::{Existing, ExistingKind, import_check, import_notes, inspect_existing};
+pub use existing::{Existing, ExistingKind, import_check, import_notes, import_notes_with_vars, inspect_existing};
 pub use export::{
     ApplianceExport, ArchiveExportOptions, ArchiveSummary, ExportOptions, Exported, TPM_LOSS, archive_export_notes,
     export_notes, inspect_archive, is_archive_path, uefi_variables_note,
@@ -89,7 +89,7 @@ impl DriverDisc {
         }
     }
 }
-pub use setup::{SetupPlan, plan_install, plan_install_with};
+pub use setup::{SetupPlan, installer_plan_report, plan_install, plan_install_with};
 use std::path::{Path, PathBuf};
 pub use storage::{
     DiskRemoval, EngineChoice, EngineOffer, KeptDisk, RestoredDisk, disk_engines, keep_hyperv_disks, name_taken,
@@ -175,6 +175,7 @@ pub fn running_changes(saved: &Definition, edited: &Definition) -> Definition {
         autostart: edited.autostart,
         keep_running_on_close: edited.keep_running_on_close,
         host_sleep: edited.host_sleep,
+        idle_pause_minutes: edited.idle_pause_minutes,
         ..saved.clone()
     }
 }
@@ -244,24 +245,29 @@ impl Manager {
         Ok(id)
     }
 
-    pub fn update(&mut self, id: MachineId, config: Definition) -> Result<(), Error> {
-        let mut next = self.library.clone();
-        let current = self.get(id)?;
-        firmware_change(Some(&current.config), &config).map_err(boxcraft_io::Error::from)?;
-        if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
-            return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
-        }
-        if let Some((_, why)) = self.unstartable(Some(id), Some(&current.config), &config) {
+    pub(crate) fn check_update(&self, id: MachineId, current: &Definition, config: &Definition) -> Result<(), Error> {
+        firmware_change(Some(current), config).map_err(boxcraft_io::Error::from)?;
+        if let Some((_, why)) = self.unstartable(Some(id), Some(current), config) {
             return Err(Error::Host(why));
         }
         // A machine saved on a bigger computer keeps its count through other edits and is refused at start.
-        if current.config.cpus != config.cpus {
-            boxcraft_host::cpus_fit(&config).map_err(Error::Host)?;
+        if current.cpus != config.cpus {
+            boxcraft_host::cpus_fit(config).map_err(Error::Host)?;
         }
         // A machine saved on a bigger computer keeps its memory through other edits and is refused at start.
-        if current.config.memory_mib != config.memory_mib {
-            boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
+        if current.memory_mib != config.memory_mib {
+            boxcraft_host::memory_exists(config).map_err(Error::Host)?;
         }
+        Ok(())
+    }
+
+    pub fn update(&mut self, id: MachineId, config: Definition) -> Result<(), Error> {
+        let mut next = self.library.clone();
+        let current = self.get(id)?;
+        if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
+            return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        self.check_update(id, &current.config, &config)?;
         let _lease = if only_running_changes(&current.config, &config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
         machine.config = config;

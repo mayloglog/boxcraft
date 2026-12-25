@@ -2,7 +2,7 @@
 //! (<https://www.qemu.org/docs/master/interop/qcow2.html>). Reads uncompressed and deflate-compressed
 //! standalone images in process without invoking external tools or opening backing/external files.
 use super::Error;
-use super::raw::MAX_DISK;
+use super::raw::{MAX_DISK, TOO_LARGE};
 use flate2::read::DeflateDecoder;
 use std::collections::HashSet;
 use std::fs::File;
@@ -136,8 +136,11 @@ impl<R: Read + Seek> Decoder<R> {
         }
         let cluster_size = 1u64 << cluster_bits;
         let virtual_size = be_u64(&h2, 24);
-        if virtual_size == 0 || virtual_size > MAX_DISK || !virtual_size.is_multiple_of(512) {
+        if virtual_size == 0 || !virtual_size.is_multiple_of(512) {
             return Err(BAD);
+        }
+        if virtual_size > MAX_DISK {
+            return Err(TOO_LARGE);
         }
         let crypt_method = be_u32(&h2, 32);
         if crypt_method != 0 {
@@ -691,5 +694,18 @@ mod tests {
         ) {
             let _ = Decoder::open(Cursor::new(&bytes), bytes.len() as u64);
         }
+    }
+
+    #[test]
+    fn oversized_qcow2_names_the_128_gib_limit_while_corrupt_headers_stay_malformed() {
+        let mut oversized = build_qcow2(3, 16, 65536, &[]);
+        oversized[24..32].copy_from_slice(&(MAX_DISK + 1024 * 1024 * 1024).to_be_bytes());
+        let err = Decoder::open(Cursor::new(&oversized), oversized.len() as u64).err().unwrap().to_string();
+        assert!(err.contains("128 GiB"), "{err}");
+
+        let mut bad_version = build_qcow2(3, 16, 65536, &[]);
+        bad_version[4..8].copy_from_slice(&1u32.to_be_bytes());
+        let err = Decoder::open(Cursor::new(&bad_version), bad_version.len() as u64).err().unwrap().to_string();
+        assert!(err.contains("Malformed"), "{err}");
     }
 }

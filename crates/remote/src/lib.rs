@@ -638,7 +638,7 @@ pub fn available_controls(
         return &[];
     }
     match state {
-        Some("off") | Some("suspended") if capabilities.start_from_disk && has_disk => &[Start],
+        Some("off") | Some("interrupted") | Some("suspended") if capabilities.start_from_disk && has_disk => &[Start],
         Some("running") => &[Pause, Shutdown],
         Some("paused") => &[Resume],
         _ => &[],
@@ -863,8 +863,11 @@ mod tests {
 
         let rw = Capabilities { managed_state: true, start_from_disk: true, power: true, ..Capabilities::default() };
         assert_eq!(available_controls(&rw, Some("off"), true), &[RemoteControl::Start]);
+        assert_eq!(available_controls(&rw, Some("interrupted"), true), &[RemoteControl::Start]);
         assert_eq!(available_controls(&rw, Some("suspended"), true), &[RemoteControl::Start]);
         assert!(available_controls(&rw, Some("off"), false).is_empty());
+        assert!(available_controls(&rw, Some("interrupted"), false).is_empty());
+        assert!(available_controls(&ro, Some("interrupted"), true).is_empty());
         assert_eq!(available_controls(&rw, Some("running"), true), &[RemoteControl::Pause, RemoteControl::Shutdown]);
         assert_eq!(available_controls(&rw, Some("paused"), true), &[RemoteControl::Resume]);
         assert!(available_controls(&rw, None, true).is_empty());

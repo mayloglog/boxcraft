@@ -142,6 +142,16 @@ impl Here {
 }
 
 /// What a QEMU guest of this machine does with the setting `key`, asked of the code that builds QEMU's arguments.
+fn nested_here(nested_supported: bool, requested: Option<bool>) -> Here {
+    if nested_supported {
+        Here::Used
+    } else if requested == Some(true) {
+        Here::Refused
+    } else {
+        Here::Unused
+    }
+}
+
 #[cfg(qemu_host)]
 fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
     use boxcraft_host::managed::{DiskBus, LinuxOnly, network_card, processor_read};
@@ -165,6 +175,8 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         "config.disk_controller" => return given(DiskBus::of(c).label(), c.disk_controller.label()),
         "config.network_card" => return given(network_card(c).1, c.network_card.label()),
         _ if linux => return Here::Used,
+        "config.display" if c.display.is_3d() => return Here::Refused,
+        "config.network" if c.network == boxcraft_model::Network::Bridged => return Here::Refused,
         _ => {}
     }
     let holds = |feature: &&LinuxOnly| {
@@ -180,9 +192,11 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         };
     }
     let (model, nested, sockets) = processor_read(c);
+    if key == "config.processor.nested" {
+        return nested_here(nested, c.processor.nested);
+    }
     let unused = match key {
         "config.processor.model" => !model,
-        "config.processor.nested" => !nested,
         "config.processor.sockets" | "config.processor.threads" => !sockets,
         // The desktop starts marked machines on Linux only.
         "config.autostart" => true,
@@ -443,6 +457,18 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Pause pauses this running guest when `boxcraft-cli host-sleep prepare` runs and resumes it on `host-sleep resume`. Never forces power off.",
             General,
             true,
+        ),
+        row(
+            "config.idle_pause_minutes",
+            "Pause when idle",
+            match c.idle_pause_minutes {
+                None => "Off".into(),
+                Some(1) => "1 minute".into(),
+                Some(m) => format!("{m} minutes"),
+            },
+            "Pauses a running persistent guest in the desktop after this much console inactivity and wakes it automatically on use. Off by default and never forces power off.",
+            General,
+            false,
         ),
         row(
             "config.clock",
@@ -854,8 +880,11 @@ mod tests {
             "processor": {"sockets": 2, "threads": 2, "nested": true, "model": "baseline"}, "cpu_priority": "low", "cpu_affinity": [0, 1], "sound": true, "balloon": true,
             "overcommit": true, "network_delay_ms": 20, "remote_display": {"port": 5901, "address": "0.0.0.0"},
             "notes": "n", "group": "g", "favorite": true, "autostart": true, "clock": "local",
-            "keep_running_on_close": true, "host_sleep": "pause", "network_card": "pcnet", "guest_agent": false, "network": "nat",
+            "keep_running_on_close": true, "host_sleep": "pause", "idle_pause_minutes": 15, "network_card": "pcnet", "guest_agent": false, "network": "nat",
         }));
+        let one_min = machine(json!({"idle_pause_minutes": 1}));
+        let one_row = describe(&one_min).into_iter().find(|r| r.key == "config.idle_pause_minutes").unwrap();
+        assert_eq!(one_row.value, "1 minute");
         let plain = machine(json!({}));
         let (full_rows, plain_rows) = (describe(&full), describe(&plain));
         let mut paths = Vec::new();
@@ -942,9 +971,30 @@ mod tests {
             // The clipboard members belong to the one feature, which a Mac's QEMU also gives.
             let clipboard = if cfg!(target_os = "macos") { Here::Used } else { Here::Refused };
             assert_eq!(here(&shared, Runner::Qemu, "config.clipboard.to_host"), clipboard);
-            // NAT is read. Only the Internal network is missing.
+            // NAT is read. Internal and Bridged are refused on non-Linux QEMU hosts.
             assert_eq!(here(&pc, Runner::Qemu, "config.network"), Here::Used);
             assert_eq!(here(&machine(json!({"network": "internal"})), Runner::Qemu, "config.network"), Here::Refused);
+            assert_eq!(
+                here(&machine(json!({"network": "bridged", "bridge": "en0"})), Runner::Qemu, "config.network"),
+                Here::Refused
+            );
+        }
+        // On non-Linux QEMU runners, 3D display adapters, Bridged networking, and exposed nested virtualization
+        // are refused at start and must be reported as refused regardless of the test host OS.
+        #[cfg(qemu_host)]
+        {
+            assert_eq!(qemu_reads(&machine(json!({"display": "virgl"})), false, "config.display"), Here::Refused);
+            assert_eq!(qemu_reads(&machine(json!({"display": "venus"})), false, "config.display"), Here::Refused);
+            assert_eq!(qemu_reads(&machine(json!({"display": "virtio"})), false, "config.display"), Here::Used);
+            assert_eq!(
+                qemu_reads(&machine(json!({"network": "bridged", "bridge": "en0"})), false, "config.network"),
+                Here::Refused
+            );
+            assert_eq!(nested_here(false, Some(true)), Here::Refused);
+            assert_eq!(nested_here(false, Some(false)), Here::Unused);
+            assert_eq!(nested_here(false, None), Here::Unused);
+            assert_eq!(nested_here(true, Some(true)), Here::Used);
+            assert_eq!(nested_here(true, None), Here::Used);
         }
         assert!(Here::Refused.note().is_some() && Here::Instead("x").note().is_some() && Here::Used.note().is_none());
     }

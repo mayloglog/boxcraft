@@ -268,11 +268,22 @@ fn the_autostart_line_names_what_started_and_every_failure() {
     );
 }
 
-/// Install the Craft host with the active locale so `craft-ui` word sets and library widgets
-/// resolve their text from the same catalog as BoxCraft's own `tr()`.
 pub(crate) fn install_host(ctx: &Context) {
     let app = craft_host::AppInfo { id: "boxcraft", name: "BoxCraft", version: env!("CARGO_PKG_VERSION") };
     craft_host::Host::builder(app).i18n(boxcraft_i18n::craft_i18n()).lang(boxcraft_i18n::craft_lang()).install(ctx);
+}
+
+fn should_sample_console_exposure(persistent_host: bool, apple_managed_host: bool, persistent_session: bool) -> bool {
+    (persistent_host || apple_managed_host) && persistent_session
+}
+
+#[test]
+fn console_exposure_sampling_runs_on_linux_and_apple_silicon_persistent_sessions() {
+    assert!(should_sample_console_exposure(true, false, true));
+    assert!(should_sample_console_exposure(false, true, true));
+    assert!(!should_sample_console_exposure(false, false, true));
+    assert!(!should_sample_console_exposure(true, false, false));
+    assert!(!should_sample_console_exposure(false, true, false));
 }
 
 impl Desktop {
@@ -883,7 +894,6 @@ impl Desktop {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));
             }
             // An attached disk's variables file belongs to its firmware build. Changing that is its own step.
-            let mut secure_boot = None;
             if editor.fixed_disk && config.secure_boot != secure {
                 if !editor.replace_variables {
                     return Err(editor::Refused {
@@ -891,11 +901,9 @@ impl Desktop {
                         field: Some(editor::Field::SecureBoot),
                     });
                 }
-                secure_boot = Some(std::mem::replace(&mut config.secure_boot, secure));
-            }
-            self.manager.update(id, config)?;
-            if let Some(mode) = secure_boot {
-                self.manager.set_secure_boot(id, mode, true)?;
+                self.manager.update_with_secure_boot(id, config, true)?;
+            } else {
+                self.manager.update(id, config)?;
             }
             id
         } else {
@@ -1416,7 +1424,7 @@ impl Desktop {
         if let Some(running) = &mut self.session
             && running.visible
         {
-            if PERSISTENT_HOST && running.session.persistent() {
+            if should_sample_console_exposure(PERSISTENT_HOST, APPLE_MANAGED_HOST, running.session.persistent()) {
                 // Keep sampling while the console shows, so its status line can say when the guest is exposed.
                 let sample = running.meter.sample(ui.ctx(), &self.manager, running.id);
                 running.exposed = sample.and_then(|sample| sample.remote_display.clone());

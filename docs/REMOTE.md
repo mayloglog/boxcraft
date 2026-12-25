@@ -125,7 +125,9 @@ boxcraft-server grant fingerprint --grants-file /private/path/grants.json
 - **Expiration and live revocation.** Grants default to a 1-hour lifetime (`--ttl-seconds`
   from 60 seconds up to 30 days). The HTTP server checks the grants store live on each
   request, so newly created and revoked grants take effect immediately without restarting
-  `boxcraft-server web`.
+  `boxcraft-server web`. Expired and revoked grant records are automatically pruned when
+  issuing a new grant or redeeming a pairing code reaches the store's capacity, preserving
+  the host fingerprint.
 - **Host identity fingerprint.** Each grants store carries a stable `sha256:...` host
   fingerprint printed by `boxcraft-server web` and `boxcraft-server grant fingerprint`,
   and returned on authenticated RPC responses via `X-BoxCraft-Host-Fingerprint` (exposed

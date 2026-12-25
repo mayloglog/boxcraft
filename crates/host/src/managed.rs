@@ -731,6 +731,9 @@ impl Instance {
             }
         };
         execute(&mut stream, value).map_err(channel)?;
+        if matches!(action, Control::Eject) {
+            suspend::block(&self.dir, suspend::OPTICAL_EJECTED);
+        }
         if matches!(action, Control::Shutdown | Control::Reset | Control::PowerOff) {
             log::record(&self.dir, &[], &format!("{action:?} requested."));
         }
@@ -3974,7 +3977,11 @@ pub fn check(plan: &Boot<'_>) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         unavailable_here(plan, &run)?;
     }
-    command(plan, &run).map(drop)
+    command(plan, &run)?;
+    if run.network && matches!(plan.config.network, Network::Nat | Network::HostOnly) {
+        check_forward_ports(plan.forwards)?;
+    }
+    Ok(())
 }
 
 /// The session `plan` would start, without a token of its own.
@@ -4597,15 +4604,16 @@ pub(crate) fn headless(
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, crate::windows::CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|e| format!("Cannot start QEMU. Install qemu-system-x86_64 ({e})"))?;
-    // Like a Linux child, QEMU ends with this process, however this process ends.
+    // On Windows, a job object ends QEMU with this process; on Unix, the caller stops it on exit or signal.
     #[cfg(windows)]
     if let Err(e) = crate::windows::job(&child).map(std::mem::forget) {
         let _ = child.kill();
         return Err(format!("Cannot tie QEMU to this process ({e})"));
     }
-    // Hold the startup lease until the pid file names this QEMU, so a second start cannot replace its sockets.
+    // Hold the startup lease until the pid file names this QEMU and its display socket answers,
+    // so a second start cannot replace its sockets and an immediate display call does not race startup.
     for _ in 0..500 {
-        if run.running() {
+        if live_startup_ready(&run) {
             break;
         }
         if let Some(status) = child.try_wait().map_err(text)? {
@@ -4616,6 +4624,30 @@ pub(crate) fn headless(
     let mut session = LiveSession::local(child, None);
     session.emulated = emulated;
     Ok(session)
+}
+
+fn live_startup_ready(run: &Instance) -> bool {
+    run.running() && socket(&run.dir, "display").is_ok()
+}
+
+#[test]
+fn live_startup_ready_requires_both_running_process_and_answering_display_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = Instance {
+        dir: dir.path().to_path_buf(),
+        token: MachineId::new_v4(),
+        id: MachineId::new_v4(),
+        guided: false,
+        optical: false,
+        floppy: false,
+        network: false,
+        clipboard: Default::default(),
+        live: true,
+        disposable: false,
+        emulated: false,
+        balloon: false,
+    };
+    assert!(!live_startup_ready(&run));
 }
 
 #[test]
@@ -4670,17 +4702,60 @@ fn nat(forwards: &[Forward], host_only: bool) -> Result<String, String> {
     Ok(options)
 }
 
+fn port_in_use_message(rule: &Forward) -> String {
+    let protocol = rule.protocol.to_string().to_uppercase();
+    boxcraft_i18n::tf!(
+        "{protocol} port {} on this computer is already in use, by another program or another guest, so the machine was not started. Stop what uses it, or choose another host port for the rule to guest port {} in Port forwarding.",
+        "{protocol} 端口 {} 已在本机被其他程序或其他客户机占用，因此虚拟机未能启动。请停止占用者，或在「端口转发」中为该规则选择另一个主机端口以映射到客户机端口 {}。",
+        rule.host_port, rule.guest_port
+    )
+}
+
+/// Probe whether any configured loopback forward port is already occupied before automatic snapshots run.
+fn check_forward_ports(forwards: &[Forward]) -> Result<(), String> {
+    use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    for rule in forwards {
+        let addr = (Ipv4Addr::LOCALHOST, rule.host_port);
+        let bound = match rule.protocol {
+            boxcraft_model::Transport::Tcp => TcpListener::bind(addr).map(drop),
+            boxcraft_model::Transport::Udp => UdpSocket::bind(addr).map(drop),
+        };
+        if let Err(err) = bound
+            && err.kind() == io::ErrorKind::AddrInUse
+        {
+            return Err(port_in_use_message(rule));
+        }
+    }
+    Ok(())
+}
+
 /// QEMU cannot listen on a forwarded host port that another program, or another guest, already has.
 fn taken_port(error: &str, forwards: &[Forward]) -> Option<String> {
     let rule = forwards.iter().find(|rule| {
         let hostfwd = format!("{}:127.0.0.1:{}-:{}", rule.protocol, rule.host_port, rule.guest_port);
         error.contains(&format!("Could not set up host forwarding rule '{hostfwd}'"))
     })?;
-    let protocol = rule.protocol.to_string().to_uppercase();
-    Some(format!(
-        "{protocol} port {} on this computer is already in use, by another program or another guest, so the machine was not started. Stop what uses it, or choose another host port for the rule to guest port {} in Port forwarding.",
-        rule.host_port, rule.guest_port
-    ))
+    Some(port_in_use_message(rule))
+}
+
+#[test]
+fn check_forward_ports_rejects_busy_tcp_and_udp_loopback_ports() {
+    use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let tcp_port = tcp.local_addr().unwrap().port();
+    let tcp_rule = Forward { protocol: boxcraft_model::Transport::Tcp, host_port: tcp_port, guest_port: 22 };
+    let err = check_forward_ports(&[tcp_rule]).unwrap_err();
+    assert!(err.contains(&format!("TCP port {tcp_port}")) && err.contains("already in use"), "{err}");
+    drop(tcp);
+    check_forward_ports(&[tcp_rule]).unwrap();
+
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let udp_port = udp.local_addr().unwrap().port();
+    let udp_rule = Forward { protocol: boxcraft_model::Transport::Udp, host_port: udp_port, guest_port: 53 };
+    let err = check_forward_ports(&[udp_rule]).unwrap_err();
+    assert!(err.contains(&format!("UDP port {udp_port}")) && err.contains("already in use"), "{err}");
+    drop(udp);
+    check_forward_ports(&[udp_rule]).unwrap();
 }
 
 /// Internal guests of one library exchange Ethernet frames over a multicast group joined on the

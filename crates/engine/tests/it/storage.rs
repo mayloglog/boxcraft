@@ -575,16 +575,34 @@ fn a_secure_boot_change_replaces_the_variables_file_only_when_confirmed_and_keep
     assert!(!owner.disk_dir(clone).unwrap().join("vars.fd.before-secure-boot").exists());
     drop(copy);
     // A snapshot keeps variables made for this build, so the build cannot change under it.
+    // A combined confirmed update must leave all other fields unchanged when Secure Boot is refused.
     owner.snapshot(id, "EFI", Create).unwrap();
     assert!(owner.set_secure_boot(id, SecureBoot::Off, true).unwrap_err().contains("snapshots"));
+    let combined_blocked = Definition {
+        name: "Blocked".into(),
+        notes: "Should not save".into(),
+        secure_boot: SecureBoot::Off,
+        ..owner.get(id).unwrap().config.clone()
+    };
+    assert!(owner.update_with_secure_boot(id, combined_blocked, true).unwrap_err().contains("snapshots"));
+    assert_eq!(owner.get(id).unwrap().config.name, "Source");
+    assert!(owner.get(id).unwrap().config.notes.is_empty());
+    assert_eq!(owner.get(id).unwrap().config.secure_boot, SecureBoot::Capable);
     owner.snapshot(id, "EFI", Delete).unwrap();
     // The sectors still export. The variables file is not part of a disk export.
     owner.export_disk(id, &tmp.path().join("out.vdi"), Default::default()).unwrap();
 
     // Encryption covers the disk image only, so the change works on an encrypted disk too. Changing back
-    // before a start brings the earlier file back.
+    // before a start brings the earlier file back, and combined edits commit atomically together.
     owner.set_disk_passphrase(id, None, Some("synthetic passphrase")).unwrap();
-    owner.set_secure_boot(id, SecureBoot::Off, true).unwrap();
+    let combined_ok = Definition {
+        notes: "Updated with Secure Boot".into(),
+        secure_boot: SecureBoot::Off,
+        ..owner.get(id).unwrap().config.clone()
+    };
+    owner.update_with_secure_boot(id, combined_ok, true).unwrap();
+    assert_eq!(owner.get(id).unwrap().config.notes, "Updated with Secure Boot");
+    assert_eq!(owner.get(id).unwrap().config.secure_boot, SecureBoot::Off);
     assert_eq!(fs::read(&vars).unwrap(), written);
     assert!(!kept.exists() && dir.join("vars.fd.without-keys").is_file());
     assert_eq!(owner.lease(id).unwrap().efi.unwrap().0, plain);
@@ -1128,6 +1146,96 @@ fn guided_windows_setup_takes_only_the_pinned_disc_or_a_matching_bundle() {
     let damaged = boxcraft_engine::DriverDisc::Bundled(bundle);
     let refused = owner.install_windows(id, &other, &answers, Some(&damaged)).err().unwrap();
     assert!(refused.contains("is missing"), "{refused}");
+    assert!(owner.get(id).unwrap().disk.is_none());
+}
+
+#[test]
+fn guided_windows_install_validates_answers_before_preparing_driver_disc() {
+    use boxcraft_engine::guided::Account;
+    use boxcraft_engine::install::{Refusal, Report, Request};
+
+    // Only Linux x86-64 and Apple silicon Macs run guided Windows setup.
+    if !cfg!(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
+    let mac = cfg!(target_os = "macos");
+    let id = owner
+        .create(Definition {
+            name: "Windows".into(),
+            guest: "Windows 11".into(),
+            architecture: if mac { Architecture::Aarch64 } else { Architecture::X86_64 },
+            firmware: if mac { Firmware::Uefi } else { Firmware::Bios },
+            cpus: 2,
+            memory_mib: 4096,
+            disk_gib: 64,
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Synthetic 48 KiB Windows ISO with volume label + El Torito boot catalog.
+    let iso = tmp.path().join("win.iso");
+    let mut image = vec![0u8; 24 * 2048];
+    let label: &[u8] = if mac { b"CCCOMA_A64FRE_EN-US_DV9" } else { b"CCCOMA_X64FRE_EN-US_DV9" };
+    let platform: u8 = if mac { 0xef } else { 0x00 };
+    image[16 * 2048..16 * 2048 + 7].copy_from_slice(b"\x01CD001\x01");
+    image[16 * 2048 + 40..16 * 2048 + 40 + label.len()].copy_from_slice(label);
+    image[17 * 2048..17 * 2048 + 30].copy_from_slice(b"\0CD001\x01EL TORITO SPECIFICATION");
+    image[17 * 2048 + 71] = 19;
+    let catalog = &mut image[19 * 2048..];
+    catalog[0] = 1;
+    catalog[1] = platform;
+    let sum = u16::from_le_bytes([1, platform]).wrapping_add(0xaa55);
+    catalog[28..30].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+    catalog[30..32].copy_from_slice(&[0x55, 0xaa]);
+    catalog[32] = 0x88;
+    catalog[38] = 4;
+    catalog[40] = 20;
+    std::fs::write(&iso, &image).unwrap();
+
+    // Corrupt driver disc in Media/ so reaching driver preparation fails deterministically without network access.
+    let media_dir = tmp.path().join("Media");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::write(media_dir.join(boxcraft_engine::catalog::virtio_win().filename), b"wrong").unwrap();
+
+    let run = |owner: &mut Manager, hostname: &str, product_key: Option<&str>| {
+        let mut prepared_drivers = false;
+        let result = owner.guided_install(
+            id,
+            &Request {
+                iso: &iso,
+                account: Account { user: "labuser", hostname, password: "Synthetic test 1!" },
+                online: false,
+                edition: None,
+                product_key,
+                accept_license: true,
+                unverified_media: true,
+                no_virtio_drivers: false,
+            },
+            &mut |event| {
+                if matches!(event, Report::PreparingDrivers) {
+                    prepared_drivers = true;
+                }
+                true
+            },
+        );
+        (prepared_drivers, result.err().expect("refused"))
+    };
+
+    // Long computer name and malformed product key must be refused before driver disc preparation.
+    let (prepared, err) = run(&mut owner, "sixteen-letters-x", None);
+    assert!(!prepared, "driver disc must not be prepared when computer name is invalid");
+    assert!(matches!(err, Refusal::Other(ref msg) if msg.contains("15 characters")), "{err:?}");
+
+    let (prepared, err) = run(&mut owner, "lab", Some("BAD"));
+    assert!(!prepared, "driver disc must not be prepared when product key is invalid");
+    assert!(matches!(err, Refusal::Other(ref msg) if msg.contains("product key")), "{err:?}");
+
+    // Control: valid answers reach driver disc preparation and report the corrupt Media file.
+    let (prepared, err) = run(&mut owner, "lab", None);
+    assert!(prepared, "valid answers should proceed to driver disc preparation");
+    assert!(matches!(err, Refusal::Other(ref msg) if msg.contains("VirtIO driver disc")), "{err:?}");
     assert!(owner.get(id).unwrap().disk.is_none());
 }
 

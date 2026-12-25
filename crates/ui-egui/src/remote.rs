@@ -544,8 +544,10 @@ impl Connected {
             return &[];
         }
         match checked.status.state.as_deref() {
-            // Starting a suspended guest resumes it.
-            Some("off" | "suspended") if checked.status.disk.is_some() && grants.start_from_disk => &[Start],
+            // Starting a suspended guest resumes it; an interrupted guest is stopped and can start again.
+            Some("off" | "interrupted" | "suspended") if checked.status.disk.is_some() && grants.start_from_disk => {
+                &[Start]
+            }
             Some("running") if grants.power => &[Pause, Shutdown],
             Some("paused") if grants.power => &[Resume],
             _ => &[],
@@ -833,6 +835,13 @@ mod tests {
             firmware: boxcraft_engine::Firmware::Uefi,
         });
         assert_eq!(host.controls(id, now), [Start]);
+        host.checked.as_mut().unwrap().status.state = Some("interrupted".into());
+        assert_eq!(host.controls(id, now), [Start], "interrupted machine with disk should offer Start");
+        host.report.operations.start_from_disk = false;
+        assert!(host.controls(id, now).is_empty(), "interrupted machine without start_from_disk grant");
+        host.report.operations.start_from_disk = true;
+        host.checked.as_mut().unwrap().status.disk = None;
+        assert!(host.controls(id, now).is_empty(), "interrupted machine without disk");
         host.checked.as_mut().unwrap().status.state = None;
         assert!(host.controls(id, now).is_empty(), "unknown state");
     }

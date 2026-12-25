@@ -355,6 +355,7 @@ pub struct Editor {
     clock: Clock,
     keep_running_on_close: bool,
     host_sleep: HostSleep,
+    idle_pause_minutes: Option<u16>,
     guest_reset: GuestReset,
     watchdog: bool,
     boot_menu: BootMenu,
@@ -519,6 +520,7 @@ impl Editor {
             gpu_report: super::HYPERV_MANAGED_HOST.then(boxcraft_engine::gpu_partition::host_report),
             keep_running_on_close: config.keep_running_on_close,
             host_sleep: config.host_sleep,
+            idle_pause_minutes: config.idle_pause_minutes,
             guest_reset: config.guest_reset,
             watchdog: config.watchdog,
             boot_menu: config.boot_menu,
@@ -625,6 +627,8 @@ impl Editor {
     }
 
     pub fn suggest(&mut self, iso: PathBuf, plan: SetupPlan) {
+        self.macos = None;
+        self.macos_job = None;
         let old = &self.suggested;
         let next = plan.config;
         // Switching installers updates untouched defaults, preserving overrides.
@@ -783,6 +787,7 @@ impl Editor {
             clock: self.clock,
             keep_running_on_close: self.keep_running_on_close,
             host_sleep: self.host_sleep,
+            idle_pause_minutes: self.idle_pause_minutes,
             guest_reset: self.guest_reset,
             watchdog: self.watchdog,
             boot_menu: self.boot_menu,
@@ -1020,6 +1025,15 @@ impl Editor {
             if super::DISK_NETWORK_HOST {
                 self.network_choices(ui);
             }
+            if self.tpm || self.suggested.tpm {
+                ui.add_space(super::gaps(ui).section);
+                self.tpm_section(ui);
+            }
+            if !self.secure_boot.is_off() || !self.suggested.secure_boot.is_off() {
+                ui.add_space(super::gaps(ui).section);
+                super::section(ui, "Secure Boot");
+                self.secure_boot(ui);
+            }
         } else {
             let mut resources = format!(
                 "{} {}   ·   {} MiB memory",
@@ -1166,8 +1180,12 @@ impl Editor {
                 "Off by default. Applies at the next start from disk. Its keys stay unencrypted in the machine folder. Removing the machine and choosing to delete its files deletes the keys for good. While it is on, snapshots and exports are refused, and a clone starts with a new, empty TPM.",
             ),
         );
-        if let Some(reason) = self.tpm_missing.as_ref().filter(|_| self.tpm) {
-            caption(ui, reason);
+        if let Some(reason) = self
+            .tpm
+            .then(|| boxcraft_engine::tpm_offered(self.architecture).err().or_else(|| self.tpm_missing.clone()))
+            .flatten()
+        {
+            caption(ui, &reason);
         }
     }
 
@@ -1299,8 +1317,29 @@ impl Editor {
             choices(ui, "When host sleeps", &mut self.host_sleep, HostSleep::ALL, HostSleep::label);
             caption(
                 ui,
-                "Keep running by default. Pause pauses this running guest when boxcraft-cli host-sleep prepare runs and resumes it on host-sleep resume without touching manually paused guests. Never forces power off.",
+                boxcraft_i18n::tr(
+                    "Keep running by default. Pause pauses this running guest when boxcraft-cli host-sleep prepare runs and resumes it on host-sleep resume without touching manually paused guests. Never forces power off.",
+                ),
             );
+            if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
+                choices(ui, boxcraft_i18n::tr("Pause when idle"), &mut self.idle_pause_minutes, &IDLE_PAUSE_PRESETS, idle_pause_label);
+                if let Some(custom) = self.idle_pause_minutes.filter(|m| !IDLE_PAUSE_PRESETS.contains(&Some(*m))) {
+                    caption(
+                        ui,
+                        &boxcraft_i18n::tf!(
+                            "Custom timeout saved: {custom} min. Choose a preset above to replace or turn off.",
+                            "已保存自定义超时：{custom} 分钟。可在上方选择预设以替换或关闭。",
+                            custom = custom
+                        ),
+                    );
+                }
+                caption(
+                    ui,
+                    boxcraft_i18n::tr(
+                    "Off by default. Pauses this running persistent guest after the chosen console inactivity and resumes it automatically when you interact with or reopen its console. Manually paused guests stay paused. Never forces power off.",
+                ),
+                );
+            }
         } else {
             caption(
                 ui,
@@ -1367,20 +1406,9 @@ impl Editor {
     fn system_page(&mut self, ui: &mut Ui) {
         self.hardware(ui);
         // Every host checks free memory before starting a guest. Only a QEMU disk boot on Linux has
-        // the balloon, and only QEMU reads the clock.
+        // the balloon, and QEMU reads the hardware clock on Linux and on an Apple silicon Mac.
         if !super::PERSISTENT_HOST {
-            ui.add_space(super::gaps(ui).section);
-            super::section(ui, boxcraft_i18n::tr("Memory management"));
-            self.overcommit(ui);
-            ui.add_space(super::gaps(ui).section);
-            caption(
-                ui,
-                &boxcraft_i18n::tf!(
-                    "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
-                    "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化、内存气球和硬件时钟。{elsewhere}",
-                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
-                ),
-            );
+            self.non_linux_system_page(ui);
             return;
         }
         ui.add_space(14.);
@@ -1394,6 +1422,29 @@ impl Editor {
         );
         self.overcommit(ui);
         ui.add_space(14.);
+        self.clock_section(ui);
+    }
+
+    fn non_linux_system_page(&mut self, ui: &mut Ui) {
+        ui.add_space(super::gaps(ui).section);
+        super::section(ui, boxcraft_i18n::tr("Memory management"));
+        self.overcommit(ui);
+        if self.runs_on_qemu {
+            ui.add_space(super::gaps(ui).section);
+            self.clock_section(ui);
+        }
+        ui.add_space(super::gaps(ui).section);
+        caption(
+            ui,
+            &boxcraft_i18n::tf!(
+                "Sockets, the CPU model, nested virtualization and the memory balloon are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+                "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球。{elsewhere}",
+                elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+            ),
+        );
+    }
+
+    fn clock_section(&mut self, ui: &mut Ui) {
         super::section(ui, boxcraft_i18n::tr("Clock"));
         choices(ui, "Hardware clock", &mut self.clock, Clock::ALL, Clock::label);
         caption(
@@ -1666,31 +1717,7 @@ impl Editor {
             caption(ui, boxcraft_i18n::tr("A guest watchdog is available only for x86 QEMU disk guests."));
         }
         ui.add_space(super::gaps(ui).section);
-        super::section(ui, boxcraft_i18n::tr("Guest agent"));
-        // Only a QEMU disk guest has the channel.
-        if super::PERSISTENT_HOST {
-            let before = self.guest_agent.unwrap_or_else(|| agent_by_default(self.guest.trim()));
-            let mut on = before;
-            Checkbox::new(Bind::bound(&mut on)).label(boxcraft_i18n::tr("Add the guest agent channel")).show(ui);
-            if on != before {
-                self.guest_agent = Some(on);
-            }
-            caption(
-                ui,
-                boxcraft_i18n::tr(
-                    "On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.",
-                ),
-            );
-        } else {
-            caption(
-                ui,
-                &boxcraft_i18n::tf!(
-                    "The guest agent channel is offered for QEMU disk guests on Linux x86-64. {elsewhere}",
-                    "Linux x86-64 上的 QEMU 磁盘客户机提供客户代理通道。{elsewhere}",
-                    elsewhere = boxcraft_i18n::tr(ELSEWHERE)
-                ),
-            );
-        }
+        self.guest_agent_section(ui, super::PERSISTENT_HOST || self.runs_on_qemu);
         ui.add_space(14.);
         super::section(ui, boxcraft_i18n::tr("Random number generator"));
         // Only a QEMU disk guest has the device, on Linux and on a Mac alike.
@@ -1791,6 +1818,34 @@ impl Editor {
             caption(
                 ui,
                 &boxcraft_i18n::tf!("{n}. {step}", "{n}. {step}", n = n + 1, step = boxcraft_i18n::tr_str(step)),
+            );
+        }
+    }
+
+    fn guest_agent_section(&mut self, ui: &mut Ui, offered: bool) {
+        super::section(ui, "Guest agent");
+        // Only a QEMU disk guest has the channel, on Linux and on a Mac alike.
+        if offered {
+            let before = self.guest_agent.unwrap_or_else(|| agent_by_default(self.guest.trim()));
+            let mut on = before;
+            Checkbox::new(Bind::bound(&mut on)).label(boxcraft_i18n::tr("Add the guest agent channel")).show(ui);
+            if on != before {
+                self.guest_agent = Some(on);
+            }
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.",
+                ),
+            );
+        } else {
+            caption(
+                ui,
+                &boxcraft_i18n::tf!(
+                    "The guest agent channel is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}",
+                    "Linux x86-64 和搭载 Apple 芯片的 Mac 上的 QEMU 磁盘客户机提供客户代理通道。{ELSEWHERE}",
+                    ELSEWHERE = boxcraft_i18n::tr(ELSEWHERE)
+                ),
             );
         }
     }
@@ -2095,61 +2150,64 @@ impl Editor {
     }
 
     fn secure_boot(&mut self, ui: &mut Ui) {
+        let before = self.secure_boot;
         if self.firmware != Firmware::Uefi
             || self.architecture == Architecture::X86
             || self.disk_controller == DiskController::Ide
         {
-            caption(
-                ui,
-                boxcraft_i18n::tr(
-                    "Secure Boot needs UEFI firmware on a 64-bit machine with a disk controller other than IDE.",
-                ),
-            );
-            beside(ui, &self.problem, Field::SecureBoot);
-            return;
-        }
-        choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
-        let arm = usize::from(self.architecture.resolved() == Architecture::Aarch64);
-        let (about, missing) = match self.secure_boot {
-            SecureBoot::Off => (boxcraft_i18n::tr("Off by default. The firmware has no Secure Boot."), None),
-            SecureBoot::Capable => (
-                boxcraft_i18n::tr(
-                    "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
-                ),
-                self.secure_boot_missing[arm][0].as_ref(),
-            ),
-            SecureBoot::Enforcing => (
-                boxcraft_i18n::tr(
-                    "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
-                ),
-                self.secure_boot_missing[arm][1].as_ref(),
-            ),
-        };
-        caption(ui, about);
-        if self.secure_boot == SecureBoot::Enforcing && missing.is_none() {
-            caption(
-                ui,
-                if self.secure_boot_microsoft[arm] {
+            const REASON: &str =
+                "Secure Boot needs UEFI firmware on a 64-bit machine with a disk controller other than IDE.";
+            if !self.secure_boot.is_off() || (self.fixed_disk && self.secure_boot != self.secure_boot_saved) {
+                choices_where(ui, boxcraft_i18n::tr("Secure Boot"), &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label, |mode| {
+                    (!mode.is_off()).then_some(REASON)
+                });
+            }
+            caption(ui, boxcraft_i18n::tr(REASON));
+        } else {
+            choices(ui, boxcraft_i18n::tr("Secure Boot"), &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
+            let arm = usize::from(self.architecture.resolved() == Architecture::Aarch64);
+            let (about, missing) = match self.secure_boot {
+                SecureBoot::Off => (boxcraft_i18n::tr("Off by default. The firmware has no Secure Boot."), None),
+                SecureBoot::Capable => (
                     boxcraft_i18n::tr(
-                        "This computer's variables file has Microsoft's keys enrolled, which Windows starts with.",
-                    )
-                } else {
+                        "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
+                    ),
+                    self.secure_boot_missing[arm][0].as_ref(),
+                ),
+                SecureBoot::Enforcing => (
                     boxcraft_i18n::tr(
-                        "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager.",
-                    )
-                },
-            );
+                        "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
+                    ),
+                    self.secure_boot_missing[arm][1].as_ref(),
+                ),
+            };
+            caption(ui, about);
+            if self.secure_boot == SecureBoot::Enforcing && missing.is_none() {
+                caption(
+                    ui,
+                    if self.secure_boot_microsoft[arm] {
+                        boxcraft_i18n::tr(
+                            "This computer's variables file has Microsoft's keys enrolled, which Windows starts with.",
+                        )
+                    } else {
+                        boxcraft_i18n::tr(
+                            "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager.",
+                        )
+                    },
+                );
+            }
+            if let Some(reason) = missing {
+                caption(ui, reason);
+            }
         }
-        if let Some(reason) = missing {
-            caption(ui, reason);
-        }
+        self.problem.edited(Field::SecureBoot, self.secure_boot != before);
         if self.fixed_disk && self.secure_boot != self.secure_boot_saved {
             caption(ui, boxcraft_engine::SECURE_BOOT_CHANGE);
-            let before = self.replace_variables;
+            let before_replace = self.replace_variables;
             let replace = Checkbox::new(Bind::bound(&mut self.replace_variables))
                 .label(boxcraft_i18n::tr("Replace this machine's UEFI variables file"));
             take_focus(replace, &mut self.problem, Field::SecureBoot).show(ui);
-            self.problem.edited(Field::SecureBoot, self.replace_variables != before);
+            self.problem.edited(Field::SecureBoot, self.replace_variables != before_replace);
         }
         beside(ui, &self.problem, Field::SecureBoot);
     }
@@ -2303,7 +2361,7 @@ impl Editor {
                 &mut self.problem,
                 Field::Disk,
             );
-        } else if super::PERSISTENT_HOST {
+        } else if super::PERSISTENT_HOST || self.qemu_disk {
             checked_field(
                 ui,
                 boxcraft_i18n::tr("Disk capacity (GiB)"),
@@ -2693,6 +2751,19 @@ fn network_note(mode: Network) -> &'static str {
     }
 }
 
+const IDLE_PAUSE_PRESETS: [Option<u16>; 5] = [None, Some(15), Some(30), Some(60), Some(120)];
+
+fn idle_pause_label(choice: Option<u16>) -> &'static str {
+    match choice {
+        None => "Off",
+        Some(15) => "15 min",
+        Some(30) => "30 min",
+        Some(60) => "60 min",
+        Some(120) => "2 hours",
+        Some(_) => "Custom",
+    }
+}
+
 fn choices<T: Copy + PartialEq>(
     ui: &mut Ui,
     label: &'static str,
@@ -2757,7 +2828,7 @@ fn elsewhere(ui: &mut Ui, label: &'static str, value: &str, subject: &str) {
         ui,
         &boxcraft_i18n::tf!(
             "{subject} offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {elsewhere}",
-            "{subject}为 Linux x86-64 上的 QEMU 磁盘客户机和 Apple silicon Mac 提供。{elsewhere}",
+            "{subject}为 Linux x86-64 和搭载 Apple 芯片的 Mac 上的 QEMU 磁盘客户机提供。{elsewhere}",
             elsewhere = boxcraft_i18n::tr(ELSEWHERE)
         ),
     );
@@ -3560,5 +3631,233 @@ mod tests {
             assert!(fixture.texts().iter().any(|run| run.text.contains("CPU scheduling priority")));
             assert!(fixture.texts().iter().any(|run| run.text.contains("Host CPU affinity")));
         }
+    }
+
+    #[test]
+    fn general_settings_preserve_custom_idle_pause_and_allow_preset_selection() {
+        use super::{MachineId, Place};
+        use craft_ui::testing::Fixture;
+
+        let config = Definition { name: "IdleLab".into(), idle_pause_minutes: Some(45), ..Default::default() };
+        let mut editor = Editor::new(Some(MachineId::new_v4()), config.clone());
+        editor.qemu_disk = true;
+        assert_eq!(editor.definition().unwrap().idle_pause_minutes, Some(45));
+        editor.open_on(Place::General);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = editor.show(ui);
+        });
+        fixture.room(egui::vec2(960., 900.)).settle();
+        if super::super::PERSISTENT_HOST || super::super::APPLE_MANAGED_HOST {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Pause when idle")));
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Custom timeout saved: 45 min")));
+        }
+        assert_eq!(super::idle_pause_label(None), "Off");
+        assert_eq!(super::idle_pause_label(Some(15)), "15 min");
+        assert_eq!(super::idle_pause_label(Some(30)), "30 min");
+        assert_eq!(super::idle_pause_label(Some(60)), "60 min");
+        assert_eq!(super::idle_pause_label(Some(120)), "2 hours");
+        assert_eq!(super::idle_pause_label(Some(45)), "Custom");
+    }
+
+    #[test]
+    fn choosing_an_iso_after_macos_clears_macos_plan_and_restores_iso_actions() {
+        use boxcraft_engine::{Architecture, Firmware, SetupPlan};
+        use craft_ui::testing::Fixture;
+
+        let mut editor = Editor::new(None, Definition::default());
+        let macos_image = boxcraft_engine::RestoreImage {
+            url: "https://example.invalid/restore.ipsw".into(),
+            version: "27.3.1".into(),
+            build: "27D1".into(),
+            supported: true,
+            cpus: 2,
+            memory: 4096 * 1024 * 1024,
+        };
+        editor.suggest_macos(crate::macos::MacosPlan { image: macos_image, size: None, ipsw: None });
+        assert!(editor.macos.is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let iso = dir.path().join("debian-13-arm64.iso");
+        std::fs::write(&iso, b"iso").unwrap();
+        let plan = SetupPlan {
+            config: Definition {
+                name: "Debian".into(),
+                guest: "Debian".into(),
+                cpus: 2,
+                memory_mib: 2048,
+                disk_gib: 30,
+                architecture: Architecture::Aarch64,
+                firmware: Firmware::Uefi,
+                ..Default::default()
+            },
+            volume: None,
+            source: "Recognised from its file name",
+            architecture: Some("aarch64"),
+            boot: None,
+            guidance: "Review these suggestions.",
+        };
+        editor.suggest(iso.clone(), plan);
+        assert!(editor.macos.is_none());
+        assert_eq!(editor.iso.as_deref(), Some(iso.as_path()));
+
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = editor.show(ui);
+        });
+        fixture.room(egui::vec2(960., 760.)).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert!(!texts.iter().any(|t| t.contains("Set this machine's guest OS to macOS first")), "{texts:?}");
+    }
+
+    #[test]
+    fn storage_settings_offer_editable_disk_capacity_for_qemu_disks() {
+        use super::{MachineId, Place};
+        use craft_ui::testing::Fixture;
+
+        let config = Definition { name: "Arm".into(), disk_gib: 10, ..Default::default() };
+        let mut editor = Editor::new(Some(MachineId::new_v4()), config);
+        editor.fixed_disk = true;
+        editor.qemu_disk = true;
+        editor.open_on(Place::Storage);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = editor.show(ui);
+        });
+        fixture.room(egui::vec2(960., 760.)).settle();
+        assert!(fixture.by_label("Disk capacity (GiB)").is_some(), "QEMU disk capacity must be editable");
+    }
+
+    #[test]
+    fn qemu_machines_offer_hardware_clock_and_guest_agent_controls_on_every_host() {
+        use super::MachineId;
+        use craft_ui::testing::Fixture;
+
+        let config = Definition { name: "Arm".into(), ..Default::default() };
+
+        // Non-Linux host with QEMU: Hardware clock is editable and omitted from the Linux-only list.
+        let mut qemu_sys = Editor::new(Some(MachineId::new_v4()), config.clone());
+        qemu_sys.runs_on_qemu = true;
+        let mut qemu_sys_fixture = Fixture::new(move |ui| qemu_sys.non_linux_system_page(ui));
+        qemu_sys_fixture.room(egui::vec2(960., 760.)).settle();
+        assert!(qemu_sys_fixture.texts().iter().any(|run| run.text.contains("Hardware clock")));
+        assert!(!qemu_sys_fixture.texts().iter().any(|run| run.text.contains("and the hardware clock are offered")));
+
+        // Non-Linux host without QEMU (e.g. Apple Virtualization): Hardware clock stays in the note.
+        let mut native_sys = Editor::new(Some(MachineId::new_v4()), config.clone());
+        native_sys.runs_on_qemu = false;
+        let mut native_sys_fixture = Fixture::new(move |ui| native_sys.non_linux_system_page(ui));
+        native_sys_fixture.room(egui::vec2(960., 760.)).settle();
+        assert!(!native_sys_fixture.texts().iter().any(|run| run.text.contains("Hardware clock")));
+        assert!(native_sys_fixture.texts().iter().any(|run| run.text.contains("and the hardware clock are offered")));
+
+        // Guest agent channel is offered when QEMU runs the machine, and explained when not.
+        let mut dev_on = Editor::new(Some(MachineId::new_v4()), config.clone());
+        let mut dev_on_fixture = Fixture::new(move |ui| dev_on.guest_agent_section(ui, true));
+        dev_on_fixture.room(egui::vec2(960., 400.)).settle();
+        assert!(dev_on_fixture.by_label("Add the guest agent channel").is_some());
+
+        let mut dev_off = Editor::new(Some(MachineId::new_v4()), config);
+        let mut dev_off_fixture = Fixture::new(move |ui| dev_off.guest_agent_section(ui, false));
+        dev_off_fixture.room(egui::vec2(960., 400.)).settle();
+        assert!(dev_off_fixture.by_label("Add the guest agent channel").is_none());
+        assert!(dev_off_fixture.texts().iter().any(|run| run.text.contains("Apple silicon Mac")));
+    }
+
+    #[test]
+    fn new_machine_exposes_suggested_tpm_and_secure_boot_controls_so_they_can_be_turned_off() {
+        use boxcraft_engine::{Architecture, Firmware, SecureBoot, SetupPlan};
+        use craft_ui::testing::Fixture;
+        use std::{cell::RefCell, rc::Rc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let iso = dir.path().join("Win11_25H2_English_x64.iso");
+        std::fs::write(&iso, b"iso").unwrap();
+        let win11 = || SetupPlan {
+            config: Definition {
+                name: "Windows 11".into(),
+                guest: "Windows 11".into(),
+                cpus: 2,
+                memory_mib: 4096,
+                disk_gib: 64,
+                architecture: Architecture::X86_64,
+                firmware: Firmware::Uefi,
+                tpm: true,
+                secure_boot: SecureBoot::Capable,
+                ..Default::default()
+            },
+            volume: None,
+            source: "Recognised from its file name",
+            architecture: Some("x86_64"),
+            boot: None,
+            guidance: "Review these suggestions.",
+        };
+
+        // Untouched suggestions keep TPM and Secure Boot on.
+        let mut untouched = Editor::new(None, Definition::default());
+        untouched.suggest(iso.clone(), win11());
+        let untouched_def = untouched.definition().unwrap();
+        assert!(untouched_def.tpm);
+        assert_eq!(untouched_def.secure_boot, SecureBoot::Capable);
+
+        // Opening Customize hardware and switching to BIOS still offers controls to turn both off.
+        let editor = Rc::new(RefCell::new(Editor::new(None, Definition::default())));
+        editor.borrow_mut().suggest(iso, win11());
+        editor.borrow_mut().expanded = true;
+        editor.borrow_mut().firmware = Firmware::Bios;
+        let refused = editor.borrow().checked().unwrap_err();
+        assert_eq!(refused.field, Some(super::Field::SecureBoot));
+        editor.borrow_mut().refuse(refused);
+
+        let state = editor.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = state.borrow_mut().show(ui);
+        });
+        fixture.room(egui::vec2(960., 1400.)).settle();
+        let click_by_name = |fixture: &mut Fixture, name: &str| {
+            let tree = fixture.tree();
+            let key = tree
+                .keys()
+                .into_iter()
+                .find(|key| tree.name_of(*key) == Some(name))
+                .unwrap_or_else(|| panic!("missing control {name:?}"));
+            fixture.click(&fixture.target(key).unwrap());
+            fixture.settle();
+        };
+        click_by_name(&mut fixture, "Add a TPM 2.0 device");
+        click_by_name(&mut fixture, "Off");
+        assert!(editor.borrow().problem.about(super::Field::SecureBoot).is_none());
+
+        let created = editor.borrow().definition().unwrap();
+        assert!(!created.tpm);
+        assert_eq!(created.secure_boot, SecureBoot::Off);
+        assert_eq!(created.firmware, Firmware::Bios);
+
+        // An existing fixed disk saved as Capable, switched to IDE and then Off, keeps the variables replacement
+        // confirmation checkbox reachable so Save can commit both changes atomically.
+        let fixed = Rc::new(RefCell::new(Editor::new(
+            Some(super::MachineId::new_v4()),
+            Definition {
+                name: "Win11".into(),
+                architecture: Architecture::X86_64,
+                firmware: Firmware::Uefi,
+                secure_boot: SecureBoot::Capable,
+                ..Default::default()
+            },
+        )));
+        fixed.borrow_mut().fixed_disk = true;
+        fixed.borrow_mut().disk_controller = boxcraft_engine::DiskController::Ide;
+        let fixed_state = fixed.clone();
+        let mut fixed_fixture = Fixture::new(move |ui| fixed_state.borrow_mut().secure_boot(ui));
+        fixed_fixture.room(egui::vec2(960., 400.)).settle();
+        click_by_name(&mut fixed_fixture, "Off");
+        assert!(fixed_fixture.by_label("Replace this machine's UEFI variables file").is_some());
+
+        // A blank New machine without suggested TPM or Secure Boot does not show those controls.
+        let mut blank = Editor::new(None, Definition::default());
+        blank.expanded = true;
+        let mut blank_fixture = Fixture::new(move |ui| {
+            let _ = blank.show(ui);
+        });
+        blank_fixture.room(egui::vec2(960., 1200.)).settle();
+        let tree = blank_fixture.tree();
+        assert!(tree.keys().into_iter().all(|key| tree.name_of(key) != Some("Add a TPM 2.0 device")));
     }
 }

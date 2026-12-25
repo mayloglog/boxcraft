@@ -341,6 +341,8 @@ impl Desktop {
         };
         for running in self.session.iter_mut().chain(&mut self.parked) {
             running.rules = rules;
+            running.idle_pause_minutes =
+                self.manager.get(running.id).ok().and_then(|machine| machine.config.idle_pause_minutes);
         }
     }
 

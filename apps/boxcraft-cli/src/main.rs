@@ -134,7 +134,7 @@ enum Command {
         #[arg(long, required = true)]
         trust_source: bool,
     },
-    /// Copy a standalone raw, QCOW2, VDI, VHD or sparse VMDK disk into a new powered-off, disconnected QEMU machine.
+    /// Copy a standalone raw, QCOW2, VDI, VHD or sparse VMDK disk (up to 128 GiB) into a new powered-off, disconnected QEMU machine.
     ImportDisk {
         path: PathBuf,
         #[arg(long)]
@@ -487,7 +487,7 @@ enum Command {
         #[arg(long)]
         with_snapshots: bool,
     },
-    /// Export a stopped QEMU disk as VDI, VHD or VMDK, selected by the filename extension. The result
+    /// Export a stopped QEMU system disk as VDI, VHD or VMDK, selected by the filename extension. The result
     /// lists what the file holds and what it leaves out.
     ExportDisk {
         id: MachineId,
@@ -989,6 +989,10 @@ struct Options {
     /// Never forces power off.
     #[arg(long)]
     on_host_sleep: Option<boxcraft_engine::HostSleep>,
+    /// Pause a running persistent guest in the desktop after this many idle minutes (1-1440), or 0 for off.
+    /// Wakes automatically on use; never forces power off.
+    #[arg(long)]
+    idle_pause_minutes: Option<u16>,
     /// On a QEMU disk guest reset: restart (default) or power-off. Does not change installer restarts.
     #[arg(long)]
     guest_reset: Option<boxcraft_engine::GuestReset>,
@@ -1131,6 +1135,11 @@ impl Options {
             clock: self.clock.unwrap_or(current.clock),
             keep_running_on_close: self.keep_running_on_close.unwrap_or(current.keep_running_on_close),
             host_sleep: self.on_host_sleep.unwrap_or(current.host_sleep),
+            idle_pause_minutes: match self.idle_pause_minutes {
+                Some(0) => None,
+                Some(minutes) => Some(minutes),
+                None => current.idle_pause_minutes,
+            },
             guest_reset: self.guest_reset.unwrap_or(current.guest_reset),
             watchdog: self.watchdog.unwrap_or(current.watchdog),
             boot_menu: self.boot_menu.unwrap_or(current.boot_menu),
@@ -1199,8 +1208,22 @@ fn passphrases(count: usize) -> Result<Vec<Zeroizing<String>>, Box<dyn std::erro
 
 /// The result of an import: the machine, and what it did not get from its source.
 fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Value, Box<dyn std::error::Error>> {
+    imported_with_vars(manager, id, false, tpm_left_out)
+}
+
+fn imported_with_vars(
+    manager: &Manager,
+    id: MachineId,
+    uefi_variables_included: bool,
+    tpm_left_out: bool,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let machine = manager.get(id)?;
-    let notes = boxcraft_engine::import_notes(machine.config.architecture, machine.config.firmware, tpm_left_out);
+    let notes = boxcraft_engine::import_notes_with_vars(
+        machine.config.architecture,
+        machine.config.firmware,
+        uefi_variables_included,
+        tpm_left_out,
+    );
     Ok(json!({ "id": id, "machine": machine, "not_carried": notes }))
 }
 
@@ -1283,29 +1306,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"empty_vm_created_and_released": true})
         }
         Command::Plan { iso } => {
-            use boxcraft_engine::{catalog::IMAGES, guided::recipe_for};
             let plan = plan_install_with(&iso, &preferred.new_machine())?;
-            let recipe = (plan.config.guest != "Windows 11").then(|| recipe_for(&iso)).flatten();
-            let refusal = recipe.and_then(|recipe| recipe.host_refusal());
-            let mut result = json!(plan);
-            result["guided_recipe"] = json!(recipe.is_some());
-            result["guided_here"] = json!(recipe.is_some() && refusal.is_none());
-            if let Some(reason) = refusal {
-                result["guidance"] = json!(format!("{reason} Use manual install for this image on this computer."));
-            } else if recipe.is_some() {
-                result["guidance"] = json!(format!(
-                    "{} Image size matches a guided setup recipe for this computer. Install still checks the full digest before creating a disk.",
-                    plan.guidance
-                ));
-            } else if plan.config.guest != "Windows 11"
-                && iso.metadata().is_ok_and(|info| IMAGES.iter().any(|image| image.iso_size == info.len()))
-            {
-                result["guidance"] = json!(format!(
-                    "{} No guided setup recipe matches this image size. Use manual install.",
-                    plan.guidance
-                ));
-            }
-            result
+            boxcraft_engine::installer_plan_report(&iso, plan)
         }
         Command::Inspect { path } if boxcraft_engine::is_archive_path(&path) => {
             json!(boxcraft_engine::inspect_archive(&path)?)
@@ -1316,7 +1318,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::ImportArchive { path, name, trust_source: true } => {
             let mut manager = open()?;
             let (id, summary) = manager.import_archive(&path, name)?;
-            let mut result = imported(&manager, id, summary.tpm_excluded)?;
+            let mut result = imported_with_vars(&manager, id, summary.uefi_variables_included, summary.tpm_excluded)?;
             result["snapshots"] = json!(summary.snapshots);
             result["uefi_variables_included"] = json!(summary.uefi_variables_included);
             result["exclusions"] = json!(summary.exclusions);
@@ -1699,8 +1701,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::SerialSocket { id } => {
             let manager = open()?;
             let socket = manager.serial_socket(id)?;
-            // QEMU leaves the socket file behind when it stops.
-            serial_socket_response(id, &socket, manager.is_running(id) && socket.exists(), cfg!(target_os = "macos"))
+            // QEMU leaves the socket file behind when it stops, and live ISO sessions attach no serial socket.
+            serial_socket_response(id, &socket, manager.serial_socket_listening(id), cfg!(target_os = "macos"))
         }
         Command::SerialSend { id, mut text, enter, wait_ms } => {
             if enter {
@@ -2055,19 +2057,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Edit { id, name, replace_variables, options } => {
             let mut manager = open()?;
             let current = manager.get(id)?.clone();
-            // A disk's variables file belongs to its firmware build, so that change is its own step.
-            let mut secure_boot = options.secure_boot.filter(|_| current.disk.is_some());
-            if !replace_variables && let Some(mode) = secure_boot.take() {
-                // Unconfirmed, this refuses before anything else is saved, or has nothing to replace.
-                manager.set_secure_boot(id, mode, false)?;
-            }
-            let mut config = options.apply(current.config.clone(), name);
-            if secure_boot.is_some() {
-                config.secure_boot = current.config.secure_boot;
-            }
-            manager.update(id, config)?;
-            if let Some(mode) = secure_boot {
-                manager.set_secure_boot(id, mode, replace_variables)?;
+            let changing_secure_boot = options.secure_boot.is_some();
+            let config = options.apply(current.config.clone(), name);
+            if changing_secure_boot && current.disk.is_some() {
+                manager.update_with_secure_boot(id, config, replace_variables)?;
+            } else {
+                manager.update(id, config)?;
             }
             json!(manager.get(id)?)
         }

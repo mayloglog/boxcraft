@@ -505,6 +505,22 @@ pub fn import_archive(
     Err(Error::Disk("Importing a portable archive requires a QEMU host".into()))
 }
 
+#[cfg(qcow_store)]
+fn check_export_pid(dir: &Path, what: &str) -> Result<(), Error> {
+    // A crashed BoxCraft session leaves both runtime.json and a stale qemu.pid; the caller holds
+    // this disk's exclusive lease and verifies via runtime.json that no QEMU process runs.
+    // A stray qemu.pid without a regular runtime.json cannot be verified as stopped.
+    let pid = match std::fs::symlink_metadata(dir.join("qemu.pid")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if pid && !std::fs::symlink_metadata(dir.join("runtime.json")).is_ok_and(|meta| meta.is_file()) {
+        return Err(Error::Disk(format!("Confirm the VM has shut down normally before exporting its {what}")));
+    }
+    Ok(())
+}
+
 /// Create the disk of the host's own engine: a raw image for Apple's framework, a VHDX for Hyper-V.
 #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
 pub use native::allocate as allocate_native;
@@ -521,8 +537,9 @@ pub use platform::{
 };
 pub use platform::{
     allocate, apply_restored_hardware, copy_disk, copy_disk_with_mode, deletable_unlisted, delete_unlisted, directory,
-    engine, folder_disk, hold_for_removal, import_disk, lease, open_libvirt, open_raw_appliance, open_standalone_disk,
-    open_virtualbox, open_vmware, pending_clone, purge_snapshot_meta,
+    engine, finish_kept_restore, folder_disk, hold_for_removal, import_disk, kept_restored_hardware, lease,
+    lease_for_restore, open_libvirt, open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware,
+    pending_clone, purge_snapshot_meta,
 };
 #[cfg(not(qcow_store))]
 pub use platform::{clean_disposable, prepare_disposable};
@@ -628,6 +645,18 @@ mod platform {
     pub fn lease(_: &Path, _: &Machine) -> Result<DiskLease, Error> {
         unsupported()
     }
+    pub fn kept_restored_hardware(
+        _: &Path,
+        _: MachineId,
+    ) -> Result<Option<(String, boxcraft_model::SnapshotHardware)>, Error> {
+        Ok(None)
+    }
+    pub fn lease_for_restore(_: &Path, _: &Machine) -> Result<DiskLease, Error> {
+        unsupported()
+    }
+    pub fn finish_kept_restore(_: &Path, _: &Machine) -> Result<(), Error> {
+        Ok(())
+    }
     pub fn pending_clone(_: &Path, _: MachineId) -> Result<(Machine, DiskLease), Error> {
         unsupported()
     }
@@ -686,6 +715,8 @@ mod platform {
     pub(super) const IMAGE: &str = "disk.qcow2";
     pub(super) const SPEC: &str = "spec.json";
     pub(super) const PENDING_CLONE: &str = "clone.pending.json";
+    // A pending clone holds a complete machine, including up to 2,000 Unicode notes characters.
+    pub(super) const MAX_PENDING_CLONE_BYTES: u64 = 64 * 1024;
     pub(super) const VARS: &str = "vars.fd";
     /// The variables file a Secure Boot change replaced, named for the setting it belongs to.
     /// One at most is kept, until the next successful start.
@@ -2163,11 +2194,12 @@ mod platform {
         let dir = directory(path, id)?;
         let marker = dir.join(PENDING_CLONE);
         let read = || -> Result<(Machine, bool), Error> {
-            let file = private_file(&marker)?;
-            if file.metadata()?.len() > 4096 {
+            let mut bytes = Vec::new();
+            private_file(&marker)?.take(MAX_PENDING_CLONE_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_PENDING_CLONE_BYTES {
                 return Err(Error::Disk("Oversized clone metadata".into()));
             }
-            Ok(serde_json::from_reader::<_, PendingMarker>(file)?.into_parts())
+            Ok(serde_json::from_slice::<PendingMarker>(&bytes)?.into_parts())
         };
         let (machine, allow_unknown_parents) = read()?;
         if machine.id != id || machine.disk.is_none() || !machine.forwards.is_empty() || !machine.shares.is_empty() {
@@ -2540,9 +2572,51 @@ mod platform {
         lease_or_grow(path, machine, None)
     }
 
+    /// Pending hardware settings recorded by an interrupted snapshot restore in a kept folder, if any.
+    pub fn kept_restored_hardware(
+        path: &Path,
+        id: MachineId,
+    ) -> Result<Option<(String, boxcraft_model::SnapshotHardware)>, Error> {
+        let dir = directory(path, id)?;
+        #[cfg(not(target_os = "linux"))]
+        if super::native::owns(&dir) {
+            return Ok(None);
+        }
+        Ok(tx::read_restored_meta(&dir)?.map(|meta| (meta.snapshot, meta.hardware)))
+    }
+
+    /// Validate and lease a kept disk folder during `kept-disks --restore`, before the machine is
+    /// registered in the library again. Leaves `restored-meta.json` intact until [`finish_kept_restore`].
+    pub fn lease_for_restore(path: &Path, machine: &Machine) -> Result<DiskLease, Error> {
+        #[cfg(not(target_os = "linux"))]
+        if super::native::owns(&directory(path, machine.id)?) {
+            return super::native::lease(path, machine);
+        }
+        lease_inner(path, machine, None, true)
+    }
+
+    /// Clear `restored-meta.json` after `kept-disks --restore` has committed the machine to the library.
+    pub fn finish_kept_restore(path: &Path, machine: &Machine) -> Result<(), Error> {
+        let dir = directory(path, machine.id)?;
+        #[cfg(not(target_os = "linux"))]
+        if super::native::owns(&dir) {
+            return Ok(());
+        }
+        tx::finish_restored_hardware_for_restore(path, &dir, machine.id, &machine.config)
+    }
+
     /// With `grow_from`, the machine carries the target capacity. Accept a disk
     /// still at the old capacity, or one an interrupted run left partly grown.
     fn lease_or_grow(path: &Path, machine: &Machine, grow_from: Option<u32>) -> Result<DiskLease, Error> {
+        lease_inner(path, machine, grow_from, false)
+    }
+
+    fn lease_inner(
+        path: &Path,
+        machine: &Machine,
+        grow_from: Option<u32>,
+        restoring_kept: bool,
+    ) -> Result<DiskLease, Error> {
         let dir = directory(path, machine.id)?;
         #[cfg(not(target_os = "linux"))]
         if super::native::owns(&dir) {
@@ -2566,7 +2640,11 @@ mod platform {
         clean_disposable(&dir)?;
         tx::recover(&dir)?;
         if grow_from.is_none() && machine.disk.is_some() {
-            tx::check_restored_hardware(path, &dir, machine.id, &machine.config)?;
+            if restoring_kept {
+                tx::check_restored_hardware_for_restore(&dir, &machine.config)?;
+            } else {
+                tx::check_restored_hardware(path, &dir, machine.id, &machine.config)?;
+            }
         }
         let spec_stamp = stamp(&lock.0)?;
         let spec: Spec = serde_json::from_reader(&lock.0)?;
@@ -3885,6 +3963,42 @@ mod tests {
         assert_eq!(shape(), "B<- C<- Auto 2026-12-21 08.31.55<C Manual<? current<Auto 2026-12-21 08.31.55");
     }
 
+    #[cfg(qcow_store)]
+    #[test]
+    fn rotating_an_automatic_snapshot_at_the_cap_keeps_the_tree() {
+        use super::{MAX_SNAPSHOTS, SnapshotAction, allocate, lease};
+
+        if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+            eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lab.json");
+        let (before, after, id) = fixture(&path);
+        allocate(&path, &before, &after, id).unwrap();
+        let open = || lease(&path, &after.machines[0]).unwrap();
+        const OLD: &str = "Auto 2026-12-20 08.31.55";
+        const NEW: &str = "Auto 2026-12-21 08.31.55";
+        for index in 0..MAX_SNAPSHOTS - 1 {
+            open().snapshot(&format!("Manual {index:03}"), SnapshotAction::Create).unwrap();
+        }
+        open().describe_snapshot("Manual 010", "Keep these notes").unwrap();
+        open().auto_snapshot(OLD, 1).unwrap();
+        assert_eq!(open().snapshot_tree().unwrap().nodes.len(), MAX_SNAPSHOTS);
+        assert_eq!(open().auto_snapshot(NEW, 1).unwrap(), [OLD]);
+
+        let tree = open().snapshot_tree().unwrap();
+        assert_eq!(tree.nodes.len(), MAX_SNAPSHOTS);
+        assert!(tree.note.is_none());
+        assert!(tree.node(OLD).is_none());
+        let manual = tree.node("Manual 010").unwrap();
+        assert_eq!(manual.description, "Keep these notes");
+        assert_eq!(manual.parent.as_deref(), Some("Manual 009"));
+        let last_manual = format!("Manual {:03}", MAX_SNAPSHOTS - 2);
+        assert_eq!(tree.node(NEW).unwrap().parent.as_deref(), Some(last_manual.as_str()));
+        assert_eq!(tree.current.parent.as_deref(), Some(NEW));
+    }
+
     /// A UEFI disk's snapshots keep its variables file, over the real qemu-img and this computer's
     /// UEFI firmware: a restore brings back the variables of the snapshot's moment, after a rename too.
     #[cfg(qcow_store)]
@@ -4212,6 +4326,44 @@ mod tests {
         }
         assert!(validate_name("Before update 2.0-final_2").is_ok());
         assert!(validate_name(&"a".repeat(64)).is_ok());
+    }
+
+    #[cfg(qcow_store)]
+    #[test]
+    fn pending_clone_recovers_long_notes_in_both_marker_formats() {
+        use super::{allocate, directory, os, pending_clone, platform::MAX_PENDING_CLONE_BYTES};
+        use std::io::Write;
+
+        if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+            eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lab.json");
+        let (before, mut after, id) = fixture(&path);
+        after.machines[0].config.notes = "機".repeat(2000);
+        allocate(&path, &before, &after, id).unwrap();
+        let marker = directory(&path, id).unwrap().join("clone.pending.json");
+        let machine = &after.machines[0];
+        for payload in [
+            serde_json::to_vec(machine).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "machine": machine, "allow_unknown_parents": true })).unwrap(),
+        ] {
+            assert!(payload.len() > 4096);
+            os::create_new(&marker).unwrap().write_all(&payload).unwrap();
+            let (recovered, lease) = pending_clone(&path, id).unwrap();
+            assert_eq!(&recovered, machine);
+            drop(lease);
+            std::fs::remove_file(&marker).unwrap();
+        }
+
+        // A file over the limit is refused even when its JSON would otherwise be valid.
+        let mut over_limit = serde_json::to_vec(machine).unwrap();
+        over_limit.resize(MAX_PENDING_CLONE_BYTES as usize + 1, b' ');
+        os::create_new(&marker).unwrap().write_all(&over_limit).unwrap();
+        assert!(
+            matches!(pending_clone(&path, id), Err(super::Error::Disk(reason)) if reason == "Oversized clone metadata")
+        );
     }
 
     #[cfg(qcow_store)]

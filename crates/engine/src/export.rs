@@ -43,7 +43,7 @@ pub fn uefi_variables_note(architecture: Architecture) -> String {
 
 /// What an appliance (`appliance`) or a bare disk export of this machine holds and leaves out.
 /// The export itself reports the same sentences.
-pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<String>) {
+pub fn export_notes(config: &Definition, data_disks: usize, appliance: bool) -> (Vec<String>, Vec<String>) {
     let mut carried = vec![
         boxcraft_i18n::tr("The current contents of the system disk, compared with the source sector by sector.").into(),
     ];
@@ -64,7 +64,12 @@ pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<S
         left.push(boxcraft_i18n::tr("Snapshots, the network setting and port rules, shared folders, discs and floppies, and every other hardware setting such as the display adapter, disk controller and sound. An import leaves the machine powered off and disconnected from the network.").into());
     } else {
         left.push(boxcraft_i18n::tr("The machine's settings: a disk file records none. Whoever imports it has to name the architecture, the firmware and, for a machine whose devices follow its guest label, the label.").into());
-        left.push("Snapshots.".into());
+        left.push(boxcraft_i18n::tr("Snapshots.").into());
+        if data_disks == 1 {
+            left.push(boxcraft_i18n::tr("1 attached data disk: a bare disk export writes the system disk only.").into());
+        } else if data_disks > 1 {
+            left.push(boxcraft_i18n::tf!("{data_disks} attached data disks: a bare disk export writes the system disk only.", "{data_disks} 个已附加数据盘：裸磁盘导出仅写入系统盘。", data_disks = data_disks));
+        }
     }
     if config.firmware == Firmware::Uefi {
         left.push(uefi_variables_note(config.architecture));
@@ -87,15 +92,17 @@ pub fn archive_export_notes(
     include_uefi_vars: bool,
 ) -> (Vec<String>, Vec<String>) {
     let disk_summary = if data_disks == 0 {
-        "The system disk".to_owned()
+        boxcraft_i18n::tr("The system disk").to_owned()
     } else if data_disks == 1 {
-        "The system disk and 1 attached data disk".to_owned()
+        boxcraft_i18n::tr("The system disk and 1 attached data disk").to_owned()
     } else {
-        format!("The system disk and {data_disks} attached data disks")
+        boxcraft_i18n::tf!("The system disk and {data_disks} attached data disks", "系统盘和 {data_disks} 个已附加数据盘", data_disks = data_disks)
     };
     let mut carried = vec![
-        format!(
-            "{disk_summary}, with the full offline snapshot tree and per-snapshot hardware metadata, SHA-256 verified on import."
+        boxcraft_i18n::tf!(
+            "{disk_summary}, with the full offline snapshot tree and per-snapshot hardware metadata, SHA-256 verified on import.",
+            "{disk_summary}，以及完整的离线快照树和每个快照的硬件元数据，导入时通过 SHA-256 校验。",
+            disk_summary = disk_summary
         ),
         format!(
             "Sanitized portable machine settings: guest label ({}), {} processor{}, {} MiB of memory, {} architecture and {} firmware.",
@@ -148,7 +155,8 @@ impl Manager {
         self.without_encryption(id, "A disk export")?;
         self.stopped(id, "Shut down the machine before exporting its disk")?;
         let lease = self.lease(id)?;
-        let (carried, not_carried) = export_notes(&self.get(id).map_err(|e| e.to_string())?.config, false);
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        let (carried, not_carried) = export_notes(&machine.config, machine.data_disks.len(), false);
         let export = lease.export_disk(destination).map_err(|err| err.to_string())?;
         Ok(Exported { path: export.image, format: export.format, carried, not_carried })
     }
@@ -171,7 +179,7 @@ impl Manager {
         if !machine.data_disks.is_empty() {
             return Err("Appliance export holds one disk. A machine with data disks cannot be exported.".into());
         }
-        let (carried, not_carried) = export_notes(&machine.config, true);
+        let (carried, not_carried) = export_notes(&machine.config, 0, true);
         let path =
             lease.export_appliance(&machine.config, destination, mode, tpm_left_out).map_err(|e| e.to_string())?;
         let format = if mode == ApplianceExport::Ova { "ova" } else { "ovf" };
@@ -220,7 +228,7 @@ impl Manager {
 
     #[cfg(not(qemu_host))]
     pub fn export_archive(&self, _: MachineId, _: &Path, _: ArchiveExportOptions) -> Result<Exported, String> {
-        Err("Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+        Err(boxcraft_i18n::tr("Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
     }
 
     /// Import a verified `.boxcraft` portable archive into a new powered-off, disconnected machine
@@ -238,7 +246,7 @@ impl Manager {
                 all(target_os = "macos", target_arch = "aarch64")
             ))
         {
-            return Err("Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac".into());
+            return Err(boxcraft_i18n::tr("Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac").into());
         }
         super::storage::import_profile(summary.architecture, summary.firmware)?;
         let probe = Definition {
@@ -261,7 +269,7 @@ impl Manager {
 
     #[cfg(not(qemu_host))]
     pub fn import_archive(&mut self, _: &Path, _: Option<String>) -> Result<(MachineId, ArchiveSummary), String> {
-        Err("Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+        Err(boxcraft_i18n::tr("Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64").into())
     }
 
     #[cfg(not(qemu_host))]
@@ -272,12 +280,12 @@ impl Manager {
         _: ApplianceExport,
         _: ExportOptions,
     ) -> Result<Exported, String> {
-        Err("Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+        Err(boxcraft_i18n::tr("Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
     }
 
     #[cfg(not(qemu_host))]
     pub fn export_disk(&self, _: MachineId, _: &Path, _: ExportOptions) -> Result<Exported, String> {
-        Err("Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+        Err(boxcraft_i18n::tr("Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
     }
 }
 
@@ -330,17 +338,20 @@ mod tests {
     #[test]
     fn the_notes_name_the_fallback_loader_and_what_a_guest_loses_without_its_tpm() {
         let config = windows_on_arm();
-        let (carried, left) = export_notes(&config, true);
+        let (carried, left) = export_notes(&config, 0, true);
         let all = left.join("\n");
         assert!(carried.iter().any(|line| line.contains("Arm64") && line.contains("UEFI")), "{carried:?}");
         assert!(all.contains(r"\EFI\BOOT\BOOTAA64.EFI") && all.contains("has not looked"), "{all}");
         assert!(all.contains("TPM off") && all.contains("BitLocker") && all.contains("Windows Hello"), "{all}");
         // A BIOS machine without a TPM is told about neither, and an x86-64 UEFI one about its own loader.
         let bios = Definition { firmware: Firmware::Bios, architecture: Architecture::X86_64, tpm: false, ..config };
-        let plain = export_notes(&bios, true).1.join("\n");
+        let plain = export_notes(&bios, 0, true).1.join("\n");
         assert!(!plain.contains("TPM") && !plain.contains("UEFI"), "{plain}");
         let pc = Definition { firmware: Firmware::Uefi, ..bios };
-        assert!(export_notes(&pc, false).1.join("\n").contains(r"\EFI\BOOT\BOOTX64.EFI"));
+        assert!(export_notes(&pc, 0, false).1.join("\n").contains(r"\EFI\BOOT\BOOTX64.EFI"));
+        assert!(!export_notes(&pc, 0, false).1.join("\n").contains("data disk"));
+        assert!(export_notes(&pc, 1, false).1.join("\n").contains("1 attached data disk"));
+        assert!(export_notes(&pc, 2, false).1.join("\n").contains("2 attached data disks"));
 
         let (arch_carried, arch_left) = archive_export_notes(&windows_on_arm(), 2, false);
         assert!(arch_carried.iter().any(|l| l.contains("2 attached data disks") && l.contains("snapshot tree")));

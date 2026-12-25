@@ -119,7 +119,8 @@ pub fn request(destination: &Destination, ssh_config: Option<&Path>, operation: 
 /// probed to find out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// SSH did not reach the host or was not let in. Nothing ran there.
+    /// SSH could not connect or the SSH connection ended unexpectedly (exit status 255).
+    /// Specific variants identify pre-connect failures; `Connect::Unknown` also covers a dropped session.
     Connect(Connect),
     /// SSH connected, but the host refused the BoxCraft provider subsystem.
     NoSubsystem,
@@ -192,7 +193,13 @@ impl RemoteError {
                     "{destination} did not accept the SSH login (permission denied). Check the account and key in your SSH configuration."
                 ),
                 Connect::TimedOut => format!("The SSH connection to {destination} timed out."),
-                Connect::Unknown => format!("SSH could not connect to {destination}."),
+                Connect::Unknown => format!(
+                    boxcraft_i18n::tf!(
+                        "The SSH connection to {destination} failed or ended unexpectedly. The request outcome is unknown; check status before retrying a control.",
+                        "到 {destination} 的 SSH 连接失败或意外中断。请求结果未知；重试控制前请先检查状态。",
+                        destination = destination
+                    )
+                ),
             },
             Failure::NoProvider => format!(
                 "{destination} has no BoxCraft provider. Register the boxcraft-provider subsystem on it: see Set up the host in docs/REMOTE.md."
@@ -936,6 +943,26 @@ mod tests {
         let (kind, message, kept) = fake("subsystem request failed on channel 0", 255);
         assert_eq!(kind, Some(Failure::NoSubsystem));
         assert!(!message.contains("channel") && kept.contains("channel"), "{message}");
+        // A dropped session after a mutation must not claim SSH could not connect.
+        let mut drop_cmd = Command::new("sh");
+        drop_cmd
+            .args(["-c", "cat >/dev/null; printf 'Connection to 192.0.2.4 closed by remote host.\\n' >&2; exit 255"]);
+        let dropped = transact_client(
+            &mut drop_cmd,
+            "lab",
+            Operation::Start { id: MachineId::new_v4() },
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+        let drop_msg = dropped.to_string();
+        assert_eq!(failure(&*dropped), Some(Failure::Connect(Connect::Unknown)));
+        assert!(!drop_msg.to_ascii_lowercase().contains("could not connect"), "{drop_msg}");
+        assert!(drop_msg.contains("outcome is unknown") && drop_msg.contains("check status"), "{drop_msg}");
+        assert!(diagnostics(&*dropped).contains("closed by remote host"));
+        // Pre-connect refusals still name the connection refusal directly.
+        let (kind, message, _) = fake("ssh: connect to host lab port 22: Connection refused", 255);
+        assert_eq!(kind, Some(Failure::Connect(Connect::Refused)));
+        assert!(message.contains("refused the SSH connection"), "{message}");
     }
 
     #[test]

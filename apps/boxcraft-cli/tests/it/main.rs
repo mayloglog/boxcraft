@@ -150,6 +150,67 @@ fn installer_suggestions_respect_overrides_and_do_not_store_paths() {
 }
 
 #[test]
+fn mcp_installer_plan_reports_the_same_guided_availability_as_cli() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    // Planning matches catalog sizes only. Sparse files exercise that hint without downloading media.
+    let alpine = boxcraft_engine::catalog::IMAGES.iter().find(|image| image.id == "alpine-arm").unwrap();
+    let extended = boxcraft_engine::catalog::IMAGES.iter().find(|image| image.id == "alpine-extended").unwrap();
+    for (name, size, has_recipe) in [
+        (alpine.filename, alpine.iso_size, false),
+        (extended.filename, extended.iso_size, true),
+        ("unknown.iso", 4096, false),
+    ] {
+        let iso = dir.path().join(name);
+        std::fs::File::create(&iso).unwrap().set_len(size).unwrap();
+        let cli = boxcraft().arg("plan").arg(&iso).output().unwrap();
+        assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+        let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(cli["guided_recipe"], has_recipe, "{name}");
+        assert_eq!(cli["guided_here"], has_recipe && cfg!(all(target_os = "linux", target_arch = "x86_64")), "{name}");
+        if !has_recipe && size > 4096 {
+            assert!(cli["guidance"].as_str().unwrap().contains("No guided setup recipe matches this image size"));
+        }
+
+        let mut server = boxcraft()
+            .arg("mcp")
+            .arg("--automation-read-root")
+            .arg(dir.path())
+            .arg("--automation-write-root")
+            .arg(&out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = server.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"plan_installer","arguments":{"iso":iso}},"id":2}),
+        ] {
+            writeln!(input, "{message}").unwrap();
+        }
+        drop(input);
+        let response = server.wait_with_output().unwrap();
+        assert!(response.status.success());
+        let reply = std::str::from_utf8(&response.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|reply| reply["id"] == 2)
+            .unwrap();
+        let mcp: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        for key in ["guided_recipe", "guided_here", "guidance"] {
+            assert_eq!(mcp[key], cli[key], "{name}: {key}");
+        }
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+}
+
+#[test]
 fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
     use serde_json::json;
 
@@ -455,7 +516,6 @@ fn optical_first_can_be_saved_and_reset_to_an_omitted_default() {
     assert!(json(&["edit", id, "--boot-order", "default"])["config"].get("boot_order").is_none());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -469,10 +529,17 @@ fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
     saved["library"]["machines"][0]["disk"] =
         serde_json::json!({"id": id, "gib": made["config"]["disk_gib"], "architecture": "x86_64", "firmware": "uefi"});
     std::fs::write(&library, serde_json::to_vec(&saved).unwrap()).unwrap();
-    let refused = cli(&["edit", id, "--notes", "Added", "--secure-boot", "capable"]);
-    assert!(!refused.status.success());
-    let listed: Value = serde_json::from_slice(&cli(&["list"]).stdout).unwrap();
-    assert!(listed[0]["config"]["notes"].is_null(), "{}", String::from_utf8_lossy(&refused.stderr));
+    for args in [
+        &["edit", id, "--name", "Unconfirmed", "--notes", "Added", "--secure-boot", "capable"][..],
+        &["edit", id, "--name", "Confirmed", "--notes", "Added", "--secure-boot", "capable", "--replace-variables"][..],
+    ] {
+        let refused = cli(args);
+        assert!(!refused.status.success(), "{args:?}");
+        let listed: Value = serde_json::from_slice(&cli(&["list"]).stdout).unwrap();
+        assert_eq!(listed[0]["config"]["name"], "Lab", "{}", String::from_utf8_lossy(&refused.stderr));
+        assert!(listed[0]["config"]["notes"].is_null(), "{}", String::from_utf8_lossy(&refused.stderr));
+        assert!(listed[0]["config"]["secure_boot"].is_null(), "{}", String::from_utf8_lossy(&refused.stderr));
+    }
 }
 
 #[test]
@@ -1138,7 +1205,20 @@ fn cli_exports_and_imports_archive_when_data_disk_was_added_after_earlier_snapsh
     // Case 1 (`snapshot-disk`): snapshot s1 before adding a data disk, then export and import.
     let c1 = json(
         &src_lib,
-        &["create", "SnapThenDisk", "--architecture", "x86_64", "--firmware", "bios", "--disk-gib", "1"],
+        &[
+            "create",
+            "SnapThenDisk",
+            "--architecture",
+            "x86_64",
+            "--firmware",
+            "bios",
+            "--disk-gib",
+            "1",
+            "--memory-mib",
+            "512",
+            "--cpus",
+            "1",
+        ],
     );
     let id1 = c1["id"].as_str().unwrap().to_owned();
     let _ = json(&src_lib, &["disk", &id1, "--engine", "qemu"]);
@@ -1147,7 +1227,15 @@ fn cli_exports_and_imports_archive_when_data_disk_was_added_after_earlier_snapsh
 
     let archive1 = dir.path().join("snap-disk.boxcraft");
     let _ = json(&src_lib, &["export-archive", &id1, archive1.to_str().unwrap()]);
+    let unix_now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let before = unix_now();
     let imp1 = json(&dst_lib, &["import-archive", archive1.to_str().unwrap(), "--trust-source"]);
+    let after = unix_now();
+    let created = imp1["machine"]["created"].as_u64().expect("imported machine has a creation time");
+    assert!((before..=after).contains(&created));
+    let inventory = json(&dst_lib, &["list"]);
+    let reloaded = inventory.as_array().unwrap().iter().find(|machine| machine["id"] == imp1["id"]).unwrap();
+    assert_eq!(reloaded["created"], created);
     let dst_id1 = imp1["id"].as_str().unwrap().to_owned();
     assert_eq!(imp1["machine"]["data_disks"].as_array().unwrap().len(), 1);
     let list1 = json(&dst_lib, &["snapshot", &dst_id1, "list"]);
@@ -1367,4 +1455,36 @@ fn host_sleep_policy_cli_round_trips_and_handles_stopped_machines() {
     assert!(edited_out.status.success(), "{}", String::from_utf8_lossy(&edited_out.stderr));
     let edited: Value = serde_json::from_slice(&edited_out.stdout).unwrap();
     assert!(edited["config"].get("host_sleep").is_none());
+}
+
+#[test]
+fn idle_pause_policy_round_trips_validates_and_clears_to_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let run = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+
+    let created_out = run(&["create", "IdleVM", "--idle-pause-minutes", "15"]);
+    assert!(created_out.status.success(), "{}", String::from_utf8_lossy(&created_out.stderr));
+    let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["config"]["idle_pause_minutes"], 15);
+
+    let rejected = run(&["create", "BadIdle", "--idle-pause-minutes", "1441"]);
+    assert!(!rejected.status.success());
+
+    let explained_out = run(&["config", id, "--explain"]);
+    assert!(explained_out.status.success(), "{}", String::from_utf8_lossy(&explained_out.stderr));
+    let explained: Value = serde_json::from_slice(&explained_out.stdout).unwrap();
+    let row = explained["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["setting"] == "config.idle_pause_minutes")
+        .expect("config.idle_pause_minutes row in explain");
+    assert_eq!(row["value"], "15 minutes");
+
+    let cleared_out = run(&["edit", id, "--idle-pause-minutes", "0"]);
+    assert!(cleared_out.status.success(), "{}", String::from_utf8_lossy(&cleared_out.stderr));
+    let cleared: Value = serde_json::from_slice(&cleared_out.stdout).unwrap();
+    assert!(cleared["config"].get("idle_pause_minutes").is_none());
 }

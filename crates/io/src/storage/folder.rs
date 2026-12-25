@@ -143,7 +143,7 @@ pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
                 _ => false,
             },
             // The raw image, its identity and EFI variables, a macOS guest's platform files and the temporary
-            // files the helper (crates/host/native/main.swift) publishes them from, and a detached guest's socket.
+            // files the helper (crates/host/native/main.swift) publishes them from, its background log and socket.
             Engine::Apple => match kind {
                 File => {
                     matches!(
@@ -151,6 +151,7 @@ pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
                         "disk.raw"
                             | "apple-disk.json"
                             | "apple-efi"
+                            | "helper.log"
                             | "mac-hardware-model"
                             | "mac-machine-id"
                             | "mac-aux"
@@ -345,6 +346,7 @@ mod tests {
             (Engine::Qemu, "tpm", Kind::Folder),
             (Engine::Qemu, "monitor", Kind::Socket),
             (Engine::Apple, "disk.raw", Kind::File),
+            (Engine::Apple, "helper.log", Kind::File),
             (Engine::Apple, &*format!("mac-aux-{id}"), Kind::File),
             (Engine::Apple, "apple-console", Kind::Socket),
             (Engine::HyperV, "disk.vhdx", Kind::File),
@@ -370,8 +372,10 @@ mod tests {
             (Engine::Qemu, "tx-vars-stage.fd", Kind::File),
             (Engine::Qemu, "tx-vars-aside.fd", Kind::File),
             (Engine::Qemu, "qemu.pid", Kind::File),
+            (Engine::Qemu, "helper.log", Kind::File),
             (Engine::Qemu, "data-1.qcow2", Kind::File),
             (Engine::Apple, "disk.qcow2", Kind::File),
+            (Engine::Apple, "notes.txt", Kind::File),
             (Engine::Apple, "mac-notes", Kind::File),
             (Engine::Apple, "tpm", Kind::Folder),
             (Engine::HyperV, "snapshot-../x.vhdx", Kind::File),
@@ -384,5 +388,18 @@ mod tests {
         assert!(ours(Engine::Qemu, "vars.fd", Kind::File, true), "a UEFI disk keeps its variables");
         assert!(ours(Engine::Qemu, "tx-vars-stage.fd", Kind::File, true));
         assert!(ours(Engine::Qemu, "tx-vars-aside.fd", Kind::File, true));
+    }
+
+    #[test]
+    fn apple_folder_deletion_check_accepts_helper_log_and_refuses_foreign_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["disk.raw", "apple-disk.json", "apple-efi", "helper.log"] {
+            fs::write(dir.path().join(name), b"fixture").unwrap();
+        }
+        check(dir.path(), Engine::Apple, false).unwrap();
+
+        fs::write(dir.path().join("notes.txt"), b"user note").unwrap();
+        let err = check(dir.path(), Engine::Apple, false).unwrap_err().to_string();
+        assert!(err.contains("notes.txt") && err.contains("Nothing was deleted"), "{err}");
     }
 }

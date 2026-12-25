@@ -333,7 +333,7 @@ mod qemu {
         }
         fn serial_instance(&self, id: MachineId) -> Result<Instance, String> {
             self.serial_socket(id)?;
-            let instance = self.instance(id)?;
+            let instance = Instance::load(&self.disk_dir(id)?, id)?;
             if !instance.running() {
                 return Err("Start this machine from disk first. Its serial port exists only while it runs.".into());
             }
@@ -347,6 +347,17 @@ mod qemu {
             }
             self.serial_port(id)?;
             Ok(managed::serial::socket(&self.disk_dir(id)?))
+        }
+        /// Whether a running disk session is currently serving this machine's serial socket.
+        /// Live ISO sessions do not attach a serial socket, even if a stale socket file remains on disk.
+        pub fn serial_socket_listening(&self, id: MachineId) -> bool {
+            self.serial_socket(id).ok().is_some_and(|socket| {
+                self.disk_dir(id)
+                    .ok()
+                    .and_then(|dir| Instance::load(&dir, id).ok())
+                    .is_some_and(|instance| instance.running())
+                    && socket.exists()
+            })
         }
         /// The machine folder of a disk guest and its session, which may have ended.
         #[cfg(target_os = "linux")]
@@ -1349,6 +1360,9 @@ mod unsupported {
         pub fn serial_socket(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
             Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
+        pub fn serial_socket_listening(&self, _: MachineId) -> bool {
+            false
+        }
         pub fn serial_terminal(
             &self,
             _: MachineId,
@@ -1685,7 +1699,7 @@ impl Manager {
         let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
         let macos = lease.apple_macos().map_err(|e| e.to_string())?;
         if machine.config.tpm {
-            boxcraft_host::tpm_available()?;
+            return Err(crate::startable::tpm_non_qemu_error(crate::DiskEngine::Apple));
         }
         let guest = match setup {
             Some(account) if macos => AppleGuest::Setup(account),
@@ -2401,4 +2415,63 @@ fn host_sleep_markers_and_stopped_machine_policies_behave_safely() {
     assert_eq!(resumed_nosync.action, "resumed");
     assert_eq!(resumed_nosync.detail, None);
     assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+}
+
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn serial_socket_is_not_listening_with_only_a_stale_socket_or_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lab.json");
+    let mut manager = Manager::open(Some(lib.clone())).unwrap();
+    let id = manager
+        .create(crate::Definition {
+            name: "SerialLab".into(),
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+            firmware: crate::Firmware::Bios,
+            architecture: crate::Architecture::X86_64,
+            serial: crate::Serial::Socket,
+            ..Default::default()
+        })
+        .unwrap();
+    // Attach a synthetic disk record so serial_socket() resolves the private machine folder without qemu-img.
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&lib).unwrap()).unwrap();
+    saved["library"]["machines"][0]["disk"] =
+        serde_json::json!({"id": id, "gib": 1, "architecture": "x86_64", "firmware": "bios"});
+    std::fs::write(&lib, serde_json::to_vec(&saved).unwrap()).unwrap();
+    manager.reload().unwrap();
+
+    let disk_dir = manager.disk_dir(id).unwrap();
+    for part in [disk_dir.parent().unwrap(), &disk_dir] {
+        std::fs::create_dir(part).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(part, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    std::fs::write(disk_dir.join("spec.json"), b"{}").unwrap();
+
+    let socket = manager.serial_socket(id).unwrap();
+    // Stale socket file left behind after an earlier disk run must not report listening when no disk session runs.
+    std::fs::write(&socket, b"").unwrap();
+    assert!(!manager.serial_socket_listening(id));
+
+    // Even when a live ISO session folder exists beside the disk folder, only the disk instance counts.
+    let live_dir = disk_dir.with_file_name(format!("{id}.live"));
+    std::fs::create_dir(&live_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&live_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        live_dir.join("runtime.json"),
+        serde_json::json!({"id": id, "token": crate::MachineId::new_v4(), "guided": false, "optical": true})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(!manager.serial_socket_listening(id));
+    assert!(manager.serial_send(id, "hi", std::time::Duration::from_millis(50)).is_err());
 }

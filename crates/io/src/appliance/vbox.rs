@@ -734,6 +734,15 @@ mod tests {
             r#"location="Snapshots/sys-cur.vdi" format="VDI""#,
         );
         assert!(read(mixed_vmdk.as_bytes()).is_err());
+
+        // VirtualBox's conventional braced-UUID snapshot filenames and ordinary local filenames are accepted.
+        let braced = xml
+            .replace(r#"location="sys.vhd""#, r#"location="Büro (1).vhd""#)
+            .replace(r#"location="Snapshots/sys-cur.vhd""#, &format!(r#"location="Snapshots/{S_CUR}.vhd""#))
+            .replace(r#"location="data.vdi""#, r#"location="_lab.vdi""#)
+            .replace(r#"location="Snapshots/data-cur.vdi""#, &format!(r#"location="Snapshots/{D_CUR}.vdi""#));
+        let parsed_braced = read(braced.as_bytes()).unwrap();
+        assert_eq!(parsed_braced.files, vec![format!("Snapshots/{S_CUR}.vhd"), format!("Snapshots/{D_CUR}.vdi")]);
     }
 }
 

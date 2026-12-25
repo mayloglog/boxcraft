@@ -385,6 +385,48 @@ pub(super) fn read_restored_meta(dir: &Path) -> Result<Option<RestoredMeta>, Err
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
+/// Verify a pending `restored-meta.json` during `kept-disks --restore` before the machine is back
+/// in the library. `restore_kept_disk` intentionally sets `network` to `Disconnected` for safety,
+/// so that field may differ when `current.network == Network::Disconnected`.
+pub(super) fn check_restored_hardware_for_restore(dir: &Path, current: &Definition) -> Result<(), Error> {
+    let Some(restored) = read_restored_meta(dir)? else {
+        return Ok(());
+    };
+    let mut actual = SnapshotHardware::from_definition(current);
+    if current.network == boxcraft_model::Network::Disconnected {
+        actual.network = restored.hardware.network;
+    }
+    if actual != restored.hardware {
+        return Err(Error::Disk(format!(
+            "A restore of snapshot “{0}” finished on disk before the machine's settings were updated. Restore “{0}” again to finish.",
+            restored.snapshot
+        )));
+    }
+    Ok(())
+}
+
+/// Remove `restored-meta.json` once `kept-disks --restore` has persisted the machine in the library.
+pub(super) fn finish_restored_hardware_for_restore(
+    library_path: &Path,
+    dir: &Path,
+    id: MachineId,
+    current: &Definition,
+) -> Result<(), Error> {
+    if read_restored_meta(dir)?.is_none() {
+        return Ok(());
+    }
+    check_restored_hardware_for_restore(dir, current)?;
+    let persisted = crate::load(library_path)?;
+    if !persisted.machines.iter().any(|m| m.id == id) {
+        return Err(Error::Conflict);
+    }
+    let path = dir.join(RESTORED_META);
+    drop(private_file(&path)?);
+    fs::remove_file(&path)?;
+    os::sync_dir(dir)?;
+    Ok(())
+}
+
 /// Ensure no unapplied hardware settings remain from a restore whose disks already committed.
 /// Only remove the marker once the current persisted inventory also holds the restored settings,
 /// so a stale in-memory definition cannot clear a pending update before conflict checking runs.

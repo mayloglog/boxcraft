@@ -482,6 +482,10 @@ pub struct Definition {
     /// Never forces power-off or discards guest state. Left out while `KeepRunning`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub host_sleep: HostSleep,
+    /// Optional idle console timeout in minutes (1–1440) after which a running persistent guest
+    /// is paused automatically and resumed on use. Off by default and never forces power-off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_pause_minutes: Option<u16>,
     /// What a QEMU disk guest does when it requests a reboot. Omitted for the default restart.
     #[serde(default, skip_serializing_if = "is_default")]
     pub guest_reset: GuestReset,
@@ -644,6 +648,7 @@ impl Default for Definition {
             clock: Clock::default(),
             keep_running_on_close: false,
             host_sleep: HostSleep::KeepRunning,
+            idle_pause_minutes: None,
             guest_reset: GuestReset::Restart,
             watchdog: false,
             boot_menu: BootMenu::Default,
@@ -706,6 +711,8 @@ pub enum Invalid {
     WatchdogReset,
     #[error("Microphone input requires Sound to be turned on. Turn Sound on, or turn Microphone off.")]
     Microphone,
+    #[error("Choose 1–1440 minutes (24 hours) for idle pause, or turn it off")]
+    IdlePauseMinutes,
     #[error("{0}")]
     Monitors(&'static str),
     #[error("{0}")]
@@ -756,6 +763,8 @@ impl Definition {
     pub const MAX_CPU_AFFINITY: usize = 256;
     /// Largest accepted logical host CPU index.
     pub const MAX_HOST_CPU: u16 = 4095;
+    /// Largest opt-in idle-pause timeout in minutes (24 hours).
+    pub const MAX_IDLE_PAUSE_MINUTES: u16 = 1440;
 
     pub fn validate(&self) -> Result<(), Invalid> {
         for (label, value) in [("Name", &self.name), ("Guest OS", &self.guest), ("Group", &self.group)] {
@@ -769,6 +778,9 @@ impl Definition {
         }
         if self.notes.chars().count() > 2000 || self.notes.chars().any(|c| c.is_control() && c != '\n') {
             return Err(Invalid::Notes);
+        }
+        if self.idle_pause_minutes.is_some_and(|m| !(1..=Self::MAX_IDLE_PAUSE_MINUTES).contains(&m)) {
+            return Err(Invalid::IdlePauseMinutes);
         }
         if !(1..=1024).contains(&self.cpus) {
             return Err(Invalid::Cpus);
@@ -1625,16 +1637,21 @@ mod tests {
     fn power_settings_are_absent_until_chosen_and_unknown_clocks_fail_closed() {
         let mut config = Definition::default();
         let untouched = serde_json::to_string(&config).unwrap();
-        for field in ["autostart", "clock", "keep_running_on_close", "host_sleep"] {
+        for field in ["autostart", "clock", "keep_running_on_close", "host_sleep", "idle_pause_minutes"] {
             assert!(!untouched.contains(field), "{untouched}");
         }
+        config.name = "Lab".into();
         config.autostart = true;
         config.clock = Clock::Local;
         config.keep_running_on_close = true;
         config.host_sleep = HostSleep::Pause;
+        config.idle_pause_minutes = Some(30);
+        config.validate().unwrap();
         let saved = serde_json::to_string(&config).unwrap();
         assert!(
-            saved.contains(r#""autostart":true,"clock":"local","keep_running_on_close":true,"host_sleep":"pause""#),
+            saved.contains(
+                r#""autostart":true,"clock":"local","keep_running_on_close":true,"host_sleep":"pause","idle_pause_minutes":30"#
+            ),
             "{saved}"
         );
         assert_eq!("keep-running".parse::<HostSleep>(), Ok(HostSleep::KeepRunning));
@@ -1643,6 +1660,10 @@ mod tests {
         assert!("power-off".parse::<HostSleep>().is_err());
         assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
         assert!(serde_json::from_str::<Definition>(&untouched.replacen('{', "{\"clock\":\"guest\",", 1)).is_err());
+        for bad in [0, Definition::MAX_IDLE_PAUSE_MINUTES + 1] {
+            let bad_cfg = Definition { name: "Lab".into(), idle_pause_minutes: Some(bad), ..Definition::default() };
+            assert!(matches!(bad_cfg.validate(), Err(Invalid::IdlePauseMinutes)), "{bad}");
+        }
         assert_eq!("local".parse(), Ok(Clock::Local));
     }
 

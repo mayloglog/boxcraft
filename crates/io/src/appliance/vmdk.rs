@@ -1,6 +1,6 @@
 //! Adapt a single self-contained sparse VMDK to raw guest sectors.
 //! The upstream decoder receives a bounded block device, never a filename.
-use super::raw::{MAX_DISK, basename};
+use super::raw::{MAX_DISK, TOO_LARGE, basename};
 use crate::Error;
 use boxcraft_model::MachineId;
 use fs_core::BlockRead;
@@ -64,7 +64,6 @@ pub(crate) struct Decoder {
 fn checked_header(bytes: &[u8; SECTOR as usize], size: u64) -> Result<SparseHeader, Error> {
     let header = SparseHeader::parse(bytes).map_err(|_| BAD_VMDK)?;
     if header.capacity == 0
-        || header.capacity > MAX_DISK / SECTOR
         || !(8..=4096).contains(&header.grain_size)
         || header.num_gtes_per_gt != 512
         || !(1..=128).contains(&header.descriptor_size)
@@ -72,6 +71,9 @@ fn checked_header(bytes: &[u8; SECTOR as usize], size: u64) -> Result<SparseHead
         || header.descriptor_offset.checked_add(header.descriptor_size).is_none_or(|end| end > size / SECTOR)
     {
         return Err(BAD_VMDK);
+    }
+    if header.capacity > MAX_DISK / SECTOR {
+        return Err(TOO_LARGE);
     }
     Ok(header)
 }
@@ -92,11 +94,14 @@ impl Decoder {
         capacity: Option<u64>,
         allow_uncompressed: bool,
     ) -> Result<Self, Error> {
-        if !(3 * SECTOR..=MAX_DISK).contains(&size)
+        if size < 3 * SECTOR
             || !size.is_multiple_of(SECTOR)
             || offset.checked_add(size).is_none_or(|end| end > file.metadata().map_or(0, |md| md.len()))
         {
             return Err(BAD_VMDK);
+        }
+        if size > MAX_DISK {
+            return Err(TOO_LARGE);
         }
         let mut primary = [0; SECTOR as usize];
         file.seek(SeekFrom::Start(offset))?;
@@ -313,15 +318,22 @@ impl SharedLayer {
         parent: Option<Arc<Self>>,
         remaining_budget: &mut usize,
     ) -> Result<Arc<Self>, Error> {
-        if !(3 * SECTOR..=MAX_DISK).contains(&length) || !length.is_multiple_of(SECTOR) {
+        if length < 3 * SECTOR || !length.is_multiple_of(SECTOR) {
             return Err(BAD_VMDK_CHAIN);
+        }
+        if length > MAX_DISK {
+            return Err(TOO_LARGE);
         }
         let file_sectors = length / SECTOR;
         let mut handle: &File = &file;
         let mut primary = [0; SECTOR as usize];
         handle.seek(SeekFrom::Start(0))?;
         handle.read_exact(&mut primary)?;
-        let header = checked_header(&primary, length).map_err(|_| BAD_VMDK_CHAIN)?;
+        let header = match checked_header(&primary, length) {
+            Ok(header) => header,
+            Err(err) if err.to_string().contains("128 GiB") => return Err(err),
+            Err(_) => return Err(BAD_VMDK_CHAIN),
+        };
         if !matches!(header.version, 1 | 2)
             || header.is_stream_optimized()
             || header.compress_algorithm != 0
@@ -1178,5 +1190,29 @@ mod tests {
             dec.read_to_end(&mut actual).unwrap();
             proptest::prop_assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn oversized_vmdk_names_the_128_gib_limit_while_corrupt_headers_stay_malformed() {
+        let mut header = [0u8; SECTOR as usize];
+        header[0..4].copy_from_slice(b"KDMV");
+        header[4..8].copy_from_slice(&1u32.to_le_bytes());
+        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let over_sectors = (MAX_DISK + (1u64 << 30)) / SECTOR;
+        header[12..20].copy_from_slice(&over_sectors.to_le_bytes());
+        header[20..28].copy_from_slice(&128u64.to_le_bytes());
+        header[28..36].copy_from_slice(&1u64.to_le_bytes());
+        header[36..44].copy_from_slice(&1u64.to_le_bytes());
+        header[44..48].copy_from_slice(&512u32.to_le_bytes());
+        header[73] = b'\n';
+        header[74] = b' ';
+        header[75] = b'\r';
+        header[76] = b'\n';
+        let err = checked_header(&header, 4 * SECTOR).err().unwrap().to_string();
+        assert!(err.contains("128 GiB"), "{err}");
+
+        header[12..20].copy_from_slice(&0u64.to_le_bytes());
+        let err = checked_header(&header, 4 * SECTOR).err().unwrap().to_string();
+        assert!(err.contains("bounded geometry"), "{err}");
     }
 }

@@ -165,6 +165,69 @@ pub(super) fn shortcuts(
 }
 
 #[test]
+fn toolbar_settings_opens_for_a_running_machine_and_stays_off_without_selection() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library.json");
+    let id = Manager::open(Some(library.clone()))
+        .unwrap()
+        .create(Definition { name: "Running Lab".into(), ..Default::default() })
+        .unwrap();
+    let app = Rc::new(RefCell::new(crate::shots::Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+
+    // Simulate the selected machine running in the background.
+    {
+        let mut guard = app.borrow_mut();
+        let desktop = guard.0.as_mut().expect("desktop");
+        desktop.background.insert(id);
+        desktop.next_probe = Some(Instant::now() + Duration::from_secs(60));
+    }
+    fixture.settle();
+
+    let tree = fixture.tree();
+    let mut settings_buttons: Vec<_> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| {
+            tree.name_of(*key) == Some("Settings")
+                && tree.role_of(*key).is_some_and(|role| format!("{role:?}").contains("Button"))
+        })
+        .filter_map(|key| Some((key, fixture.target(key)?)))
+        .collect();
+    settings_buttons.sort_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y));
+    assert!(settings_buttons.len() >= 2, "expected both toolbar and machine-page Settings buttons");
+    let (toolbar_key, toolbar_target) = settings_buttons[0];
+    assert!(!tree.is_disabled_key(toolbar_key), "toolbar Settings button must be enabled for a running machine");
+    fixture.click(&toolbar_target);
+    fixture.settle();
+    {
+        let guard = app.borrow();
+        let desktop = guard.0.as_ref().expect("desktop");
+        let editor = desktop.editor.as_ref().expect("toolbar Settings button should open Settings");
+        assert!(editor.running, "Settings opened for a running machine must be in running mode");
+    }
+
+    // With no machine selected, the toolbar Settings button stays disabled.
+    app.borrow_mut().0.as_mut().expect("desktop").select(None);
+    fixture.settle();
+    let tree = fixture.tree();
+    let toolbar_key = tree
+        .keys()
+        .into_iter()
+        .find(|key| {
+            tree.name_of(*key) == Some("Settings")
+                && tree.role_of(*key).is_some_and(|role| format!("{role:?}").contains("Button"))
+        })
+        .expect("toolbar Settings button");
+    assert!(tree.is_disabled_key(toolbar_key), "toolbar Settings button must be disabled without a selection");
+}
+
+#[test]
 fn manager_shortcuts_use_the_command_key_of_each_system() {
     use craft_keymap::Platform;
     let new = Command::New.shortcut().unwrap();
@@ -243,6 +306,8 @@ struct ToolbarState {
     clone: bool,
     /// A start from this machine's disk can open a remote display on this computer.
     remote_display: bool,
+    /// This machine's disk has a QEMU launch and serial log on this computer.
+    log: bool,
     /// This machine's guest runs outside this window and takes power requests from here.
     connect: bool,
     /// That guest has a console this window can open.
@@ -307,6 +372,7 @@ impl ToolbarState {
             forwarding,
             no_console,
             remote_display,
+            log,
             macos,
         } = self;
         [
@@ -397,7 +463,7 @@ impl ToolbarState {
                 Captures,
                 available && disk && PERSISTENT_HOST,
             ),
-            ("boxcraft.log", boxcraft_i18n::tr("Troubleshooting log…"), Log, available && disk && PERSISTENT_HOST),
+            ("boxcraft.log", boxcraft_i18n::tr("Troubleshooting log…"), Log, available && disk && log),
             // In every state. A running guest is powered off first, after its own question.
             ("boxcraft.remove", boxcraft_i18n::tr("Remove…"), Remove, idle || running || (available && background)),
         ]
@@ -430,6 +496,7 @@ impl ToolbarState {
             }
             Console if !self.console => boxcraft_i18n::tr("No guest runs in this window."),
             Reveal | Log | Captures | RemoteDisplay if !disk => boxcraft_i18n::tr("Select a machine that has a disk."),
+            Log if APPLE_MANAGED_HOST && !self.log => boxcraft_i18n::tr("Only QEMU disks keep a troubleshooting log."),
             Remove if !idle && !live => boxcraft_i18n::tr("Select a machine first."),
             // These work on a running machine too, or depend on more than this state knows.
             New | Pause | Shutdown | Reset | PowerOff | Connect | Console => return None,
@@ -909,6 +976,7 @@ impl Desktop {
             clone: clone_supported(engine),
             forwarding: selection.is_some_and(|id| self.manager.forwarding(id).is_ok()),
             remote_display: selection.is_some_and(|id| self.manager.remote_display_offered(id).is_ok()),
+            log: (PERSISTENT_HOST || APPLE_MANAGED_HOST) && engine == Some(boxcraft_engine::DiskEngine::Qemu),
         }
     }
 
@@ -1098,7 +1166,7 @@ impl Desktop {
                 (boxcraft_i18n::tr("New"), "plus", New, available),
                 (boxcraft_i18n::tr("Download ISO"), "arrow_line_down", Download, available),
                 (boxcraft_i18n::tr("Inspect appliance"), "file_text", Inspect, available),
-                (boxcraft_i18n::tr("Settings"), "settings", Settings, idle),
+                (boxcraft_i18n::tr("Settings"), "settings", Settings, state.settings()),
                 (boxcraft_i18n::tr("Choose ISO"), "folder_open", Media, idle && !state.macos),
             ] {
                 let mut button = Button::new(name).icon(IconId::new(icon)).variant(Variant::GHOST).enabled(enabled);
@@ -1940,10 +2008,14 @@ impl Desktop {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(column);
+                let idle_pause = cfg.idle_pause_minutes.map(crate::console::format_idle_minutes);
                 let mut general =
                     vec![(boxcraft_i18n::tr("Guest OS"), cfg.guest.as_str()), (boxcraft_i18n::tr("Architecture"), cfg.architecture.resolved().label())];
                 if !cfg.group.is_empty() {
                     general.push((boxcraft_i18n::tr("Group"), &cfg.group));
+                }
+                if let Some(idle) = idle_pause.as_deref() {
+                    general.push((boxcraft_i18n::tr("Pause when idle"), idle));
                 }
                 // Machines saved before these times were recorded show neither.
                 general.extend(created.as_deref().map(|time| (boxcraft_i18n::tr("Created"), time)));
@@ -2955,14 +3027,16 @@ fn double_click_runs_the_primary_action_and_disabled_commands_say_why() {
 fn clone_follows_the_selected_machines_engine_and_shared_folders_do_not() {
     let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
     let apple = ToolbarState { available: true, idle: true, manage: true, disk: true, ..Default::default() };
-    let qemu = ToolbarState { clone: true, ..apple };
+    let qemu = ToolbarState { clone: true, log: true, ..apple };
     assert!(commands(qemu).contains(&Command::Clone) && !commands(apple).contains(&Command::Clone));
+    assert!(commands(qemu).contains(&Command::Log) && !commands(apple).contains(&Command::Log));
     // Both engines of a Mac serve folders: QEMU over 9p and Apple's framework over virtiofs.
     for state in [apple, qemu] {
         assert_eq!(commands(state).contains(&Command::Shares), SHARES_HOST);
     }
     // Where a host has both engines, the control that is off says which engine it needs.
     assert_eq!(apple.unavailable(Command::Clone).is_some(), APPLE_MANAGED_HOST);
+    assert_eq!(apple.unavailable(Command::Log).is_some(), APPLE_MANAGED_HOST);
     assert_eq!(qemu.unavailable(Command::Clone), None);
 }
 

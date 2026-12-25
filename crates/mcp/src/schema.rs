@@ -575,7 +575,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             tool(
                 "start_machine",
                 "Start machine",
-                "Boot the existing managed disk with its configured networking and no host devices. With installer, boot that ISO once with the disk attached, to install an operating system by hand through screenshot and the input tools. The guest keeps running in the background.",
+                "Boot the existing managed disk with its configured networking and no host devices. With installer, boot that ISO once with the disk attached, to install an operating system by hand through screenshot and the input tools. On Linux, macOS, and Hyper-V on Windows the guest keeps running in the background; on Windows a QEMU disk guest ends when this server stops.",
                 start,
                 Effect::Files,
             ),

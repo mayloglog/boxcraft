@@ -40,7 +40,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); the x86-64 pin is snapshot 20261221 and the Arm64 pin snapshot 20261216, each with the SHA-256 from openSUSE's `.sha256` file. Rolling snapshots expire: openSUSE removed x86-64 snapshot 20261216 within days. When a pinned snapshot is gone, the download says the server no longer has the image; download the newer one from openSUSE's page and use **Choose ISO** |
 | Ubuntu and Debian | Verified downloads listed above |
 | GNOME OS Nightly | [Rolling direct ISO download](https://os.gnome.org/docs/ci-outputs.html) for x86-64 or Arm64 |
-| KDE Linux Nightly | Pinned [Testing installer](https://linux.kde.org/docs/install/) for x86-64 |
+| KDE Linux Nightly | Pinned [Testing installer](https://linux.kde.org/docs/install/) for x86-64. KDE keeps only a few days of these nightly images, so a pin stops downloading within days: the image pinned on 2026-12-19 was gone on 2026-12-24. When that happens, download the newer image from KDE's page and use **Choose ISO** |
 | FreeBSD 15.2 and 15.1 | [Release ISO checksums](https://download.freebsd.org/releases/ISO-IMAGES/) for x86-64 or Arm64. The x86-64 discs have a [guided recipe](GUIDED-SETUP.md#install-freebsd-unattended) |
 | OpenBSD 8.0 | Full installation ISO for [x86-64](https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256) or [Arm64](https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64/SHA256); each keeps a distinct local filename |
 

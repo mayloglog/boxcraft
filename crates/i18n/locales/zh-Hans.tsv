@@ -25,6 +25,8 @@
 	, no parent	，无父级
 	, parent unknown	，父级未知
 	0 is off. Otherwise QEMU holds this adapter's packets in both directions and releases them together every so many milliseconds, up to 1000. A reply from another computer takes between one and two intervals longer, and transfers slow down sharply. This is not a fixed latency, a bandwidth limit or packet loss.	0 表示关闭。否则 QEMU 会在两个方向上保持此适配器的数据包，并每隔一定毫秒数一起释放，最多 1000 毫秒。另一台计算机的回复需要多一个到两个间隔，传输速度明显下降。这不是固定延迟、带宽限制或丢包。
+	1 attached data disk	1 个已附加数据盘
+	1 attached data disk: a bare disk export writes the system disk only.	1 个已附加数据盘：裸磁盘导出仅写入系统盘。
 	1 bit	1 位
 	1 disk	1 个磁盘
 	1 file	1 个文件
@@ -281,6 +283,7 @@
 	Apple Virtualization does not run Windows guests. Install QEMU with `brew install qemu` to run Windows on Arm.	苹果虚拟化不能运行 Windows 虚拟机。安装 QEMU 使用 `brew install qemu` 来在 Arm 上运行 Windows。
 	Apple silicon disks require Arm64 and UEFI	Apple 硅片磁盘需要 Arm64 和 UEFI
 	Apple virtualization requires native-architecture UEFI media	Apple 虚拟化需要原生架构的 UEFI 媒体
+	Apple's Virtualization framework does not provide a TPM. Turn the TPM off, or use a QEMU disk on an Arm64 machine.	Apple 虚拟化框架不提供 TPM。请关闭 TPM，或在 Arm64 虚拟机上使用 QEMU 磁盘。
 	Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}	Apple 虚拟化框架运行此虚拟机的磁盘。声音仅对 Linux x86-64 和 Apple 芯片 Mac 上的 QEMU 磁盘客户机提供。{ELSEWHERE}
 	Apple's framework could not read the restore image.	Apple 的框架无法读取恢复镜像。
 	Apple's framework did not answer.	苹果的框架没有响应。
@@ -293,12 +296,13 @@
 	Appliance	设备
 	Appliance descriptor and disk (.ovf)	设备描述符和磁盘 (.ovf)
 	Appliance export holds one disk. A machine with data disks cannot be exported.	设备导出仅包含一块磁盘；带数据盘的虚拟机无法导出。
-	Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64	设备导出需要 QEMU 磁盘，且主机为 Linux x86-64、Apple 芯片 Mac 或 Windows x64
+	Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64	设备导出需要 QEMU 磁盘，且主机为 Linux x86-64、搭载 Apple 芯片的 Mac 或 Windows x64
 	Appliance imported. Review its settings before starting.	设备已导入。启动前请查看其设置。
 	Appliance in one file (.ova)	单文件设备 (.ova)
 	Appliance member names must be local filenames, without paths or URLs	设备成员名称必须是本地文件名，不带路径或 URL
 	Appliance preview	设备预览
 	Application	应用程序
+	Applied hardware settings from interrupted restore of snapshot “{snapshot}”.	已应用快照“{snapshot}”中断恢复中的硬件设置。
 	Applies at next launch.	在下次启动时生效。
 	Apply	应用
 	Apply Asian line-breaking rules (kinsoku)	应用亚洲断行规则 (禁则)
@@ -312,6 +316,7 @@
 	Architecture	架构
 	Architecture and firmware are fixed for the attached virtual disk.	附加虚拟磁盘的架构和固件是固定的。
 	Architecture unknown	架构未知
+	Archived UEFI variables ({actual} bytes) do not match this computer's firmware variable size ({expected} bytes). Export without UEFI variables or select matching firmware before importing.	归档中的 UEFI 变量（{actual} 字节）与本机固件变量大小（{expected} 字节）不匹配。请导出时不包含 UEFI 变量，或选择匹配的固件后再导入。
 	Arm64 QEMU disk machine	Arm64 QEMU 磁盘机器
 	Arm64 guests start with UEFI firmware	Arm64 客户机从 UEFI 固件启动
 	Arm64 guests start with UEFI firmware, on an Apple silicon Mac	Arm64 客户机在 Apple 硅片 Mac 上从 UEFI 固件启动
@@ -437,6 +442,7 @@
 	BoxCraft only detects a qemu-guest-agent that answers in a running disk guest, and never spice-vdagent. A feature that needs one also needs its channel on the virtual machine. A Linux or FreeBSD guest made by guided setup gets qemu-guest-agent by itself, during setup or from its distribution's archive at its first boot with a network, as the install review says.	BoxCraft 仅能检测运行中磁盘客户机内响应的 qemu-guest-agent，不检测 spice-vdagent；相关功能还需在虚拟机上启用对应通道。引导安装的 Linux/FreeBSD 客户机会自动安装该代理。
 	BoxCraft portable archive (.boxcraft)	BoxCraft 便携归档 (.boxcraft)
 	BoxCraft preferences	BoxCraft 偏好设置
+	BoxCraft provides a TPM for QEMU disks on Linux x86-64 and Arm64 on Apple silicon only. Turn the TPM off to use this disk.	BoxCraft 仅为 Linux x86-64 上的 QEMU 磁盘以及搭载 Apple 芯片的 Arm64 提供 TPM。请关闭 TPM 以使用此磁盘。
 	BoxCraft runs none of these and changes nothing on this computer. Run them yourself in a terminal, restart where a step says so, then choose Check again. {}	BoxCraft 不会执行以下命令，也不会更改此计算机。请在终端中自行运行，按提示重启，然后选择「再次检查」。{}
 	BoxCraft sends nothing anywhere. Save writes one ZIP file holding exactly the text below, for you to review and share yourself. Your home folder, the library folder, shared-folder paths and MAC addresses are replaced. Machine names are kept. Disk contents, screenshots, serial output, the clipboard and installer media are never included.	BoxCraft 不会向任何地方发送内容。「保存」会生成一个 ZIP 文件，其中仅包含下方文本，供你自行查看和分享。你的主文件夹、虚拟机库文件夹、共享文件夹路径和 MAC 地址均会被替换，虚拟机名称会保留。磁盘内容、屏幕截图、串行输出、剪贴板和安装介质绝不包含在内。
 	BoxCraft sets these once. They cannot be changed.	BoxCraft 会设置这些一次，之后无法更改。
@@ -897,6 +903,7 @@
 	Currently assigned to:	当前分配给：
 	Custom	自定义
 	Custom background color	自定义背景色
+	Custom timeout saved: {custom} min. Choose a preset above to replace or turn off.	已保存自定义超时：{custom} 分钟。可在上方选择预设以替换或关闭。
 	Customize hardware	自定义硬件
 	Custom…	自定义…
 	Cut power to this guest? All live changes will be lost.	切断这台虚拟机的电源？所有实时更改将丢失。
@@ -972,6 +979,7 @@
 	Depth	深度
 	Descending	降序
 	Description	描述
+	Description saved, but reading the snapshot list failed: {error}	描述已保存，但读取快照列表失败：{error}
 	Designed by {designer}	设计者 {designer}
 	Designer	设计师
 	Desired File Size (K)	期望文件大小 (K)
@@ -1041,7 +1049,7 @@
 	Disk encryption…	磁盘加密…
 	Disk engine	磁盘引擎
 	Disk engine   ·   QEMU. An import always makes a QEMU disk, so there is no engine to choose. On this Mac an Arm64 guest then runs on Apple's hypervisor, and an x86 guest under software emulation, which is slow.	磁盘引擎 · QEMU。导入总是会生成 QEMU 磁盘，因此没有引擎可以选择。在这台 Mac 上，Arm64 客户端运行在 Apple 的虚拟机上，而 x86 客户端在软件模拟下运行，会比较慢。
-	Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64	磁盘导出需要 QEMU 磁盘，且主机为 Linux x86-64、Apple 芯片 Mac 或 Windows x64
+	Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64	磁盘导出需要 QEMU 磁盘，且主机为 Linux x86-64、搭载 Apple 芯片的 Mac 或 Windows x64
 	Disk export supports disks up to {MAX_EXPORT_GIB} GiB	磁盘导出支持最大 {MAX_EXPORT_GIB} GiB 的磁盘
 	Disk in Trash	垃圾箱中的磁盘
 	Disk metadata changed during registration.	注册过程中磁盘元数据已更改。
@@ -1142,6 +1150,8 @@
 	Edit Selected Guides	编辑已选辅助线
 	Edit Toolbar	编辑工具栏
 	Edit Workspaces	编辑工作区
+	Edit description	编辑描述
+	Edit description for “{}”	编辑“{}”的描述
 	Edit text to insert glyphs	编辑文本以插入字形
 	Edit {name}	编辑 {name}
 	Edit › Keyboard Shortcuts › Reset All to Defaults undoes an import.	编辑 › 键盘快捷键 › 重置全部为默认会撤销导入。
@@ -1167,7 +1177,7 @@
 	Enable text access for screen readers	为屏幕阅读器启用文本访问
 	Encoding	编码
 	Encrypt disk	加密磁盘
-	Encrypted disks are refused. Machines with attached data disks can be exported as a .boxcraft archive (OVA/OVF holds one disk only).	加密磁盘不允许导出。已附加数据盘的虚拟机可导出为 .boxcraft 便携归档（OVA/OVF 仅支持单磁盘）。
+	Encrypted disks are refused. Machines with attached data disks can be exported as a .boxcraft archive (OVA/OVF holds one disk only; bare disk files write the system disk only).	加密磁盘不允许导出。已附加数据盘的虚拟机可导出为 .boxcraft 便携归档（OVA/OVF 仅支持单磁盘；裸磁盘文件仅写入系统盘）。
 	Encrypted. BoxCraft asks for the passphrase at every start.	已加密。BoxCraft 每次启动都会要求输入密码。
 	Encryption	加密
 	Encryption covers the contents of this machine's system disk file, using LUKS inside QCOW2. It does not cover the guest's memory while it runs, the EFI variables file, TPM state, the serial log, screenshots or the machine's name and settings. BoxCraft never saves the passphrase and asks for it at every start. A lost passphrase cannot be recovered. Encrypting an existing disk writes a new file and frees the old unencrypted one without wiping it. While a disk is encrypted, snapshots, clones, resizing, export and data disks are unavailable.	使用 QCOW2 内的 LUKS 加密此机器系统磁盘文件的内容，不覆盖客户机运行时的内存、EFI 变量文件、TPM 状态、串口日志、截图或机器名称与设置。BoxCraft 不保存密码，每次启动都会询问；密码丢失无法找回。加密现有磁盘会写入新文件并释放旧的未加密文件，但不会擦除其内容。磁盘加密期间，快照、克隆、扩容、导出和数据盘不可用。
@@ -1632,6 +1642,7 @@
 	Imported as “{set}”	以“{set}”导入
 	Imported raw disk	已导入原始磁盘
 	Imported virtual disk	已导入虚拟磁盘
+	Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac	导入含数据盘的归档需要 Linux x86-64 或搭载 Apple 芯片的 Mac
 	Importing data disks requires Linux x86-64 or an Apple silicon Mac	导入数据盘需要 Linux x86-64 或 Apple silicon Mac
 	Importing {} needs QEMU on Linux x86-64, an Apple silicon Mac or Windows x64	导入 {} 需要在 Linux x86-64、Apple silicon Mac 或 Windows x64 上的 QEMU
 	Import…	导入…
@@ -1774,6 +1785,7 @@
 	Keep its files	保留其文件
 	Keep lines together	保持行在一起
 	Keep running	保持运行
+	Keep running by default. Pause pauses this running guest when boxcraft-cli host-sleep prepare runs and resumes it on host-sleep resume without touching manually paused guests. Never forces power off.	默认保持运行。选择「暂停」后，运行 boxcraft-cli host-sleep prepare 时会暂停此运行中的客户机，并在 host-sleep resume 时恢复，不会触及手动暂停的客户机。绝不会强制断电。
 	Keep running on close	关闭窗口时保持运行
 	Keep running when the BoxCraft window closes	当 BoxCraft 窗口关闭时保持运行
 	Keep the clipboards in step automatically	自动保持剪贴板步骤
@@ -2277,6 +2289,7 @@
 	Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.	默认关闭。下次磁盘启动后可通过控制台「设备」菜单将运行内存降至最低 1/4（至少 256 MiB）再归还；客户机需 virtio balloon 驱动，Linux 自带。
 	Off by default. Includes vars.fd and per-snapshot firmware variables so custom boot entries travel with the archive.	默认关闭。包含 vars.fd 及各快照的固件变量，以便自定义启动项随归档一同迁移。
 	Off by default. Log file keeps what the guest writes to its first serial port in the VM's folder, up to 2 MiB, shown from the troubleshooting log page. Socket gives one program at a time a private Unix socket in the VM's folder, such as the console's serial terminal or boxcraft-cli serial-send; boxcraft-cli serial-socket prints its path for others. It keeps the same log of what the guest writes. Nothing listens on the network. Serial output can contain anything the guest prints, including passwords. Applies at the next start from disk, never during guided setup.	默认关闭。日志文件将首个串口输出保存在虚拟机文件夹中（最多 2 MiB，可在故障排查日志页查看）。Socket 每次只允许一个程序使用虚拟机文件夹中的私有 Unix 套接字，例如控制台的串口终端或 boxcraft-cli serial-send；boxcraft-cli serial-socket 可为其他程序打印路径。它同样会记录来宾写入的内容。不监听网络。串口输出可能包含来宾打印的任何内容，包括密码。下次从磁盘启动生效，引导安装期间不生效。
+	Off by default. Pauses this running persistent guest after the chosen console inactivity and resumes it automatically when you interact with or reopen its console. Manually paused guests stay paused. Never forces power off.	默认关闭。在所选控制台无操作时长后暂停此运行中的持久客户机，并在你操作或重新打开其控制台时自动恢复。手动暂停的客户机保持暂停。绝不会强制断电。
 	Off by default. Requires Sound above. Exposes a virtual microphone to the guest at the next disk boot and opens one host capture stream. Turn off and restart the guest to revoke access. Guided installs and live ISO sessions never receive microphone input.	默认关闭。需先开启上方的声音。下次从磁盘启动时会向来宾暴露一个虚拟麦克风，并打开一个主机音频采集流。关闭并重启来宾即可撤销访问。引导安装和 Live ISO 会话不会接收麦克风输入。
 	Off by default. The firmware has no Secure Boot.	默认关闭。固件没有安全启动（Secure Boot）。 
 	Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.	默认关闭。打开 BoxCraft 桌面时后台依次启动已关机的机器，状态栏显示名称。登录前或关闭桌面时不会启动（无系统服务）；无桌面启动可在登录脚本运行 boxcraft-cli autostart。
@@ -2297,7 +2310,7 @@
 	On	开
 	On a Mac, guided setup installs Windows 11 on Arm from Microsoft's English (United States) Arm64 image and the Arm64 images of Debian, Ubuntu Server and Fedora Server from Download ISO.	在 Mac 上，向导安装会使用微软的英语（美国）Arm64 镜像安装 Windows 11 on Arm，以及 Debian、Ubuntu Server 和 Fedora Server 的 Arm64 镜像（从下载的 ISO 安装）。
 	On a Mac, snapshots and automatic snapshots are offered for a disk QEMU runs. Apple's Virtualization framework has no snapshots. The saved number is kept.	在 Mac 上，QEMU 运行的磁盘可以提供快照和自动快照。苹果的虚拟化框架没有快照功能。已保存的数量会被保留。
-	On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.	默认开启，但标记为 DOS、OS/2、ReactOS 或 Windows 10 之前版本的客户机除外：它们没有代理，会要求为该通道设备安装驱动。客户机详情、发送与获取文件、时间同步和客户机命令都需要此通道及客户机内运行的 qemu-guest-agent。此设置从下次磁盘启动时生效，并会将虚拟机的其他设备顺移一个插槽，已安装的系统会察觉到这一变化。共享剪贴板的虚拟机会保留该通道的控制器。
+	On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.	默认开启，但标记为 DOS、OS/2、ReactOS 或 Windows 10 之前版本的客户机除外：它们没有代理，会要求为该通道设备安装驱动程序。客户机详情、发送和获取文件、时间同步与客户机命令需要该通道以及客户机中运行的 qemu-guest-agent。此设置将在下次从磁盘启动时生效，并将虚拟机的其他设备顺延一个插槽，已安装的系统会察觉这一变化。共享剪贴板的虚拟机会保留该通道的控制器。
 	On by default. Both lose the guest's unsaved work, and a power cut can damage its disk. Removing a machine, discarding a saved state and closing the window always ask.	默认开启。两者都会导致虚拟机未保存的工作丢失，而且断电可能损坏磁盘。移除虚拟机、丢弃保存的状态和关闭窗口总是会询问。
 	On by default. Off: a click on the display does nothing until you press Ctrl+G, so a stray click cannot hand the keyboard and pointer to the guest. Ctrl+Alt releases them either way.	默认启用。关闭后：点击显示器不会生效，直到按下 Ctrl+G，从而避免误点把键盘和鼠标交给客户机。无论哪种设置，Ctrl+Alt 都可释放它们。
 	On disk	在磁盘上
@@ -2315,6 +2328,7 @@
 	One line, up to 512 bytes	一行，最多512字节
 	One portable BoxCraft archive holding all disks, offline snapshots, portable settings and optional UEFI variables.	一个便携式 BoxCraft 归档，包含所有磁盘、离线快照、便携设置及可选的 UEFI 变量。
 	One serial port, written to a log file or offered to a local program through a socket.	一个串口，可写入日志文件或通过套接字提供给本地程序。
+	Only QEMU disks keep a troubleshooting log.	只有 QEMU 磁盘会保留故障排除日志。
 	Only Windows has Hyper-V setup to open ({reason})	只有 Windows 已设置 Hyper-V 可打开 ({reason})
 	Only a Hyper-V disk guest can have a GPU partition.	只有 Hyper-V 磁盘客户端可以拥有 GPU 分区。
 	Only a guest that runs from a disk can be suspended.	只有从磁盘运行的虚拟机才能被挂起。
@@ -2440,8 +2454,10 @@
 	Pattern	样式
 	Pause	暂停
 	Pause or resume, while it runs in the background	在后台运行时可以暂停或继续
+	Pause when idle	空闲时暂停
 	Paused	已暂停
 	Paused  ·  Ctrl+P to resume	已暂停 · 按 Ctrl+P 恢复
+	Paused automatically after {} idle. Click or press a key to resume.	空闲 {} 后已自动暂停。点击或按任意键继续。
 	Pending clone changed. Reload before recovery.	待处理的克隆已更改。恢复前请重新加载。
 	Per Inch	每英寸
 	Percent	百分比
@@ -2485,6 +2501,8 @@
 	Port forwarding rules saved.	端口转发规则已保存。
 	Port forwarding...	端口转发...
 	Port forwarding…	端口转发…
+	Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64	便携归档导出需要 QEMU 磁盘，且主机为 Linux x86-64、搭载 Apple 芯片的 Mac 或 Windows x64
+	Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64	便携归档导入需要 Linux x86-64、搭载 Apple 芯片的 Mac 或 Windows x64 上的 QEMU
 	Portrait	纵向
 	Ports on this computer that lead to a service inside the guest.	此计算机上指向客户机内服务的端口。
 	Position	位置
@@ -2498,6 +2516,7 @@
 	Power off and remove {}?	关闭并移除 {}？
 	Power off ends a QEMU disk session when the guest resets. Installer restarts are unchanged.	断电会在来宾重启时结束 QEMU 磁盘会话。安装程序重启不受影响。
 	Power off now	立即断电
+	Power off the guest to change a snapshot description.	请先关闭客户机，再更改快照描述。
 	Power off the guest to rename a snapshot.	要重命名快照，请关闭来宾电源。
 	Power off the machine first.	先关闭机器电源。
 	Power off this UEFI guest to take, restore or delete a snapshot. A running UEFI guest's snapshots cannot keep its UEFI variables yet.	要拍摄、恢复或删除快照，请关闭此UEFI来宾。正在运行的UEFI来宾的快照尚无法保留其UEFI变量。
@@ -2805,6 +2824,7 @@
 	Resume in background	后台恢复
 	Resume the guest first.	先恢复访客系统。
 	Resume the machine and shut it down, or discard its saved state, first.	先恢复虚拟机并关闭它，或者先丢弃其保存的状态。
+	Resumed automatically on use.	使用时已自动恢复。
 	Retry	重试
 	Reveal	显示位置
 	Reverse the order	颠倒顺序
@@ -2874,6 +2894,7 @@
 	Save bundle…	保存支持包…
 	Save changes	保存更改
 	Save changes to “{set}”?	是否保存对“{set}”的更改？
+	Save description	保存描述
 	Save file from guest	保存来自客户机的文件
 	Save folders	保存文件夹
 	Save for Web (Legacy)	为网络保存（旧版）
@@ -2962,7 +2983,7 @@
 	Select a place in this document:	选择文档中的位置：
 	Select a powered-off machine first.	请先选择一台已关闭的机器。
 	Select a row to see where it is and what can be done with it.	选择一行以查看它的位置以及可以对它执行的操作。
-	Select a snapshot to restore, rename or delete it. The arrow keys move through the tree.	选择一个快照以恢复、重命名或删除它。使用箭头键在树中移动。
+	Select a snapshot to see its details and actions. The arrow keys move through the tree.	选择一个快照以查看其详情和操作。使用箭头键在树中移动。
 	Select an artboard or a layer inside one.	选择画板或其中的图层。
 	Select at least one asset to export	至少选择一个资产以导出
 	Select installer media first.	请先选择安装介质。
@@ -3125,6 +3146,8 @@
 	Smallest File Size	最小文件大小
 	Smooth	平滑
 	Snapshot data may be lost. Obtain approval and set confirm to true.	快照数据可能会丢失。请获取批准并将 confirm 设置为 true。
+	Snapshot description	快照描述
+	Snapshot description saved.	快照描述已保存。
 	Snapshot disk contents and branch relationships are kept. Saved RAM and past hardware settings are not imported.	快照磁盘内容和分支关系会被保留。已保存的 RAM 和过去的硬件设置不会被导入。
 	Snapshot disk geometries differ or the snapshot chain exceeds the metadata budget	快照磁盘几何信息不一致，或快照链超出元数据上限
 	Snapshot edit published but directory flush failed ({e}). Refresh before retrying.	快照编辑已发布，但目录刷新失败（{e}）。请刷新后重试。
@@ -3140,10 +3163,12 @@
 	Snapshots do not cover this machine's data disks.	快照不包含此计算机的数据磁盘。
 	Snapshots need a disk. Create one from the machine overview.	快照需要磁盘。从机器概览创建一个。
 	Snapshots, the network setting and port rules, shared folders, discs and floppies, and every other hardware setting such as the display adapter, disk controller and sound. An import leaves the machine powered off and disconnected from the network.	快照、网络设置与端口规则、共享文件夹、光盘与软盘，以及显示适配器、磁盘控制器、声音等全部硬件设置。导入后虚拟机处于关机且未联网状态。
+	Snapshots.	快照。
 	Snapshots…	快照…
 	Socket	套接字
 	Sockets	插槽
 	Sockets times threads per core must divide the virtual CPUs evenly	插槽数乘以每核线程数必须能均分虚拟 CPU
+	Sockets, the CPU model, nested virtualization and the memory balloon are offered for QEMU disk guests on Linux x86-64. {elsewhere}	为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球。{elsewhere}
 	Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock	插槽、CPU 型号、嵌套虚拟化、内存气球和硬件时钟
 	Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock	插槽、CPU 型号、嵌套虚拟化、内存气球、在内存不够时启动和硬件时钟
 	Software emulation (slow)	软件模拟（较慢）
@@ -3325,6 +3350,7 @@
 	The Internal private segment is offered on Linux x86-64 hosts.	内部专用网段仅提供给 Linux x86-64 主机。
 	The JSON under Advanced has a problem, so this page shows the saved settings.	高级中的 JSON 有问题，所以此页面显示已保存的设置。
 	The OVA's disk is missing	OVA 的磁盘丢失
+	The SSH connection to {destination} failed or ended unexpectedly. The request outcome is unknown; check status before retrying a control.	到 {destination} 的 SSH 连接失败或意外中断。请求结果未知；重试控制前请先检查状态。
 	The SSH connection to {destination} timed out.	SSH 与 {destination} 的连接超时。
 	The SSH output reader failed.	SSH 输出读取失败。
 	The Secure Boot setting. An imported machine has Secure Boot off.	安全启动设置。导入后的虚拟机将关闭安全启动。
@@ -3357,7 +3383,6 @@
 	The current contents of the system disk, compared with the source sector by sector.	系统磁盘的当前内容，与源盘逐扇区一致。
 	The current state is what the disk holds now. Create a snapshot above to keep it.	当前状态就是磁盘现在的内容。创建上面的快照以保存它。
 	The current workspace can't be deleted.	当前工作区无法删除。
-	The disk alone, for a machine you set up yourself in the other program.	仅磁盘，用于你在其他程序中自己设置的虚拟机。
 	The disk controller choice is offered for QEMU disk guests.	磁盘控制器选项提供给 QEMU 磁盘虚拟机。
 	The disk copy was imported. Reload the library to see it: {error}	磁盘副本已导入。重新加载虚拟机库即可查看：{error}
 	The disk file grows as the guest writes to it. To enlarge the disk, enter a larger capacity and save while the machine is powered off and has no snapshots. It cannot shrink, and the guest must then extend its own partitions. Architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview.	当客户机写入时，磁盘文件会增长。要扩大磁盘，在机器关闭且没有快照时输入更大的容量并保存。磁盘不能缩小，之后客户机必须自己扩展分区。架构和固件是固定的。快照、克隆和删除都在机器概览里。
@@ -3390,6 +3415,7 @@
 	The font list offered is older than the one in use, so it wasn't used.	提供的字体列表比正在使用的旧，所以没有使用。
 	The fonts for {families} couldn't be updated in your system's fonts folder. Open a family to see why.	系统字体文件夹里无法更新 {families} 的字体。打开一个字体系列查看原因。
 	The graphics card the guest sees. Automatic gives 64-bit guests VirtIO and 32-bit guests Standard VGA. VirtIO 3D draws with a GPU of this computer.	客户机看到的显卡。「自动」为 64 位客户机提供 VirtIO，为 32 位客户机提供标准 VGA；VirtIO 3D 使用此计算机的 GPU 渲染。
+	The guest agent channel is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}	Linux x86-64 和搭载 Apple 芯片的 Mac 上的 QEMU 磁盘客户机提供客户代理通道。{ELSEWHERE}
 	The guest agent channel is offered for QEMU disk guests on Linux x86-64. {elsewhere}	Linux x86-64 上的 QEMU 磁盘客户机提供客户代理通道。{elsewhere}
 	The guest agent is disabled	来宾代理已被禁用
 	The guest clipboard text holds a NUL character and was not copied	来宾剪贴板文本包含一个 NUL 字符，未被复制
@@ -3507,6 +3533,10 @@
 	The staged OVA member was truncated	暂存的OVA成员已被截断。
 	The staged VMDK has an external extent	暂存的VMDK有一个外部扩展。
 	The suspended disk was not recorded. {error}	挂起的磁盘未被记录。{error}
+	The system disk	系统盘
+	The system disk alone, for a machine you set up yourself in the other program.	仅系统盘，用于你在其他程序中自己设置的虚拟机。
+	The system disk and 1 attached data disk	系统盘和 1 个已附加数据盘
+	The system disk and {data_disks} attached data disks	系统盘和 {data_disks} 个已附加数据盘
 	The target capacity is smaller than the source appliance disk	目标容量小于源设备磁盘。
 	The text has a character a US keyboard cannot type ({}) and was not typed	文本包含美式键盘无法输入的字符（{}），未输入。
 	The text is longer than {TYPE_LIMIT} characters and was not typed	文本长度超过{TYPE_LIMIT}个字符，未输入。
@@ -3567,6 +3597,8 @@
 	This frees {} and cannot be undone. The disks belonged to: {}.{}	这将释放 {}，且无法撤销。这些磁盘属于：{}.{}
 	This frees {} in the Media folder and cannot be undone. No machine uses the file.	这将释放介质文件夹中的 {}，且无法撤销。没有虚拟机使用该文件。
 	This guest cannot be detached: it runs only while this window is open. Other machines can start while it runs, and each keeps its own console here.	该虚拟机无法分离：只有在此窗口打开时才运行。它运行时其它虚拟机可以启动，每台虚拟机各自拥有自己的控制台。
+	This guest cannot be suspended to disk because {OPTICAL_EJECTED}. Shut it down instead.	此客户机无法挂起到磁盘，因为{OPTICAL_EJECTED}。请先将其关闭。
+	This guest cannot be suspended to disk because {why}. Shut it down instead.	此客户机无法挂起到磁盘，因为{why}。请先将其关闭。
 	This guest has no clipboard channel, so the text was not sent	这个虚拟机没有剪贴板通道，所以文本未被发送。
 	This guest has no shutdown service. Use Power off.	这个虚拟机没有关机服务。请使用关机功能。
 	This guest has one monitor.	此虚拟机只有一个显示器。
@@ -3794,6 +3826,7 @@
 	Use the console to send guest input	使用控制台发送客户机输入
 	Use the default library	使用默认库
 	Use up to 256 characters on one line for a snapshot description.	快照描述最多 256 个字符，且须为单行。
+	Use up to 256 characters on one line. Leave it empty to clear the description.	单行最多使用 256 个字符。留空可清除描述。
 	Use wildcards	使用通配符
 	Use {pane} settings	使用 {pane} 设置
 	Use:	使用：
@@ -3813,6 +3846,7 @@
 	VMDK input lock poisoned	VMDK 输入锁被污染
 	VMware disk location must be a nearby filename without paths or URLs	VMware 磁盘位置必须是附近的文件名，不能包含路径或 URL
 	VMware has this machine open (a .lck entry is beside it). Shut it down and close it in VMware first	VMware 正打开此虚拟机（旁边有 .lck 目录），请先关机并在 VMware 中关闭
+	VMware import supports x86 or x86_64 machines only; choose --architecture x86 or x86_64.	VMware 导入仅支持 x86 或 x86_64 虚拟机；请选择 --architecture x86 或 x86_64。
 	VMware machine	VMware 虚拟机
 	VMware machine (.vmx)	VMware 虚拟机 (.vmx)
 	VMware settings changed during import	导入过程中 VMware 配置发生变化
@@ -4025,6 +4059,7 @@
 	invalid Landlock policy: {e}	无效的 Landlock 策略：{e}
 	invalid value	无效值
 	it holds more than {TREE_LIMIT} files	它包含超过 {TREE_LIMIT} 个文件
+	its optical disc was ejected while it ran	其光盘在运行期间被弹出
 	its space	其空间
 	job state {code}	作业状态 {code}
 	kernelstub keeps the boot entries	kernelstub 保留启动项
@@ -4183,8 +4218,10 @@
 	{contributors} · {commits}	{contributors} · {commits}
 	{count} is not a valid count	{count} 不是有效计数
 	{c} of {n}{more}	{c} 的 {n}{more}
+	{data_disks} attached data disks: a bare disk export writes the system disk only.	{data_disks} 个已附加数据盘：裸磁盘导出仅写入系统盘。
 	{destination} has no BoxCraft provider, and it did not answer as a pvesh node: {second}	{destination} 没有 BoxCraft 提供者，并且它没有以 pvesh 节点响应：{second}
 	{destination} has no pvesh command.	{destination} 没有 pvesh 命令。
+	{disk_summary}, with the full offline snapshot tree and per-snapshot hardware metadata, SHA-256 verified on import.	{disk_summary}，以及完整的离线快照树和每个快照的硬件元数据，导入时通过 SHA-256 校验。
 	{distance} above centre	{distance} 在中心上方
 	{distance} below centre	{distance} 在中心下方
 	{distance} left of centre	{distance} 在中心左侧
@@ -4324,6 +4361,7 @@
 	{path} did not answer when asked for its devices.	{path} 在请求其设备时没有响应。
 	{phase} on {button}: moved {x}, {y}	{button} 上的 {phase}：移动了 {x}, {y}
 	{property}: {value}	{property}: {value}
+	{protocol} port {} on this computer is already in use, by another program or another guest, so the machine was not started. Stop what uses it, or choose another host port for the rule to guest port {} in Port forwarding.	{protocol} 端口 {} 已在本机被其他程序或其他客户机占用，因此虚拟机未能启动。请停止占用者，或在「端口转发」中为该规则选择另一个主机端口以映射到客户机端口 {}。
 	{requirements} Change them in Settings.	{requirements} 在设置中更改它们。
 	{requirements} Its guest OS must not be set to Windows.	{requirements} 其访客操作系统不得设置为 Windows。
 	{row}: {cells}	{row}：{cells}
@@ -4387,9 +4425,12 @@
 	{}   ·   {} {noun}	{}   ·   {} {noun}
 	{}  Reload failed. {error}	{} 重新加载失败。{error}
 	{} GiB	{} GiB
+	{} Image size matches a guided setup recipe for this computer. Install still checks the full digest before creating a disk.	{} 镜像大小与本机的引导式安装方案匹配。安装时仍会在创建磁盘前校验完整摘要。
 	{} MiB	{} MiB
+	{} No guided setup recipe matches this image size. Use manual install.	{} 没有与此镜像大小匹配的引导式安装方案。请使用手动安装。
 	{} Nothing was deleted.	{} 没有任何内容被删除。
 	{} already exists. An export never replaces anything. Choose a new name.	{} 已存在。导出不会替换任何文件，请选择新名称。
+	{} attached data disks	{} 个已附加数据盘
 	{} belongs to another account or another filesystem	{} 属于另一个账户或另一个文件系统
 	{} belongs to another account.	{} 属于另一个账户。
 	{} cannot be changed by this account	{} 无法被此账户更改

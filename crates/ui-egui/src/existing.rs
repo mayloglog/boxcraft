@@ -281,8 +281,12 @@ impl Review {
         if let (Some(architecture), Some(firmware)) = (self.form.architecture, self.form.firmware) {
             ui.add_space(6.);
             section(ui, boxcraft_i18n::tr("Also not carried over"));
-            let notes_firmware = if self.found.uefi_variables_included { Firmware::Bios } else { firmware };
-            for line in boxcraft_engine::import_notes(architecture, notes_firmware, self.found.tpm_excluded) {
+            for line in boxcraft_engine::import_notes_with_vars(
+                architecture,
+                firmware,
+                self.found.uefi_variables_included,
+                self.found.tpm_excluded,
+            ) {
                 Text::new(line).show(ui);
             }
             ui.add_space(6.);

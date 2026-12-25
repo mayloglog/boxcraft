@@ -885,3 +885,67 @@ fn media_disks_and_bundles_stay_inside_the_roots_and_deletion_needs_confirm() {
     assert_eq!(dir.path().join("outside").read_dir().unwrap().count(), 1);
     assert!(!dir.path().join("in/bundle.zip").exists() && !dir.path().join("in/copy.vmdk").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn termination_guard_cleans_up_on_drop_and_on_sigterm() {
+    use super::{SessionCleanup, TerminationGuard, finish_on_signal};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let cleanup = SessionCleanup::new(None);
+    let guard = TerminationGuard::install_with(cleanup.clone(), |_| {}).unwrap();
+    drop(guard);
+
+    let mut exited = None;
+    finish_on_signal(&cleanup, 15, |sig| exited = Some(128 + sig));
+    assert_eq!(exited, Some(143));
+
+    // Spawn a real stdio MCP server child, send SIGTERM while it waits on stdin, and verify
+    // the signal handler catches SIGTERM, runs session cleanup, and exits with 128 + SIGTERM.
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "--nocapture", "tests::mcp_serve_child_for_sigterm"])
+        .env("BOXCRAFT_SIGTERM_TEST_DIR", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut reply = String::new();
+    let mut seen = false;
+    while std::io::BufRead::read_line(&mut stdout, &mut reply).unwrap() > 0 {
+        if reply.contains("\"serverInfo\"") {
+            seen = true;
+            break;
+        }
+        reply.clear();
+    }
+    assert!(seen, "expected initialize reply from child MCP server");
+
+    let status = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(status.success());
+    let exit = child.wait().unwrap();
+    assert_eq!(exit.code(), Some(143));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "spawned by termination_guard_cleans_up_on_drop_and_on_sigterm"]
+fn mcp_serve_child_for_sigterm() {
+    let dir = std::path::PathBuf::from(std::env::var_os("BOXCRAFT_SIGTERM_TEST_DIR").unwrap());
+    let session = Session {
+        library: Some(dir.join("library.json")),
+        read_roots: vec![dir.clone()],
+        write_roots: vec![dir],
+        ..Default::default()
+    };
+    let _ = super::serve(session);
+}

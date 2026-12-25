@@ -150,10 +150,21 @@ pub fn import_check(name: &str, architecture: Architecture, firmware: Firmware) 
 /// What a machine made by an import does not get from its source, for the review before the import
 /// and its result. `tpm_left_out` is an appliance's record that its source had a TPM.
 pub fn import_notes(architecture: Architecture, firmware: Firmware, tpm_left_out: bool) -> Vec<String> {
+    import_notes_with_vars(architecture, firmware, false, tpm_left_out)
+}
+
+/// As [`import_notes`], omitting the UEFI variables warning when `uefi_variables_included` is true
+/// (such as a portable `.boxcraft` archive exported with `--include-uefi-vars`).
+pub fn import_notes_with_vars(
+    architecture: Architecture,
+    firmware: Firmware,
+    uefi_variables_included: bool,
+    tpm_left_out: bool,
+) -> Vec<String> {
     let mut notes = vec![
         boxcraft_i18n::tr("A network connection: the machine arrives powered off and disconnected. Choose its network in the machine's settings once you trust it.").to_owned(),
     ];
-    if firmware == Firmware::Uefi {
+    if firmware == Firmware::Uefi && !uefi_variables_included {
         notes.push(super::uefi_variables_note(architecture));
     }
     if tpm_left_out {
@@ -242,6 +253,13 @@ mod tests {
         assert!(manager.import_existing(&fake, None, Architecture::X86_64, Some(Firmware::Bios), None).is_err());
         assert!(manager.machines().is_empty());
         assert_eq!(std::fs::read(&fake).unwrap(), b"not a disk");
+
+        // VMware import is x86/x86_64 only and must refuse Arm64 before reading or registering anything.
+        let vmx = dir.path().join("Lab.vmx");
+        std::fs::write(&vmx, b".encoding = \"UTF-8\"\n").unwrap();
+        let err = manager.import_vmware(&vmx, None, Architecture::Aarch64).unwrap_err();
+        assert!(err.contains("x86 or x86_64"), "{err}");
+        assert!(manager.machines().is_empty());
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -288,5 +306,16 @@ mod tests {
         assert_eq!(imported.config.name, "ImportedLab");
         assert_eq!(imported.config.network, crate::Network::Disconnected);
         assert_eq!(imported.data_disks.len(), 1);
+    }
+
+    #[test]
+    fn import_notes_omit_uefi_variables_warning_only_when_archive_carried_them() {
+        let omitted = import_notes_with_vars(Architecture::Aarch64, Firmware::Uefi, false, false).join("\n");
+        assert!(omitted.contains("UEFI variables file"), "{omitted}");
+        let carried = import_notes_with_vars(Architecture::Aarch64, Firmware::Uefi, true, false).join("\n");
+        assert!(!carried.contains("UEFI variables file"), "{carried}");
+        assert!(carried.contains("network connection"), "{carried}");
+        let with_tpm = import_notes_with_vars(Architecture::X86_64, Firmware::Uefi, true, true).join("\n");
+        assert!(!with_tpm.contains("UEFI variables file") && with_tpm.contains("TPM"), "{with_tpm}");
     }
 }
