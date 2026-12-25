@@ -1987,7 +1987,7 @@ impl Desktop {
                     system.push((boxcraft_i18n::tr("Engine"), engine.label()));
                 }
                 if cfg.microphone && (super::PERSISTENT_HOST || engine == Some(boxcraft_engine::DiskEngine::Qemu)) {
-                    system.push(("Microphone", "Shared with guest"));
+                    system.push((boxcraft_i18n::tr("Microphone"), boxcraft_i18n::tr("Shared with guest")));
                 }
                 // Only QEMU reads the processor model and display adapter settings.
                 if super::PERSISTENT_HOST {
