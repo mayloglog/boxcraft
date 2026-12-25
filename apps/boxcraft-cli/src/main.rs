@@ -2015,7 +2015,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let rollback = manager.driver_rollback_guidance(id)?;
+            let rollback =
+                manager.driver_rollback_guidance_with_checkpoint(id, created.as_ref().map(|c| c.name.as_str()))?;
             let config = &manager.get(id)?.config;
             let guest = &config.guest;
             let mut reply = json!({

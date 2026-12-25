@@ -838,33 +838,66 @@ fn guest_tools_reports_rollback_guidance_and_creates_explicit_non_automatic_chec
         let _ = json(&["disk", id, "--engine", "qemu"]);
         let _ = json(&["data-disk", id, "--add", "1"]);
 
-        // Read-only query reports checkpoint_supported=true and creates no snapshots.
+        // Read-only query reports checkpoint_supported=true, creates no snapshots, and does not
+        // fabricate a restore_command for a non-existent checkpoint.
         let ready = json(&["guest-tools", id]);
         assert_eq!(ready["rollback"]["checkpoint_supported"], true);
         assert!(ready["rollback"]["pre_change_command"].as_str().unwrap().contains("--checkpoint"));
-        assert!(ready["rollback"]["restore_command"].as_str().unwrap().contains("--confirm"));
+        assert!(ready["rollback"].get("restore_command").is_none(), "{ready}");
+        assert!(
+            ready["rollback"]["recovery_steps"][0].as_str().unwrap().contains("<checkpoint name>"),
+            "{}",
+            ready["rollback"]["recovery_steps"][0]
+        );
         assert_eq!(json(&["snapshot", id, "list"])["snapshots"].as_array().unwrap().len(), 0);
 
-        // Explicit --checkpoint creates a non-automatic UTC checkpoint with the default description.
+        // Explicit --checkpoint creates a non-automatic UTC checkpoint with the default description,
+        // and both checkpoint.restore_command and rollback.restore_command name that exact checkpoint.
         let first = json(&["guest-tools", id, "--checkpoint"]);
         let first_name = first["checkpoint"]["name"].as_str().unwrap().to_owned();
         assert!(first_name.starts_with("Before guest tools "));
         assert!(first["checkpoint"]["description"].as_str().unwrap().contains("Pre-change rollback checkpoint"));
         assert!(first["checkpoint"]["restore_command"].as_str().unwrap().contains(&first_name));
+        assert_eq!(first["rollback"]["restore_command"], first["checkpoint"]["restore_command"]);
 
-        // Custom --checkpoint-name and --note preserve manual naming and description.
+        // A later read-only query reports the existing checkpoint's restore command, which actually restores it.
+        let after_first = json(&["guest-tools", id]);
+        assert_eq!(after_first["rollback"]["restore_command"], first["checkpoint"]["restore_command"]);
+        assert!(
+            after_first["rollback"]["recovery_steps"][0].as_str().unwrap().contains(&first_name),
+            "{}",
+            after_first["rollback"]["recovery_steps"][0]
+        );
+        let restored = run(&["snapshot", id, "restore", &first_name, "--confirm"]);
+        assert!(restored.status.success(), "{}", String::from_utf8_lossy(&restored.stderr));
+
+        // Custom --checkpoint-name and --note preserve manual naming and description, and both
+        // restore commands in the reply agree.
         let second =
             json(&["guest-tools", id, "--checkpoint-name", "Before virtio 0.1.302", "--note", "Upgrade driver disc"]);
         assert_eq!(second["checkpoint"]["name"], "Before virtio 0.1.302");
         assert_eq!(second["checkpoint"]["description"], "Upgrade driver disc");
+        assert_eq!(second["rollback"]["restore_command"], second["checkpoint"]["restore_command"]);
+        assert!(
+            second["rollback"]["recovery_steps"][0].as_str().unwrap().contains("Before virtio 0.1.302"),
+            "{}",
+            second["rollback"]["recovery_steps"][0]
+        );
+
+        // Custom --checkpoint-name without --note uses the default driver-checkpoint description,
+        // so later read-only guest-tools queries continue pointing at it.
+        let third = json(&["guest-tools", id, "--checkpoint-name", "Before virtio 0.1.303"]);
+        assert_eq!(third["rollback"]["restore_command"], third["checkpoint"]["restore_command"]);
+        let after_third = json(&["guest-tools", id]);
+        assert_eq!(after_third["rollback"]["restore_command"], third["checkpoint"]["restore_command"]);
 
         // Reserved automatic snapshot names are refused.
         assert!(!run(&["guest-tools", id, "--checkpoint-name", "Auto 2026-12-20 08.31.55"]).status.success());
 
-        // Both checkpoints appear in the snapshot tree as non-automatic with descriptions preserved.
+        // All three checkpoints appear in the snapshot tree as non-automatic with descriptions preserved.
         let listed = json(&["snapshot", id, "list"]);
         let tree = listed["tree"].as_array().unwrap();
-        assert_eq!(tree.len(), 2);
+        assert_eq!(tree.len(), 3);
         assert!(tree.iter().all(|node| node["automatic"] == false));
         let custom_node = tree.iter().find(|n| n["name"] == "Before virtio 0.1.302").unwrap();
         assert_eq!(custom_node["description"], "Upgrade driver disc");

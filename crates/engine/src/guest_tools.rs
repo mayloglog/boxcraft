@@ -217,8 +217,29 @@ impl CheckpointMode {
 
 /// Snapshot names must stay ASCII for both offline and running snapshot creation and for the
 /// rollback command printed in guidance, whatever the display language is.
+const DRIVER_CHECKPOINT_PREFIX: &str = "Before guest tools ";
+
 fn suggested_checkpoint_name() -> String {
-    format!("Before guest tools {}", chrono::Utc::now().format("%Y-%m-%d %H.%M.%S"))
+    format!("{DRIVER_CHECKPOINT_PREFIX}{}", chrono::Utc::now().format("%Y-%m-%d %H.%M.%S"))
+}
+
+fn is_driver_checkpoint(node: &crate::SnapshotNode) -> bool {
+    !node.automatic
+        && (node.name.starts_with(DRIVER_CHECKPOINT_PREFIX) || node.description == DEFAULT_DRIVER_CHECKPOINT_NOTE)
+}
+
+fn latest_driver_checkpoint(tree: &crate::SnapshotTree) -> Option<String> {
+    if let Some(current) = tree.current.parent.as_deref()
+        && tree.nodes.iter().any(|node| node.name == current && is_driver_checkpoint(node))
+    {
+        return Some(current.to_owned());
+    }
+    tree.nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| is_driver_checkpoint(node))
+        .max_by_key(|(idx, node)| (node.taken.unwrap_or(0), *idx))
+        .map(|(_, node)| node.name.clone())
 }
 
 fn validate_checkpoint_note(text: &str) -> Result<String, String> {
@@ -257,14 +278,19 @@ fn guest_recovery_step(guest: &str) -> String {
 fn recovery_steps(
     id: MachineId,
     config: &Definition,
-    checkpoint_name: &str,
+    existing_checkpoint: Option<&str>,
     checkpoint_supported: bool,
     engine: Option<DiskEngine>,
 ) -> Vec<String> {
-    let first = if checkpoint_supported {
+    let first = if let Some(checkpoint_name) = existing_checkpoint {
         format!(
             "If a driver or guest-tools upgrade breaks boot, display, or input, power off the guest and restore your pre-change checkpoint: `{}`.",
             restore_command(id, checkpoint_name)
+        )
+    } else if checkpoint_supported {
+        format!(
+            "Take a pre-change checkpoint first (`boxcraft-cli guest-tools {id} --checkpoint`). If a driver or guest-tools upgrade then breaks boot, display, or input, power off the guest and restore it with `{}`.",
+            restore_command(id, "<checkpoint name>")
         )
     } else if engine == Some(DiskEngine::Qemu) {
         format!(
@@ -375,9 +401,26 @@ impl Manager {
         Ok(CheckpointMode::Offline)
     }
 
+    fn existing_driver_checkpoint(&self, id: MachineId, engine: Option<DiskEngine>) -> Option<String> {
+        if engine != Some(DiskEngine::Qemu) {
+            return None;
+        }
+        self.snapshot_tree(id).ok().and_then(|tree| latest_driver_checkpoint(&tree))
+    }
+
     /// Read-only driver/guest-tools rollback readiness and recovery guidance for one machine.
-    /// Never creates snapshots, acquires disk locks, or modifies machine files.
+    /// Never creates snapshots or modifies machine files.
     pub fn driver_rollback_guidance(&self, id: MachineId) -> Result<DriverRollbackGuidance, String> {
+        self.driver_rollback_guidance_with_checkpoint(id, None)
+    }
+
+    /// Like `driver_rollback_guidance`, but uses `created_checkpoint` when a checkpoint was just
+    /// created in the same operation so both the created summary and rollback advice name it.
+    pub fn driver_rollback_guidance_with_checkpoint(
+        &self,
+        id: MachineId,
+        created_checkpoint: Option<&str>,
+    ) -> Result<DriverRollbackGuidance, String> {
         let machine = self.get(id).map_err(|e| e.to_string())?;
         let engine = self.disk_engine(id);
         let suggested = suggested_checkpoint_name();
@@ -386,9 +429,14 @@ impl Manager {
             Ok(mode) => (true, Some(mode.scope()), None),
             Err(reason) => (false, None, Some(reason)),
         };
+        let existing = match created_checkpoint {
+            Some(name) => Some(name.to_owned()),
+            None if machine.disk.is_some() => self.existing_driver_checkpoint(id, engine),
+            None => None,
+        };
         let pre_change_command = checkpoint_supported.then(|| format!("boxcraft-cli guest-tools {id} --checkpoint"));
-        let restore = checkpoint_supported.then(|| restore_command(id, &suggested));
-        let steps = recovery_steps(id, &machine.config, &suggested, checkpoint_supported, engine);
+        let restore = existing.as_deref().map(|name| restore_command(id, name));
+        let steps = recovery_steps(id, &machine.config, existing.as_deref(), checkpoint_supported, engine);
         Ok(DriverRollbackGuidance {
             checkpoint_supported,
             checkpoint_scope,
@@ -610,9 +658,93 @@ mod tests {
         assert!(guest_recovery_step("Other").contains("recovery boot"));
 
         // Hyper-V and Apple engines report honest non-QCOW2 guidance.
-        let hv_steps = recovery_steps(no_disk, &Definition::default(), "ckpt", false, Some(DiskEngine::HyperV));
+        let hv_steps = recovery_steps(no_disk, &Definition::default(), None, false, Some(DiskEngine::HyperV));
         assert!(hv_steps[0].contains("Hyper-V VHDX"));
-        let apple_steps = recovery_steps(no_disk, &Definition::default(), "ckpt", false, Some(DiskEngine::Apple));
+        let apple_steps = recovery_steps(no_disk, &Definition::default(), None, false, Some(DiskEngine::Apple));
         assert!(apple_steps[0].contains("Apple Virtualization"));
+
+        // Supported QEMU machine with no pre-change checkpoint yet must not name a made-up snapshot.
+        let no_ckpt_steps = recovery_steps(no_disk, &Definition::default(), None, true, Some(DiskEngine::Qemu));
+        assert!(no_ckpt_steps[0].contains("Take a pre-change checkpoint first"));
+        assert!(no_ckpt_steps[0].contains("<checkpoint name>"));
+        assert!(!no_ckpt_steps[0].contains("Before guest tools "));
+
+        // When a real pre-change checkpoint exists, the first step names that exact checkpoint.
+        let with_ckpt_steps = recovery_steps(
+            no_disk,
+            &Definition::default(),
+            Some("Before virtio 0.1.302"),
+            true,
+            Some(DiskEngine::Qemu),
+        );
+        assert!(with_ckpt_steps[0].contains("restore \"Before virtio 0.1.302\" --confirm"));
+    }
+
+    #[test]
+    fn latest_driver_checkpoint_prefers_current_branch_and_ignores_unrelated_or_auto_snapshots() {
+        use boxcraft_io::storage::tree::{OnDisk, list};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let disk_only = |items: &[(&str, u64)]| -> Vec<OnDisk> {
+            items
+                .iter()
+                .map(|(name, taken)| OnDisk { name: (*name).into(), taken: Some(*taken), memory: false })
+                .collect()
+        };
+
+        // Only automatic or unrelated manual snapshots -> None.
+        let unrelated = list(tmp.path(), &disk_only(&[("Auto 2026-12-25 01.00.00", 100), ("Fresh install", 200)]));
+        assert_eq!(latest_driver_checkpoint(&unrelated), None);
+
+        // Matches default-prefixed and default-note custom-named driver checkpoints, picking newest by timestamp.
+        std::fs::write(
+            tmp.path().join("snapshots.json"),
+            serde_json::json!({
+                "version": 1,
+                "current": "unknown",
+                "snapshots": {
+                    "Before guest tools 2026-12-25 05.48.56": {
+                        "taken": 100,
+                        "parent": "root",
+                        "description": DEFAULT_DRIVER_CHECKPOINT_NOTE
+                    },
+                    "Before virtio 0.1.302": {
+                        "taken": 200,
+                        "parent": { "snapshot": "Before guest tools 2026-12-25 05.48.56" },
+                        "description": DEFAULT_DRIVER_CHECKPOINT_NOTE
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let on_disk = disk_only(&[("Before guest tools 2026-12-25 05.48.56", 100), ("Before virtio 0.1.302", 200)]);
+        let two = list(tmp.path(), &on_disk);
+        assert_eq!(latest_driver_checkpoint(&two).as_deref(), Some("Before virtio 0.1.302"));
+
+        // When current state explicitly descends from an earlier branch's driver checkpoint, prefer it.
+        std::fs::write(
+            tmp.path().join("snapshots.json"),
+            serde_json::json!({
+                "version": 1,
+                "current": { "snapshot": "Before guest tools 2026-12-25 05.48.56" },
+                "snapshots": {
+                    "Before guest tools 2026-12-25 05.48.56": {
+                        "taken": 100,
+                        "parent": "root",
+                        "description": DEFAULT_DRIVER_CHECKPOINT_NOTE
+                    },
+                    "Before virtio 0.1.302": {
+                        "taken": 200,
+                        "parent": { "snapshot": "Before guest tools 2026-12-25 05.48.56" },
+                        "description": DEFAULT_DRIVER_CHECKPOINT_NOTE
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let branched = list(tmp.path(), &on_disk);
+        assert_eq!(latest_driver_checkpoint(&branched).as_deref(), Some("Before guest tools 2026-12-25 05.48.56"));
     }
 }

@@ -91,12 +91,12 @@ fn engine_line(engine: DiskEngine, config: &Definition) -> String {
         DiskEngine::Qemu => {
             // An offline snapshot of a UEFI disk keeps its variables file too.
             boxcraft_i18n::tf!(
-                "{}   ·   A QCOW2 disk. Gives snapshots, clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, from the console's Devices menu or kept in step automatically when that box is ticked, and a guest that keeps running in the background and can be reconnected.",
-                "{}   ·   QCOW2 磁盘。支持快照、克隆、调整大小、导出、回收站、挂起、通过 9p 共享文件夹、按允许方向复制剪贴板文本（可通过控制台「设备」菜单或勾选自动同步），以及客户机在后台持续运行并重新连接。",
+                "{}   ·   A QCOW2 disk. Gives snapshots, clone, resize, export, suspend, shared folders over 9p, clipboard text in the directions you allow, from the console's Devices menu or kept in step automatically when that box is ticked, and a guest that keeps running in the background and can be reconnected.",
+                "{}   ·   QCOW2 磁盘。支持快照、克隆、调整大小、导出、挂起、通过 9p 共享文件夹、按允许方向复制剪贴板文本（可通过控制台「设备」菜单或勾选自动同步），以及客户机在后台持续运行并重新连接。",
                 qemu_label(config)
             )
         }
-        DiskEngine::Apple => boxcraft_i18n::tr("Apple Virtualization   ·   A raw disk image. Gives shared folders and an optional shared clipboard. Lacks snapshots, clone, resize, export, Trash, suspend and x86 guests, and the guest stops when its console closes.").into(),
+        DiskEngine::Apple => boxcraft_i18n::tr("Apple Virtualization   ·   A raw disk image. Gives shared folders and an optional shared clipboard. Lacks snapshots, clone, resize, export, suspend and x86 guests, and the guest stops when its console closes.").into(),
         DiskEngine::HyperV => boxcraft_i18n::tr("Hyper-V   ·   A VHDX disk. Gives snapshots and clones as full copies. When its console closes the guest can keep running in Hyper-V, as Settings or the close question say.").into(),
     }
 }

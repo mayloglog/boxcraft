@@ -1441,8 +1441,9 @@ impl Captures {
         heading(ui, &boxcraft_i18n::tf!("Traffic captures   ·   {machine}", "流量捕获 · {machine}"));
         caption(
             ui,
-            &format!(
-                "Network traffic recorded from this VM's console with Devices → Start traffic capture, as pcap files for Wireshark or tcpdump. A capture holds everything the guest sent and received, including passwords, cookies and personal data sent without encryption. Keep the files private and read them before you share one. Each stops at {} and a VM keeps up to 16. They stay in the VM's folder, move to Trash with it and are never copied into a clone or a support bundle.",
+            &boxcraft_i18n::tf!(
+                "Network traffic recorded from this VM's console with Devices → Start traffic capture, as pcap files for Wireshark or tcpdump. A capture holds everything the guest sent and received, including passwords, cookies and personal data sent without encryption. Keep the files private and read them before you share one. Each stops at {} and a VM keeps up to 16. They stay in the VM's folder. Removing the VM and choosing to delete its files deletes the captures for good. Captures are never copied into a clone or a support bundle.",
+                "由控制台「设备 → 开始流量捕获」录制的网络流量，以 pcap 文件供 Wireshark 或 tcpdump 使用。捕获包含客户机收发的全部内容，包括密码、Cookie 和未加密的个人信息。请妥善保管文件，分享前先阅读。每次捕获在 {} 停止，每台虚拟机最多保留 16 个。文件保存在虚拟机文件夹中；删除虚拟机并选择删除其文件将永久删除捕获。捕获不会复制到克隆或支持包中。",
                 activity::bytes(boxcraft_engine::CAPTURE_LIMIT)
             ),
         );
