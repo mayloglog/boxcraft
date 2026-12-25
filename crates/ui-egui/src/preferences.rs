@@ -754,6 +754,7 @@ impl Desktop {
             if restored != current.ui.language {
                 boxcraft_i18n::init(restored.as_str());
                 self.host.refresh_diagnostics();
+                self.refresh_editor_locale();
                 crate::install_host(ui.ctx());
                 ui.ctx().request_repaint();
             }
@@ -775,8 +776,9 @@ impl Desktop {
             && self.preferences.try_language(language)
         {
             boxcraft_i18n::init(language.as_str());
-            // Cached probe diagnostics were formatted in the old locale; rebuild them now.
+            // Cached probe diagnostics and editor explanations were formatted in the old locale; rebuild them now.
             self.host.refresh_diagnostics();
+            self.refresh_editor_locale();
             // The options are rebuilt in the newly active locale; refresh the bound label too.
             self.preferences.language_text = language_label(language).to_owned();
             crate::install_host(ui.ctx());

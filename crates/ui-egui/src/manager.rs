@@ -586,6 +586,14 @@ impl Desktop {
         }
     }
 
+    /// Rebuild the editor's cached explanations in the active locale after a language change,
+    /// without replacing the editor or discarding unsaved edits.
+    pub(super) fn refresh_editor_locale(&mut self) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.refresh_locale(&self.manager);
+        }
+    }
+
     fn execute(&mut self, cmd: Command) {
         let selected = self.selection;
         self.about = false;

@@ -1,9 +1,9 @@
 use super::{action, caption, heading, literal_caption};
 use boxcraft_engine::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, DataDisk, Definition, DiskController,
-    DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Network, NetworkCard, Place, Processor, SecureBoot,
-    Serial, Setting, SetupPlan, Status, agent_by_default, describe, format_cpu_affinity, live_compatibility,
-    parse_cpu_affinity,
+    DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Manager, Network, NetworkCard, Place, Processor,
+    SecureBoot, Serial, Setting, SetupPlan, Status, agent_by_default, describe, format_cpu_affinity,
+    live_compatibility, parse_cpu_affinity,
 };
 use craft_behavior::{IconId, Selection, keyed};
 use craft_theme::Variant;
@@ -395,8 +395,43 @@ enum BootOffer {
     Install,
 }
 
+/// Explanations shown on Settings when a new machine's disk would be made by the host's own engine,
+/// which offers none of the QEMU-only features. They are formatted in the active locale.
+fn draft_explanations() -> [Option<String>; 4] {
+    if super::PERSISTENT_HOST {
+        return [None, None, None, None];
+    }
+    [
+        Some(
+            boxcraft_i18n::tr(
+                "A serial port is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+            )
+            .into(),
+        ),
+        Some(
+            boxcraft_i18n::tr(
+                "Data disks are offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+            )
+            .into(),
+        ),
+        Some(
+            boxcraft_i18n::tr(
+                "A floppy drive is offered for x86 QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+            )
+            .into(),
+        ),
+        Some(
+            boxcraft_i18n::tr(
+                "Remote display is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
+            )
+            .into(),
+        ),
+    ]
+}
+
 impl Editor {
     pub fn new(id: Option<MachineId>, config: Definition) -> Self {
+        let [no_serial_port, no_data_disks, no_floppy, no_remote_display] = draft_explanations();
         Self {
             id,
             iso: None,
@@ -409,32 +444,11 @@ impl Editor {
             qemu_disk: false,
             runs_on_qemu: false,
             qemu_probe: None,
-            // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
-            no_serial_port: (!super::PERSISTENT_HOST).then(|| {
-                boxcraft_i18n::tr(
-                    "A serial port is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
-                )
-                .into()
-            }),
-            no_data_disks: (!super::PERSISTENT_HOST).then(|| {
-                boxcraft_i18n::tr(
-                    "Data disks are offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
-                )
-                .into()
-            }),
-            no_floppy: (!super::PERSISTENT_HOST).then(|| {
-                boxcraft_i18n::tr(
-                    "A floppy drive is offered for x86 QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
-                )
-                .into()
-            }),
+            no_serial_port,
+            no_data_disks,
+            no_floppy,
             kept_disc: super::PERSISTENT_HOST,
-            no_remote_display: (!super::PERSISTENT_HOST).then(|| {
-                boxcraft_i18n::tr(
-                    "Remote display is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.",
-                )
-                .into()
-            }),
+            no_remote_display,
             disk_usage: None,
             data_disks: Vec::new(),
             data_disk_limit: 0,
@@ -506,6 +520,26 @@ impl Editor {
             boot_menu: config.boot_menu,
             boot_order: config.boot_order,
         }
+    }
+
+    /// Recompute the cached locale-dependent explanations after the display language changes,
+    /// leaving the editor and all unsaved fields intact.
+    pub(super) fn refresh_locale(&mut self, manager: &Manager) {
+        let [no_serial_port, no_data_disks, no_floppy, no_remote_display] =
+            if let Some(id) = self.id.filter(|id| manager.get(*id).is_ok()) {
+                [
+                    manager.serial_port(id).err(),
+                    manager.data_disks(id).err(),
+                    manager.floppy_drive(id).err(),
+                    manager.remote_display_offered(id).err(),
+                ]
+            } else {
+                draft_explanations()
+            };
+        self.no_serial_port = no_serial_port;
+        self.no_data_disks = no_data_disks;
+        self.no_floppy = no_floppy;
+        self.no_remote_display = no_remote_display;
     }
 
     /// Show the category that owns a setting.
