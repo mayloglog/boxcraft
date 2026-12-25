@@ -12,8 +12,8 @@ mod guest_tools;
 pub mod install;
 pub use existing::{Existing, ExistingKind, import_check, import_notes, inspect_existing};
 pub use export::{
-    ApplianceExport, ArchiveExportOptions, ArchiveSummary, ExportOptions, Exported, TPM_LOSS, export_notes,
-    inspect_archive, is_archive_path, uefi_variables_note,
+    ApplianceExport, ArchiveExportOptions, ArchiveSummary, ExportOptions, Exported, TPM_LOSS, archive_export_notes,
+    export_notes, inspect_archive, is_archive_path, uefi_variables_note,
 };
 pub use guest_tools::{
     DEFAULT_DRIVER_CHECKPOINT_NOTE, DRIVER_CHECKPOINT_POLICY, DriverCheckpoint, DriverRollbackGuidance, GuestTools,
@@ -119,11 +119,12 @@ pub use boxcraft_io::{Appliance, Declared, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, Definition, DiskController,
-    DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Network, NetworkCard, Processor, SecureBoot, Serial,
-    SnapshotHardware, Sort, agent_by_default, balloon_floor_mib, format_cpu_affinity, parse_cpu_affinity, time_label,
-    utc_label,
+    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, Network, NetworkCard, Processor, SecureBoot,
+    Serial, SnapshotHardware, Sort, agent_by_default, balloon_floor_mib, format_cpu_affinity, parse_cpu_affinity,
+    time_label, utc_label,
 };
 pub use network::SummarizedCapture;
+pub use persistent::HostSleepOutcome;
 
 /// A Unix time in this computer's time zone with its offset, for the desktop. Stored times, names
 /// and CLI output stay in UTC so they read the same on every host.
@@ -173,6 +174,7 @@ pub fn running_changes(saved: &Definition, edited: &Definition) -> Definition {
         favorite: edited.favorite,
         autostart: edited.autostart,
         keep_running_on_close: edited.keep_running_on_close,
+        host_sleep: edited.host_sleep,
         ..saved.clone()
     }
 }

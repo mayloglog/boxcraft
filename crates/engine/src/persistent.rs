@@ -620,6 +620,19 @@ mod qemu {
             self.instance(id)?.pointer(steps, frame.width, frame.height)
         }
         pub fn control(&self, id: MachineId, action: Control) -> Result<(), String> {
+            let clear_marker =
+                matches!(action, Control::Resume | Control::PowerOff | Control::Shutdown | Control::Reset);
+            let result = self.control_inner(id, action);
+            if result.is_ok()
+                && clear_marker
+                && let Ok(dir) = self.disk_dir(id)
+            {
+                super::clear_sleep_marker(&dir);
+            }
+            result
+        }
+
+        fn control_inner(&self, id: MachineId, action: Control) -> Result<(), String> {
             #[cfg(target_os = "macos")]
             if let Some(dir) = self.apple_guest(id) {
                 return boxcraft_host::vz::control(&dir, action);
@@ -1782,6 +1795,241 @@ impl Manager {
             session
         })
     }
+
+    /// Pause every running machine configured with `HostSleep::Pause` and mark it with a private
+    /// session-bound `sleep-paused` file so `resume_after_host_sleep` resumes only guests paused by
+    /// host sleep. Manually paused guests and `HostSleep::KeepRunning` guests are untouched, and
+    /// nothing is ever forced off or discarded.
+    pub fn prepare_for_host_sleep(&self) -> Result<Vec<HostSleepOutcome>, String> {
+        let mut outcomes = Vec::new();
+        for machine in self.machines() {
+            if let Some(outcome) = prepare_machine_for_host_sleep(
+                machine,
+                || self.machine_state(machine.id),
+                || {
+                    #[cfg(qemu_host)]
+                    {
+                        self.instance(machine.id).ok().map(|run| run.session_token())
+                    }
+                    #[cfg(not(qemu_host))]
+                    {
+                        None
+                    }
+                },
+                || self.control(machine.id, Control::Pause),
+                || self.disk_dir(machine.id),
+            ) {
+                outcomes.push(outcome);
+            }
+        }
+        Ok(outcomes)
+    }
+
+    /// Resume machines paused by `prepare_for_host_sleep` whose live session token still matches
+    /// the marker, and sync the guest clock best-effort through `qemu-guest-agent`. Stale markers
+    /// from stopped or restarted sessions are cleaned up without touching the guest.
+    pub fn resume_after_host_sleep(&self) -> Result<Vec<HostSleepOutcome>, String> {
+        let mut outcomes = Vec::new();
+        for machine in self.machines() {
+            let Ok(dir) = self.disk_dir(machine.id) else {
+                continue;
+            };
+            if let Some(outcome) = resume_machine_after_host_sleep(
+                machine,
+                &dir,
+                || self.machine_state(machine.id),
+                || {
+                    #[cfg(qemu_host)]
+                    {
+                        self.instance(machine.id).ok().map(|run| run.session_token())
+                    }
+                    #[cfg(not(qemu_host))]
+                    {
+                        None
+                    }
+                },
+                || self.control(machine.id, Control::Resume),
+                || self.sync_time(machine.id),
+            ) {
+                outcomes.push(outcome);
+            }
+        }
+        Ok(outcomes)
+    }
+}
+
+fn prepare_machine_for_host_sleep(
+    machine: &crate::Machine,
+    state: impl FnOnce() -> Result<String, String>,
+    session_token: impl FnOnce() -> Option<MachineId>,
+    pause: impl FnOnce() -> Result<(), String>,
+    disk_dir: impl FnOnce() -> Result<std::path::PathBuf, String>,
+) -> Option<HostSleepOutcome> {
+    if machine.config.host_sleep != crate::HostSleep::Pause {
+        return None;
+    }
+    let current = state().ok()?;
+    match current.as_str() {
+        "running" => {
+            let token = session_token();
+            Some(match pause() {
+                Ok(()) => {
+                    let detail = disk_dir()
+                        .and_then(|dir| write_sleep_marker(&dir, token))
+                        .err()
+                        .map(|err| format!("Paused, but could not record sleep marker ({err})."));
+                    HostSleepOutcome { id: machine.id, name: machine.config.name.clone(), action: "paused", detail }
+                }
+                Err(err) => HostSleepOutcome {
+                    id: machine.id,
+                    name: machine.config.name.clone(),
+                    action: "failed",
+                    detail: Some(err),
+                },
+            })
+        }
+        "paused" => Some(HostSleepOutcome {
+            id: machine.id,
+            name: machine.config.name.clone(),
+            action: "already_paused",
+            detail: Some("Manually paused; left paused for wake.".into()),
+        }),
+        _ => None,
+    }
+}
+
+fn resume_machine_after_host_sleep(
+    machine: &crate::Machine,
+    dir: &Path,
+    state: impl FnOnce() -> Result<String, String>,
+    session_token: impl FnOnce() -> Option<MachineId>,
+    resume: impl FnOnce() -> Result<(), String>,
+    sync_time: impl FnOnce() -> Result<(), String>,
+) -> Option<HostSleepOutcome> {
+    let marker = match read_sleep_marker(dir) {
+        Ok(Some(marker)) => marker,
+        Ok(None) => return None,
+        Err(err) => {
+            clear_sleep_marker(dir);
+            return Some(HostSleepOutcome {
+                id: machine.id,
+                name: machine.config.name.clone(),
+                action: "cleared_stale",
+                detail: Some(err),
+            });
+        }
+    };
+    let current = match state() {
+        Ok(state) => state,
+        Err(err) => {
+            return Some(HostSleepOutcome {
+                id: machine.id,
+                name: machine.config.name.clone(),
+                action: "failed",
+                detail: Some(err),
+            });
+        }
+    };
+    if current != "paused" {
+        clear_sleep_marker(dir);
+        return Some(HostSleepOutcome {
+            id: machine.id,
+            name: machine.config.name.clone(),
+            action: "cleared_stale",
+            detail: Some(format!("Machine is {current}, not paused.")),
+        });
+    }
+    if let Some(expected_token) = marker.token
+        && session_token() != Some(expected_token)
+    {
+        clear_sleep_marker(dir);
+        return Some(HostSleepOutcome {
+            id: machine.id,
+            name: machine.config.name.clone(),
+            action: "cleared_stale",
+            detail: Some("Session changed since host sleep; left paused.".into()),
+        });
+    }
+    Some(match resume() {
+        Ok(()) => {
+            clear_sleep_marker(dir);
+            let detail = sync_time().ok().map(|()| "Guest clock synced.".to_owned());
+            HostSleepOutcome { id: machine.id, name: machine.config.name.clone(), action: "resumed", detail }
+        }
+        Err(err) => {
+            HostSleepOutcome { id: machine.id, name: machine.config.name.clone(), action: "failed", detail: Some(err) }
+        }
+    })
+}
+
+/// Marker filename kept inside a machine folder while a guest is paused by `prepare_for_host_sleep`.
+const SLEEP_PAUSED: &str = "sleep-paused";
+const MAX_SLEEP_MARKER_BYTES: u64 = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SleepMarker {
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<MachineId>,
+}
+
+/// Result of a `prepare_for_host_sleep` or `resume_after_host_sleep` step for one machine.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct HostSleepOutcome {
+    pub id: MachineId,
+    pub name: String,
+    pub action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+fn write_sleep_marker(dir: &Path, token: Option<MachineId>) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let path = dir.join(SLEEP_PAUSED);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        Ok(_) => return Err("Unexpected non-regular sleep-paused entry in machine folder.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let payload = serde_json::to_vec(&SleepMarker { version: 1, token }).map_err(|e| e.to_string())?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path).map_err(|e| e.to_string())?;
+    file.write_all(&payload).and_then(|()| file.sync_all()).map_err(|e| e.to_string())
+}
+
+fn read_sleep_marker(dir: &Path) -> Result<Option<SleepMarker>, String> {
+    let path = dir.join(SLEEP_PAUSED);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not inspect sleep-paused marker: {e}")),
+    };
+    if !meta.is_file() || meta.len() > MAX_SLEEP_MARKER_BYTES {
+        return Err("Invalid sleep-paused marker in machine folder.".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read sleep-paused marker: {e}"))?;
+    let marker: SleepMarker =
+        serde_json::from_slice(&bytes).map_err(|_| "Corrupt sleep-paused marker in machine folder.".to_owned())?;
+    if marker.version != 1 {
+        return Err(format!("Unsupported sleep-paused marker version {}.", marker.version));
+    }
+    Ok(Some(marker))
+}
+
+fn clear_sleep_marker(dir: &Path) {
+    let path = dir.join(SLEEP_PAUSED);
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(qemu_host)]
@@ -1942,4 +2190,215 @@ fn file_and_directory_transfer_progress_wrappers_fail_cleanly_when_machine_is_st
     assert!(manager.fetch_dir(id, "/tmp/drop", &dir.path().join("fetched")).is_err());
     assert!(manager.fetch_dir_with_progress(id, "/tmp/drop", &dir.path().join("fetched"), &mut |_, _| true).is_err());
     assert!(!dest.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn host_sleep_markers_and_stopped_machine_policies_behave_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let token = MachineId::new_v4();
+
+    // Missing marker -> Ok(None).
+    assert_eq!(read_sleep_marker(folder), Ok(None));
+
+    // Write + read round-trip + clear.
+    write_sleep_marker(folder, Some(token)).unwrap();
+    assert_eq!(read_sleep_marker(folder), Ok(Some(SleepMarker { version: 1, token: Some(token) })));
+    clear_sleep_marker(folder);
+    assert_eq!(read_sleep_marker(folder), Ok(None));
+
+    // Corrupt, unsupported version, oversized, and non-regular markers are refused cleanly.
+    let marker_path = folder.join(SLEEP_PAUSED);
+    std::fs::write(&marker_path, b"{bad").unwrap();
+    assert!(read_sleep_marker(folder).is_err());
+    std::fs::write(&marker_path, br#"{"version":2}"#).unwrap();
+    assert!(read_sleep_marker(folder).unwrap_err().contains("version 2"));
+    std::fs::write(&marker_path, vec![b' '; (MAX_SLEEP_MARKER_BYTES + 1) as usize]).unwrap();
+    assert!(read_sleep_marker(folder).is_err());
+    std::fs::remove_file(&marker_path).unwrap();
+    std::fs::create_dir(&marker_path).unwrap();
+    assert!(read_sleep_marker(folder).is_err());
+    assert!(write_sleep_marker(folder, None).is_err());
+    std::fs::remove_dir(&marker_path).unwrap();
+
+    // Stopped machines with HostSleep::Pause are no-ops during prepare, and stale markers are cleaned on resume.
+    let lib = dir.path().join("lab.json");
+    let mut manager = Manager::open(Some(lib.clone())).unwrap();
+    let id = manager
+        .create(crate::Definition {
+            name: "SleepLab".into(),
+            host_sleep: crate::HostSleep::Pause,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(manager.prepare_for_host_sleep().unwrap().is_empty());
+    assert!(manager.resume_after_host_sleep().unwrap().is_empty());
+
+    // Simulate a leftover marker inside a stopped machine's folder: resume clears it safely.
+    let vm_dir = boxcraft_io::storage::directory(&lib, id).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut private = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.recursive(true).create(&vm_dir).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(vm_dir.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    write_sleep_marker(&vm_dir, Some(token)).unwrap();
+    let resumed = manager.resume_after_host_sleep().unwrap();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].action, "cleared_stale");
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Host sleep policy can be changed while a guest runs (running_changes allows it).
+    let base = crate::Definition::default();
+    let edited = crate::Definition { host_sleep: crate::HostSleep::Pause, ..base.clone() };
+    assert!(crate::only_running_changes(&base, &edited));
+
+    // Exercise every prepare/resume state transition directly on a machine folder.
+    let mut keep_machine = manager.get(id).unwrap().clone();
+    keep_machine.config.host_sleep = crate::HostSleep::KeepRunning;
+    assert!(
+        prepare_machine_for_host_sleep(
+            &keep_machine,
+            || Ok("running".into()),
+            || Some(token),
+            || panic!("KeepRunning must never pause"),
+            || Ok(vm_dir.clone()),
+        )
+        .is_none()
+    );
+
+    let pause_machine = manager.get(id).unwrap().clone();
+    // Manually paused guest is reported already_paused and gets no marker.
+    let already = prepare_machine_for_host_sleep(
+        &pause_machine,
+        || Ok("paused".into()),
+        || Some(token),
+        || panic!("already paused must not re-pause"),
+        || Ok(vm_dir.clone()),
+    )
+    .unwrap();
+    assert_eq!(already.action, "already_paused");
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Pause failure reports failed without writing a marker.
+    let failed_pause = prepare_machine_for_host_sleep(
+        &pause_machine,
+        || Ok("running".into()),
+        || Some(token),
+        || Err("qmp closed".into()),
+        || Ok(vm_dir.clone()),
+    )
+    .unwrap();
+    assert_eq!(failed_pause.action, "failed");
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Successful pause with failing marker write reports paused with detail.
+    let marker_err = prepare_machine_for_host_sleep(
+        &pause_machine,
+        || Ok("running".into()),
+        || Some(token),
+        || Ok(()),
+        || Err("no folder".into()),
+    )
+    .unwrap();
+    assert_eq!(marker_err.action, "paused");
+    assert!(marker_err.detail.as_deref().unwrap().contains("sleep marker"));
+
+    // Successful pause writes session-bound marker.
+    let paused = prepare_machine_for_host_sleep(
+        &pause_machine,
+        || Ok("running".into()),
+        || Some(token),
+        || Ok(()),
+        || Ok(vm_dir.clone()),
+    )
+    .unwrap();
+    assert_eq!(paused.action, "paused");
+    assert_eq!(paused.detail, None);
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(Some(SleepMarker { version: 1, token: Some(token) })));
+
+    // State query failure leaves marker untouched and reports failed.
+    let state_err = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Err("probe failed".into()),
+        || Some(token),
+        || panic!("must not resume on state error"),
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(state_err.action, "failed");
+    assert!(read_sleep_marker(&vm_dir).unwrap().is_some());
+
+    // Mismatched session token clears stale marker and leaves guest paused.
+    let other_token = MachineId::new_v4();
+    let stale_tok = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Ok("paused".into()),
+        || Some(other_token),
+        || panic!("must not resume mismatched session"),
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(stale_tok.action, "cleared_stale");
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Corrupt marker is cleared cleanly on resume.
+    std::fs::write(vm_dir.join(SLEEP_PAUSED), b"{bad").unwrap();
+    let corrupt = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Ok("paused".into()),
+        || Some(token),
+        || panic!("must not resume corrupt marker"),
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(corrupt.action, "cleared_stale");
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Resume failure reports failed and keeps marker for retry.
+    write_sleep_marker(&vm_dir, Some(token)).unwrap();
+    let resume_err = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Ok("paused".into()),
+        || Some(token),
+        || Err("qmp refused".into()),
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(resume_err.action, "failed");
+
+    // Matching session token resumes, clears marker, and records best-effort sync_time.
+    let resumed_ok = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Ok("paused".into()),
+        || Some(token),
+        || Ok(()),
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(resumed_ok.action, "resumed");
+    assert_eq!(resumed_ok.detail.as_deref(), Some("Guest clock synced."));
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
+
+    // Sync time failure does not fail resume.
+    write_sleep_marker(&vm_dir, Some(token)).unwrap();
+    let resumed_nosync = resume_machine_after_host_sleep(
+        &pause_machine,
+        &vm_dir,
+        || Ok("paused".into()),
+        || Some(token),
+        || Ok(()),
+        || Err("no agent".into()),
+    )
+    .unwrap();
+    assert_eq!(resumed_nosync.action, "resumed");
+    assert_eq!(resumed_nosync.detail, None);
+    assert_eq!(read_sleep_marker(&vm_dir), Ok(None));
 }

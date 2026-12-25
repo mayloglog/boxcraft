@@ -292,6 +292,7 @@ fn portable(mut machine: super::Machine) -> super::Machine {
     machine.config.remote_display = None;
     machine.config.autostart = false;
     machine.config.microphone = false;
+    machine.config.host_sleep = boxcraft_model::HostSleep::KeepRunning;
     machine
 }
 
@@ -380,8 +381,8 @@ fn kept_definition(dir: &Path, id: MachineId) -> Result<Option<super::Machine>, 
         return Err(boxcraft_i18n::tf!(
             "The saved {KEPT_DEFINITION} in this kept folder uses format version {}, which this version of BoxCraft cannot read.",
             "此保留文件夹中的 {KEPT_DEFINITION} 使用了格式版本 {}，当前版本的 BoxCraft 无法读取。",
-            KEPT_DEFINITION = KEPT_DEFINITION,
-            saved.version
+            saved.version,
+            KEPT_DEFINITION = KEPT_DEFINITION
         ));
     }
     if saved.machine.id != id {

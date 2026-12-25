@@ -87,6 +87,7 @@ choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virti
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
 choices!(CpuPriority, Normal, Normal => "Normal", Low => "Low", Idle => "Idle");
 choices!(GuestReset, Restart, Restart => "Restart", Shutdown => "Power off" | "power-off");
+choices!(HostSleep, KeepRunning, KeepRunning => "Keep running" | "keep-running" | "keep_running", Pause => "Pause");
 choices!(BootMenu, Default, Default => "Default", Show => "Show", Hide => "Hide");
 choices!(BootOrder, Default, Default => "Default", Optical => "Optical first");
 choices!(Serial, Off, Off => "Off", Log => "Log file", Socket => "Socket");
@@ -477,6 +478,10 @@ pub struct Definition {
     /// Closing the desktop window leaves this guest running without asking. Left out while off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_running_on_close: bool,
+    /// What this machine does when host-sleep preparation runs (`boxcraft-cli host-sleep prepare`).
+    /// Never forces power-off or discards guest state. Left out while `KeepRunning`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub host_sleep: HostSleep,
     /// What a QEMU disk guest does when it requests a reboot. Omitted for the default restart.
     #[serde(default, skip_serializing_if = "is_default")]
     pub guest_reset: GuestReset,
@@ -638,6 +643,7 @@ impl Default for Definition {
             autostart: false,
             clock: Clock::default(),
             keep_running_on_close: false,
+            host_sleep: HostSleep::KeepRunning,
             guest_reset: GuestReset::Restart,
             watchdog: false,
             boot_menu: BootMenu::Default,
@@ -1619,14 +1625,22 @@ mod tests {
     fn power_settings_are_absent_until_chosen_and_unknown_clocks_fail_closed() {
         let mut config = Definition::default();
         let untouched = serde_json::to_string(&config).unwrap();
-        for field in ["autostart", "clock", "keep_running_on_close"] {
+        for field in ["autostart", "clock", "keep_running_on_close", "host_sleep"] {
             assert!(!untouched.contains(field), "{untouched}");
         }
         config.autostart = true;
         config.clock = Clock::Local;
         config.keep_running_on_close = true;
+        config.host_sleep = HostSleep::Pause;
         let saved = serde_json::to_string(&config).unwrap();
-        assert!(saved.contains(r#""autostart":true,"clock":"local","keep_running_on_close":true"#), "{saved}");
+        assert!(
+            saved.contains(r#""autostart":true,"clock":"local","keep_running_on_close":true,"host_sleep":"pause""#),
+            "{saved}"
+        );
+        assert_eq!("keep-running".parse::<HostSleep>(), Ok(HostSleep::KeepRunning));
+        assert_eq!("keep_running".parse::<HostSleep>(), Ok(HostSleep::KeepRunning));
+        assert_eq!("pause".parse::<HostSleep>(), Ok(HostSleep::Pause));
+        assert!("power-off".parse::<HostSleep>().is_err());
         assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
         assert!(serde_json::from_str::<Definition>(&untouched.replacen('{', "{\"clock\":\"guest\",", 1)).is_err());
         assert_eq!("local".parse(), Ok(Clock::Local));

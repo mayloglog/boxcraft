@@ -233,8 +233,9 @@ impl Page {
                             ))
                         })
                         .map_err(|error| {
-                            format!(
-                                "{label} was not confirmed for {target}: {error}. Check status before trying again."
+                            boxcraft_i18n::tf!(
+                                "{label} was not confirmed for {target}: {error}. Check status before trying again.",
+                                "未能确认 {target} 的 {label}：{error}。尝试前请检查状态。"
                             )
                         })
                 });

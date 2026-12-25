@@ -848,7 +848,7 @@ This is a cold migration, not a complete backup. For one-file OVA exports, the c
 
 ### Export and import a portable native archive (`.boxcraft`)
 
-To carry a powered-off QEMU machine together with all attached data disks, its full offline snapshot tree (`snapshots.json` and per-snapshot hardware metadata), and its sanitized portable machine definition between BoxCraft libraries, use a portable native `.boxcraft` archive:
+To carry a powered-off QEMU machine together with all attached data disks, its full offline snapshot tree (`snapshots.json` and per-snapshot hardware metadata), and its sanitized portable machine definition between BoxCraft libraries, use a portable native `.boxcraft` archive from **Machine → Export…** (save with a `.boxcraft` extension, optionally ticking **Include UEFI variables**) and **File → Add existing…** (open the `.boxcraft` archive to review its manifest before importing), or from the CLI:
 
 ```sh
 "$cli" export-archive "$id" ./lab.boxcraft
@@ -862,7 +862,7 @@ To carry a powered-off QEMU machine together with all attached data disks, its f
 
 ### Export a machine that has a TPM
 
-TPM state is never written to an export. A machine with the TPM on is refused, with nothing written, unless you agree to leave the TPM behind: `--without-tpm` on `export-disk` and `export-appliance`, or the tick **Export without the TPM and its state** on the desktop's export page, which keeps **Export** off until it is set. The source machine keeps its TPM and its state. The copy arrives with the TPM off, and the appliance records that a TPM was left out, so `inspect` and the import say so.
+TPM state is never written to an export. A machine with the TPM on is refused, with nothing written, unless you agree to leave the TPM behind: `--without-tpm` on `export-disk`, `export-appliance` and `export-archive`, or the tick **Export without the TPM and its state** on the desktop's export page, which keeps **Export** off until it is set. The source machine keeps its TPM and its state. The copy arrives with the TPM off, and the appliance or portable archive records that a TPM was left out, so `inspect` and the import say so.
 
 What the guest sealed to its TPM cannot be opened by the copy. For Windows that is the BitLocker key of an encrypted drive, so the copy asks for the BitLocker recovery key at start unless BitLocker or device encryption was turned off first, and Windows Hello PINs and passkeys, which have to be set up again. Windows 11 checks for a TPM when it is installed, not at each start. Turning the TPM on for the copy gives it a new, empty TPM, never the old one.
 

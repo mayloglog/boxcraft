@@ -185,6 +185,8 @@ pub struct Desktop {
     remove_when_off: Option<RemoveWhenOff>,
     /// Samples the selected background guest. Reset it whenever the selection changes.
     meter: activity::Meter,
+    /// Cached driver/guest-tools rollback readiness for the selected machine so `details` does not probe sockets every frame.
+    rollback: Option<RollbackCache>,
     message: String,
     /// The status line as it was last read out, so a new one is announced once.
     announced: String,
@@ -229,6 +231,21 @@ pub struct Desktop {
 
 /// A machine name and how its start went.
 type AutostartResults = std::sync::mpsc::Receiver<(String, Result<(), String>)>;
+
+/// Cache key and engine guidance for the selected machine's driver/guest-tools rollback section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RollbackKey {
+    id: MachineId,
+    status: &'static str,
+    attached: bool,
+    data_disks: usize,
+    tpm: bool,
+}
+
+struct RollbackCache {
+    key: RollbackKey,
+    guidance: boxcraft_engine::DriverRollbackGuidance,
+}
 
 /// The status line for the machines started when the window opened.
 fn autostart_line(started: &[String], failed: &[String]) -> String {
@@ -350,6 +367,7 @@ impl Desktop {
             confirm_power: None,
             remove_when_off: None,
             meter: Default::default(),
+            rollback: None,
             message: String::new(),
             announced: String::new(),
             media: HashMap::new(),
@@ -471,6 +489,7 @@ impl Desktop {
         self.confirm_delete_files = None;
         self.confirm_power = None;
         self.meter = Default::default();
+        self.rollback = None;
         self.message.clear();
     }
 
@@ -789,6 +808,7 @@ impl Desktop {
     /// Put another disk, or none, in the drive of the running machine and remember it. The write
     /// protection chosen in Settings is kept.
     fn swap_floppy(&mut self, id: MachineId, image: Option<PathBuf>) {
+        self.rollback = None;
         let writable = self.manager.floppy(id).ok().flatten().is_some_and(|floppy| floppy.writable);
         let name = image.as_ref().and_then(|image| image.file_name()).map(|name| name.to_string_lossy().into_owned());
         let text = match self.manager.set_floppy(id, image.as_deref().map(|image| (image, writable))) {
@@ -1367,6 +1387,7 @@ impl Desktop {
         }
         active.finished(ctx);
         let ended = active.id;
+        self.rollback = None;
         self.next_probe = None;
         if self.remove_when_off.is_some_and(|pending| pending.id == ended) {
             self.remove_stopped();

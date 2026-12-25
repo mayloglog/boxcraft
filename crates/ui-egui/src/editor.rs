@@ -1,7 +1,7 @@
 use super::{action, caption, heading, literal_caption};
 use boxcraft_engine::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, DataDisk, Definition, DiskController,
-    DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Manager, Network, NetworkCard, Place, Processor,
+    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, Manager, Network, NetworkCard, Place, Processor,
     SecureBoot, Serial, Setting, SetupPlan, Status, agent_by_default, describe, format_cpu_affinity,
     live_compatibility, parse_cpu_affinity,
 };
@@ -354,6 +354,7 @@ pub struct Editor {
     autostart: bool,
     clock: Clock,
     keep_running_on_close: bool,
+    host_sleep: HostSleep,
     guest_reset: GuestReset,
     watchdog: bool,
     boot_menu: BootMenu,
@@ -517,6 +518,7 @@ impl Editor {
             gpu_partition: config.gpu_partition,
             gpu_report: super::HYPERV_MANAGED_HOST.then(boxcraft_engine::gpu_partition::host_report),
             keep_running_on_close: config.keep_running_on_close,
+            host_sleep: config.host_sleep,
             guest_reset: config.guest_reset,
             watchdog: config.watchdog,
             boot_menu: config.boot_menu,
@@ -542,6 +544,8 @@ impl Editor {
         self.no_data_disks = no_data_disks;
         self.no_floppy = no_floppy;
         self.no_remote_display = no_remote_display;
+        // 3D diagnostics are formatted for the active locale, so drop the retained report too.
+        self.readiness_3d = None;
     }
 
     /// Show the category that owns a setting.
@@ -778,6 +782,7 @@ impl Editor {
             autostart: self.autostart,
             clock: self.clock,
             keep_running_on_close: self.keep_running_on_close,
+            host_sleep: self.host_sleep,
             guest_reset: self.guest_reset,
             watchdog: self.watchdog,
             boot_menu: self.boot_menu,
@@ -1290,6 +1295,11 @@ impl Editor {
                 boxcraft_i18n::tr(
                     "Off by default: closing the window while this machine's console is open asks whether to keep it running or cut power. With this on, the guest keeps running in the background without the question.",
                 ),
+            );
+            choices(ui, "When host sleeps", &mut self.host_sleep, HostSleep::ALL, HostSleep::label);
+            caption(
+                ui,
+                "Keep running by default. Pause pauses this running guest when boxcraft-cli host-sleep prepare runs and resumes it on host-sleep resume without touching manually paused guests. Never forces power off.",
             );
         } else {
             caption(

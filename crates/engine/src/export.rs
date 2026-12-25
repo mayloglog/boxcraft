@@ -80,6 +80,51 @@ pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<S
     (carried, left)
 }
 
+/// What a portable native `.boxcraft` archive of this machine holds and leaves out.
+pub fn archive_export_notes(
+    config: &Definition,
+    data_disks: usize,
+    include_uefi_vars: bool,
+) -> (Vec<String>, Vec<String>) {
+    let disk_summary = if data_disks == 0 {
+        "The system disk".to_owned()
+    } else if data_disks == 1 {
+        "The system disk and 1 attached data disk".to_owned()
+    } else {
+        format!("The system disk and {data_disks} attached data disks")
+    };
+    let mut carried = vec![
+        format!(
+            "{disk_summary}, with the full offline snapshot tree and per-snapshot hardware metadata, SHA-256 verified on import."
+        ),
+        format!(
+            "Sanitized portable machine settings: guest label ({}), {} processor{}, {} MiB of memory, {} architecture and {} firmware.",
+            config.guest,
+            config.cpus,
+            if config.cpus == 1 { "" } else { "s" },
+            config.memory_mib,
+            config.architecture.resolved().label(),
+            config.firmware.label(),
+        ),
+    ];
+    let mut left = vec![
+        "Network attachment, port forwards, shared folders, clipboard sharing, remote display, render node, CPU placement, autostart, logs and traffic captures. An imported copy arrives powered off and disconnected.".into(),
+    ];
+    if config.firmware == Firmware::Uefi {
+        if include_uefi_vars {
+            carried.push("The UEFI variables file (vars.fd and any per-snapshot firmware variables).".into());
+        } else {
+            left.push(uefi_variables_note(config.architecture));
+        }
+    }
+    if config.tpm {
+        left.push(format!(
+            "The TPM and its state, which stay with this machine. An imported machine has the TPM off. {TPM_LOSS}"
+        ));
+    }
+    (carried, left)
+}
+
 impl Manager {
     /// TPM state is never written to an export. A machine with a TPM is exported only when the
     /// caller has agreed to leave the TPM behind.
@@ -296,5 +341,15 @@ mod tests {
         assert!(!plain.contains("TPM") && !plain.contains("UEFI"), "{plain}");
         let pc = Definition { firmware: Firmware::Uefi, ..bios };
         assert!(export_notes(&pc, false).1.join("\n").contains(r"\EFI\BOOT\BOOTX64.EFI"));
+
+        let (arch_carried, arch_left) = archive_export_notes(&windows_on_arm(), 2, false);
+        assert!(arch_carried.iter().any(|l| l.contains("2 attached data disks") && l.contains("snapshot tree")));
+        assert!(arch_left.iter().any(|l| l.contains(r"\EFI\BOOT\BOOTAA64.EFI")));
+        assert!(arch_left.iter().any(|l| l.contains("TPM")));
+
+        let (uefi_carried, uefi_left) = archive_export_notes(&pc, 1, true);
+        assert!(uefi_carried.iter().any(|l| l.contains("1 attached data disk")));
+        assert!(uefi_carried.iter().any(|l| l.contains("vars.fd")));
+        assert!(!uefi_left.iter().any(|l| l.contains("fallback loader")));
     }
 }

@@ -81,6 +81,7 @@ pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
                 | "trashed.json"
                 | "definition.json"
                 | "definition.json.partial"
+                | "sleep-paused"
         );
     shared
         || match engine {

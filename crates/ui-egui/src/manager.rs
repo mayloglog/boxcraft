@@ -1918,8 +1918,25 @@ impl Desktop {
         let open_console = std::cell::Cell::new(false);
         // The Shared folders section's own button, acted on once the sections are drawn.
         let edit_shares = std::cell::Cell::new(false);
+        // The Guest tools rollback button, acted on once the sections are drawn.
+        let create_checkpoint = std::cell::Cell::new(false);
         let shares_state = self.toolbar_state(!self.busy());
         let shares_on = (shares_state.idle, shares_state.unavailable(Command::Shares));
+        let show_guest_tools =
+            PERSISTENT_HOST || HYPERV_MANAGED_HOST || engine == Some(boxcraft_engine::DiskEngine::Qemu);
+        let rollback_key =
+            RollbackKey { id, status: self.status(id), attached, data_disks: m.data_disks.len(), tpm: cfg.tpm };
+        if show_guest_tools && self.rollback.as_ref().is_none_or(|cached| cached.key != rollback_key) {
+            self.rollback = self
+                .manager
+                .driver_rollback_guidance(id)
+                .ok()
+                .map(|guidance| RollbackCache { key: rollback_key, guidance });
+        }
+        let rollback = show_guest_tools
+            .then(|| self.rollback.as_ref().filter(|cached| cached.key == rollback_key).map(|cached| &cached.guidance))
+            .flatten();
+        let can_checkpoint = !self.busy();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(column);
@@ -2073,9 +2090,9 @@ impl Desktop {
                 if SHARES_HOST && !boxcraft_engine::emulates(&cfg) {
                     edit_shares.set(shares_section(ui, &m.shares, shares_on));
                 }
-                // The engine names QEMU's packages or Hyper-V's daemons for this host. Apple guests have neither.
-                if PERSISTENT_HOST || HYPERV_MANAGED_HOST {
-                    guest_tools::show(ui, &cfg.guest, agent.as_ref());
+                // The engine names QEMU's packages or Hyper-V's daemons for this host. Apple Virtualization guests have neither.
+                if show_guest_tools {
+                    create_checkpoint.set(guest_tools::show(ui, &cfg.guest, agent.as_ref(), rollback, can_checkpoint));
                 }
             });
             if width >= 570. {
@@ -2161,6 +2178,10 @@ impl Desktop {
         }
         if edit_shares.get() {
             self.execute(Command::Shares);
+            return;
+        }
+        if create_checkpoint.get() {
+            self.begin(id, Request::DriverCheckpoint);
             return;
         }
         if running.is_some() {

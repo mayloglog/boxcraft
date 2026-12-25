@@ -562,16 +562,18 @@ pub(crate) fn args(config: &Definition, ready: &Readiness3d) -> Result<Option<Gl
 }
 
 /// The cached report, filled at the first ask. A report that refuses is read again before it is trusted.
-static CACHE: std::sync::Mutex<Option<Readiness3d>> = std::sync::Mutex::new(None);
+static CACHE: std::sync::Mutex<Option<(boxcraft_i18n::Locale, Readiness3d)>> = std::sync::Mutex::new(None);
 
 /// Whether a 3D display can start on this host. `fresh` reads everything again instead of the cached answer.
+/// Diagnostics are formatted for the active locale, so a language change invalidates the cached report.
 pub fn readiness_3d(fresh: bool) -> Readiness3d {
+    let locale = boxcraft_i18n::current();
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match &*cache {
-        Some(report) if !fresh => report.clone(),
+        Some((cached, report)) if !fresh && *cached == locale => report.clone(),
         _ => {
             let report = probe();
-            *cache = Some(report.clone());
+            *cache = Some((locale, report.clone()));
             report
         }
     }

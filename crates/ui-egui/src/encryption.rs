@@ -96,7 +96,7 @@ impl Form {
             section(ui, boxcraft_i18n::tr("This disk is encrypted"));
             let enter = entry(
                 ui,
-                "Passphrase",
+                boxcraft_i18n::tr("Passphrase"),
                 &mut self.current,
                 boxcraft_i18n::tr("Needed for this start only"),
                 true,

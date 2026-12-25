@@ -1291,3 +1291,47 @@ fn microphone_opt_in_requires_sound_shows_in_explain_and_qemu_preview_and_revoke
     assert!(sound_off["config"].get("sound").is_none());
     assert!(sound_off["config"].get("microphone").is_none());
 }
+
+#[test]
+fn host_sleep_policy_cli_round_trips_and_handles_stopped_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let run = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+
+    let created_out = run(&["create", "SleepVM", "--on-host-sleep", "pause"]);
+    assert!(created_out.status.success(), "{}", String::from_utf8_lossy(&created_out.stderr));
+    let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["config"]["host_sleep"], "pause");
+
+    let rejected = run(&["create", "BadSleep", "--on-host-sleep", "power-off"]);
+    assert!(!rejected.status.success());
+
+    let explained_out = run(&["config", id, "--explain"]);
+    assert!(explained_out.status.success(), "{}", String::from_utf8_lossy(&explained_out.stderr));
+    let explained: Value = serde_json::from_slice(&explained_out.stdout).unwrap();
+    let row = explained["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["setting"] == "config.host_sleep")
+        .expect("config.host_sleep row in explain");
+    assert_eq!(row["value"], "Pause");
+
+    let prep_out = run(&["host-sleep", "prepare"]);
+    assert!(prep_out.status.success(), "{}", String::from_utf8_lossy(&prep_out.stderr));
+    let prep: Value = serde_json::from_slice(&prep_out.stdout).unwrap();
+    assert_eq!(prep["action"], "prepare");
+    assert_eq!(prep["machines"], serde_json::json!([]));
+
+    let resume_out = run(&["host-sleep", "resume"]);
+    assert!(resume_out.status.success(), "{}", String::from_utf8_lossy(&resume_out.stderr));
+    let resumed: Value = serde_json::from_slice(&resume_out.stdout).unwrap();
+    assert_eq!(resumed["action"], "resume");
+    assert_eq!(resumed["machines"], serde_json::json!([]));
+
+    let edited_out = run(&["edit", id, "--on-host-sleep", "keep-running"]);
+    assert!(edited_out.status.success(), "{}", String::from_utf8_lossy(&edited_out.stderr));
+    let edited: Value = serde_json::from_slice(&edited_out.stdout).unwrap();
+    assert!(edited["config"].get("host_sleep").is_none());
+}

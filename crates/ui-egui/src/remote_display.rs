@@ -100,7 +100,7 @@ impl Page {
         };
         ui.add_space(12.);
         section(ui, boxcraft_i18n::tr("Listener"));
-        crate::install::field(ui, "Port", &mut self.port, boxcraft_i18n::tr("1024 to 65535"), false);
+        crate::install::field(ui, boxcraft_i18n::tr("Port"), &mut self.port, boxcraft_i18n::tr("1024 to 65535"), false);
         crate::install::field(ui, boxcraft_i18n::tr("Address"), &mut self.address, "127.0.0.1", false);
         if self.address() != Some(RemoteDisplay::LOOPBACK) {
             ui.horizontal(|ui| {

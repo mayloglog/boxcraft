@@ -554,8 +554,9 @@ impl Page {
                     self.inventory.items.iter().find(|item| item.name == *name).and_then(|item| item.disk_bytes);
                 (
                     boxcraft_i18n::tf!("Delete {name} for good?", "彻底删除 {name}？"),
-                    format!(
+                    boxcraft_i18n::tf!(
                         "This frees {} in the Media folder and cannot be undone. No machine uses the file.",
+                        "这将释放媒体文件夹中的 {}，且无法撤销。没有虚拟机使用此文件。",
                         size(bytes)
                     ),
                     boxcraft_i18n::tr("Delete file"),
@@ -565,9 +566,9 @@ impl Page {
                 let item = trash().find(|item| item.trashed.as_ref().is_some_and(|from| from.machine == *id))?;
                 (
                     boxcraft_i18n::tf!("Delete the disk of {} for good?", "彻底删除 {} 的磁盘？", whose(item)),
-                    format!(
-                        "This frees {} and cannot be undone. The disk, its snapshots, firmware variables and TPM \
-                         state in its Trash folder are deleted.",
+                    boxcraft_i18n::tf!(
+                        "This frees {} and cannot be undone. The disk, its snapshots, firmware variables and TPM state in its Trash folder are deleted.",
+                        "这将释放 {}，且无法撤销。回收站文件夹中的磁盘、其快照、固件变量和 TPM 状态都将被删除。",
                         size(item.disk_bytes)
                     ),
                     boxcraft_i18n::tr("Delete disk for good"),
@@ -577,12 +578,12 @@ impl Page {
                 let item = self.inventory.items.iter().find(|item| item.kind.is_disk() && item.machine == Some(*id))?;
                 (
                     boxcraft_i18n::tf!("Delete {} for good?", "彻底删除 {}？", item.name),
-                    format!(
-                        "This frees {} at once and cannot be undone. The disk, its snapshots, firmware variables and \
-                         logs are deleted with the folder.",
+                    boxcraft_i18n::tf!(
+                        "This frees {} at once and cannot be undone. The disk, its snapshots, firmware variables and logs are deleted with the folder.",
+                        "这将立即释放 {}，且无法撤销。磁盘、其快照、固件变量和日志会随文件夹一并删除。",
                         size(item.disk_bytes)
                     ),
-                    "Delete disk",
+                    boxcraft_i18n::tr("Delete disk"),
                 )
             }
             Confirm::Restore(_) => return None,
@@ -592,8 +593,9 @@ impl Page {
                 let kept = self.inventory.items.iter().filter(|item| item.trashed.is_some()).count() - names.len();
                 (
                     boxcraft_i18n::tf!("Delete {} from Trash for good?", "从回收站彻底删除 {}？", plural(names.len())),
-                    format!(
+                    boxcraft_i18n::tf!(
                         "This frees {} and cannot be undone. The disks belonged to: {}.{}",
+                        "这将释放 {}，且无法撤销。这些磁盘原属于：{}。{}",
                         activity::bytes(bytes),
                         names.join(", "),
                         match kept {

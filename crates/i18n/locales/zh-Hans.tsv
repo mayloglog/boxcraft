@@ -115,6 +115,7 @@
 	A newer font list failed its check, so it wasn't used.	更新的字体列表检查失败，所以未使用。
 	A newer font list needs an app update.	更新的字体列表需要应用更新。
 	A number between {low} and {high} is required. Closest value inserted.	需要一个在 {low} 和 {high} 之间的数字。已插入最接近的值。
+	A portable BoxCraft archive: all disks, offline snapshot tree, portable settings and optional UEFI variables.	便携式 BoxCraft 归档：包含所有磁盘、离线快照树、便携设置和可选的 UEFI 变量。
 	A preset with this name already exists.	已经存在一个同名的预设。
 	A product key has five groups of five letters or digits.	产品密钥有五组，每组五个字母或数字。
 	A range of a [ ] class must go up, as in [a-z]	[ ] 类的范围必须向上，比如 [a-z]
@@ -433,6 +434,7 @@
 	BoxCraft on a Linux computer uses these settings. For this machine, this computer keeps them as saved and does not read them. They can be changed under Advanced.	在 Linux 电脑上，BoxCraft 使用这些设置。对于这台电脑，它会保留已保存的设置而不会读取它们。可以在高级选项中更改。
 	BoxCraft only detects a key-value daemon that reports in a running guest. Current Linux kernels and Windows include the Hyper-V drivers themselves.	BoxCraft 仅检测在运行客户机中上报的键值守护进程；当前 Linux 内核与 Windows 自带 Hyper-V 驱动。
 	BoxCraft only detects a qemu-guest-agent that answers in a running disk guest, and never spice-vdagent. A feature that needs one also needs its channel on the virtual machine. A Linux or FreeBSD guest made by guided setup gets qemu-guest-agent by itself, during setup or from its distribution's archive at its first boot with a network, as the install review says.	BoxCraft 仅能检测运行中磁盘客户机内响应的 qemu-guest-agent，不检测 spice-vdagent；相关功能还需在虚拟机上启用对应通道。引导安装的 Linux/FreeBSD 客户机会自动安装该代理。
+	BoxCraft portable archive (.boxcraft)	BoxCraft 便携归档 (.boxcraft)
 	BoxCraft preferences	BoxCraft 偏好设置
 	BoxCraft runs none of these and changes nothing on this computer. Run them yourself in a terminal, restart where a step says so, then choose Check again. {}	BoxCraft 不会执行以下命令，也不会更改此计算机。请在终端中自行运行，按提示重启，然后选择「再次检查」。{}
 	BoxCraft sends nothing anywhere. Save writes one ZIP file holding exactly the text below, for you to review and share yourself. Your home folder, the library folder, shared-folder paths and MAC addresses are replaced. Machine names are kept. Disk contents, screenshots, serial output, the clipboard and installer media are never included.	BoxCraft 不会向任何地方发送内容。「保存」会生成一个 ZIP 文件，其中仅包含下方文本，供你自行查看和分享。你的主文件夹、虚拟机库文件夹、共享文件夹路径和 MAC 地址均会被替换，虚拟机名称会保留。磁盘内容、屏幕截图、串行输出、剪贴板和安装介质绝不包含在内。
@@ -528,6 +530,7 @@
 	Capture	捕捉
 	Capturing network traffic, up to {}. It can hold passwords and personal data. Keep the file private.	正在捕获网络流量，上限为 {}。其中可能包含密码和个人数据，请妥善保管文件。
 	Caret Character	插入符号字符
+	Carried over: all disks, the offline snapshot tree and per-snapshot hardware metadata, sanitized portable machine settings, and any included UEFI variables, verified against the archive's SHA-256 manifest.	保留：所有磁盘、离线快照树及各快照的硬件元数据、经净化的便携虚拟机设置，以及归档中包含的 UEFI 变量，并已按归档的 SHA-256 清单校验。
 	Carried over: the contents of the disk. The new machine gets default processors and memory.	保留的内容：磁盘的内容。新机器将使用默认的处理器和内存。
 	Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file.	保留的内容：名称、处理器数量、内存、固件，以及设置文件旁的一个磁盘内容。
 	Carried over: the name, processor count, memory, firmware and the contents of up to four supported local disks referenced by the XML, including paths outside the XML's folder. An explicit disk boot order picks the system disk; otherwise the first listed disk is used.	继承：名称、处理器数量、内存、固件，以及 XML 引用的最多四个受支持本地磁盘的内容（包括 XML 所在目录之外的路径）。显式磁盘启动顺序会选定系统盘，否则使用列出的第一块磁盘。
@@ -865,6 +868,7 @@
 	Created	创建时间
 	Creating a data disk…	创建数据盘…
 	Creating a virtual disk…	创建虚拟磁盘…
+	Creating pre-change rollback checkpoint…	正在创建更改前回滚检查点…
 	Crisp	清晰
 	Crop corner, bottom left	裁剪角，左下角
 	Crop corner, bottom right	裁剪角，右下角
@@ -1162,6 +1166,7 @@
 	Enable text access for screen readers	为屏幕阅读器启用文本访问
 	Encoding	编码
 	Encrypt disk	加密磁盘
+	Encrypted disks are refused. Machines with attached data disks can be exported as a .boxcraft archive (OVA/OVF holds one disk only).	加密磁盘不允许导出。已附加数据盘的虚拟机可导出为 .boxcraft 便携归档（OVA/OVF 仅支持单磁盘）。
 	Encrypted. BoxCraft asks for the passphrase at every start.	已加密。BoxCraft 每次启动都会要求输入密码。
 	Encryption	加密
 	Encryption covers the contents of this machine's system disk file, using LUKS inside QCOW2. It does not cover the guest's memory while it runs, the EFI variables file, TPM state, the serial log, screenshots or the machine's name and settings. BoxCraft never saves the passphrase and asks for it at every start. A lost passphrase cannot be recovered. Encrypting an existing disk writes a new file and frees the old unencrypted one without wiping it. While a disk is encrypted, snapshots, clones, resizing, export and data disks are unavailable.	使用 QCOW2 内的 LUKS 加密此机器系统磁盘文件的内容，不覆盖客户机运行时的内存、EFI 变量文件、TPM 状态、串口日志、截图或机器名称与设置。BoxCraft 不保存密码，每次启动都会询问；密码丢失无法找回。加密现有磁盘会写入新文件并释放旧的未加密文件，但不会擦除其内容。磁盘加密期间，快照、克隆、扩容、导出和数据盘不可用。
@@ -1170,6 +1175,7 @@
 	End	结束
 	End of Word	字结束
 	End or detach the running session before importing.	在导入之前结束或分离正在运行的会话。
+	End the file name in .boxcraft, .ova, .ovf, .vdi, .vhd or .vmdk to choose the format.	文件名须以 .boxcraft、.ova、.ovf、.vdi、.vhd 或 .vmdk 结尾以选择格式。
 	End the file name in .ova, .ovf, .vdi, .vhd or .vmdk to choose the format.	文件名以 .ova、.ovf、.vdi、.vhd 或 .vmdk 结尾以选择格式。
 	Endnote Mark	尾注标记
 	Enforcing	强制启用
@@ -1431,16 +1437,16 @@
 	Guest folder must not contain '..' parent-directory traversal.	客户机文件夹不能包含 '..' 上级目录遍历。
 	Guest folder name cannot contain ':'.	客户机文件夹名称不能包含 ':'。
 	Guest folder paths cannot contain empty, '.', or '..' components.	客户机文件夹路径不能包含空段、'.' 或 '..' 组件。
-	Guest has input  ·  Control+Option to release	来宾已输入 · Control+Option 释放
-	Guest has input  ·  Ctrl+Alt to release	客人已输入 · 按 Ctrl+Alt 释放
-	Guest has input and the pointer  ·  Ctrl+Alt to release	客人已输入，按· Ctrl+Alt释放指针
+	Guest has input  ·  Control+Option to release	客户机已捕获键盘输入  ·  Control+Option 释放
+	Guest has input  ·  Ctrl+Alt to release	客户机已捕获键盘输入  ·  Ctrl+Alt 释放
+	Guest has input and the pointer  ·  Ctrl+Alt to release	客户机已捕获键盘和鼠标  ·  Ctrl+Alt 释放
 	Guest input is disabled	访客输入已禁用
 	Guest input requires a running VM	访客输入需要运行中的虚拟机
 	Guest label	客户机标签
 	Guest label, such as Windows 11 or Debian	客体标签，例如 Windows 11 或 Debian
 	Guest launched. Reconnect to the console. {error} Restart the guest and press a key while the prompt shows.	访客已启动。重新连接控制台。{error} 重启访客并在提示显示时按键。
 	Guest launched. Reconnect to the console. {err}	访客已启动。重新连接控制台。{err}
-	Guest memory	客户记忆
+	Guest memory	客户机内存
 	Guest memory target {target} MiB. The guest holds {actual} MiB now and follows over the next seconds if it has the virtio balloon driver.	客户机内存目标为 {target} MiB。当前占用 {actual} MiB；若安装了 virtio 气球驱动，将在接下来几秒内调整。
 	Guest memory: a quarter	客体内存：四分之一
 	Guest memory: all	访客内存：全部
@@ -1584,6 +1590,7 @@
 	I accept Apple's software licence agreement for macOS	我接受 macOS 的 Apple 软件许可协议
 	I accept the Microsoft Software License Terms	我接受微软软件许可条款
 	I compared this SHA-256 with the value Microsoft publishes and I trust this file	我对比了此 SHA-256 与微软发布的值，并信任此文件
+	I reviewed this archive summary and trust its source	我已查看此归档摘要并信任其来源
 	I trust this appliance’s source	我信任此设备的来源
 	ICF Box	ICF 框
 	ICO is limited to 256 × 256 pixels	ICO 限制为 256 × 256 像素
@@ -1628,6 +1635,7 @@
 	Importing {} needs QEMU on Linux x86-64, an Apple silicon Mac or Windows x64	导入 {} 需要在 Linux x86-64、Apple silicon Mac 或 Windows x64 上的 QEMU
 	Import…	导入…
 	In a disk file of this machine	在该虚拟机的磁盘文件中
+	In a portable archive of this machine	此虚拟机的便携归档中
 	In an appliance of this machine	在该虚拟机的设备中
 	In background	在后台
 	In the Media folder	在媒体文件夹中
@@ -1638,6 +1646,7 @@
 	Inches	英寸
 	Include	包含
 	Include Artboard Fill	包含画板填充
+	Include UEFI variables (boot entries and keys)	包含 UEFI 变量（启动项和密钥）
 	Include all profiles	包含所有配置文件
 	Include destination profile	包含目标配置文件
 	Include non-printing layers	包含非打印图层
@@ -2205,6 +2214,7 @@
 	Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network.	未保留的内容：网络适配器和端口规则、共享文件夹、USB、声音和显示设置、启动顺序、光盘和软盘介质。新机器处于关闭状态且与网络断开连接。
 	Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network.	未保留的内容：网络适配器和端口规则、共享文件夹、USB、声音和显示设置、光盘和软盘介质、客操作系统类型以及其他磁盘。新机器处于关闭状态且与网络断开连接。
 	Not carried over: network adapters and port rules, shared folders, USB, sound, display and TPM settings, libvirt NVRAM variables, optical and floppy media. The new machine is powered off and disconnected from the network.	不继承：网络适配器与端口规则、共享文件夹、USB、声音、显示与 TPM 设置、libvirt NVRAM 变量、光驱与软盘介质。新虚拟机处于关机状态且未连接网络。
+	Not carried over: network attachment, port forwards, shared folders, clipboard sharing, TPM state, remote display and other host-local settings. The new machine arrives powered off and disconnected from the network.	不保留：网络连接、端口转发、共享文件夹、剪贴板共享、TPM 状态、远程显示及其他主机本地设置。导入后的虚拟机处于关机且断网状态。
 	Not changed	未更改
 	Not changed. {problem}	未更改。{problem}
 	Not copied to your system's fonts folder: {file} already has the font name {name}	未复制到系统字体文件夹：{file} 已经有字体名称 {name}
@@ -2263,6 +2273,7 @@
 	Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. Microphone input stays off unless enabled below. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.	默认关闭。下次磁盘启动时添加 Intel HD 音频卡，通过 PulseAudio/PipeWire 播放；除非在下方另行开启，否则麦克风输入保持关闭。音量由主机混音器控制。引导安装与 Live ISO 无声音。
 	Off by default. Applies at the next start from disk. Its keys stay unencrypted in the machine folder and move to Trash with the disk. While it is on, snapshots and exports are refused, and a clone starts with a new, empty TPM.	默认关闭。作用于下次从磁盘启动。其密钥在机器文件夹中保持未加密状态，并随磁盘一起移动到回收站。在开启时，快照和导出会被拒绝，克隆将以新的空 TPM 启动。
 	Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.	默认关闭。下次磁盘启动后可通过控制台「设备」菜单将运行内存降至最低 1/4（至少 256 MiB）再归还；客户机需 virtio balloon 驱动，Linux 自带。
+	Off by default. Includes vars.fd and per-snapshot firmware variables so custom boot entries travel with the archive.	默认关闭。包含 vars.fd 及各快照的固件变量，以便自定义启动项随归档一同迁移。
 	Off by default. Log file keeps what the guest writes to its first serial port in the VM's folder, up to 2 MiB, shown from the troubleshooting log page. Socket gives one program at a time a private Unix socket in the VM's folder, such as the console's serial terminal or boxcraft-cli serial-send; boxcraft-cli serial-socket prints its path for others. It keeps the same log of what the guest writes. Nothing listens on the network. Serial output can contain anything the guest prints, including passwords. Applies at the next start from disk, never during guided setup.	默认关闭。日志文件将首个串口输出保存在虚拟机文件夹中（最多 2 MiB，可在故障排查日志页查看）。Socket 每次只允许一个程序使用虚拟机文件夹中的私有 Unix 套接字，例如控制台的串口终端或 boxcraft-cli serial-send；boxcraft-cli serial-socket 可为其他程序打印路径。它同样会记录来宾写入的内容。不监听网络。串口输出可能包含来宾打印的任何内容，包括密码。下次从磁盘启动生效，引导安装期间不生效。
 	Off by default. Requires Sound above. Exposes a virtual microphone to the guest at the next disk boot and opens one host capture stream. Turn off and restart the guest to revoke access. Guided installs and live ISO sessions never receive microphone input.	默认关闭。需先开启上方的声音。下次从磁盘启动时会向来宾暴露一个虚拟麦克风，并打开一个主机音频采集流。关闭并重启来宾即可撤销访问。引导安装和 Live ISO 会话不会接收麦克风输入。
 	Off by default. The firmware has no Secure Boot.	默认关闭。固件没有安全启动（Secure Boot）。 
@@ -2277,6 +2288,7 @@
 	Offline	离线
 	Offline   ·   Rules inactive	离线 · 规则未生效
 	Offline install	离线安装
+	Offline snapshot disk contents, branch relationships and saved snapshot hardware settings are kept.	保留离线快照的磁盘内容、分支关系及已保存的快照硬件设置。
 	Offset	偏移
 	Older releases	旧版本发布
 	Oldstyle	旧体
@@ -2299,6 +2311,7 @@
 	One	一
 	One appliance file holding the disk and the basic hardware.	一个包含磁盘和基本硬件的设备文件。
 	One line, up to 512 bytes	一行，最多512字节
+	One portable BoxCraft archive holding all disks, offline snapshots, portable settings and optional UEFI variables.	一个便携式 BoxCraft 归档，包含所有磁盘、离线快照、便携设置及可选的 UEFI 变量。
 	One serial port, written to a log file or offered to a local program through a socket.	一个串口，可写入日志文件或通过套接字提供给本地程序。
 	Only Windows has Hyper-V setup to open ({reason})	只有 Windows 已设置 Hyper-V 可打开 ({reason})
 	Only a Hyper-V disk guest can have a GPU partition.	只有 Hyper-V 磁盘客户端可以拥有 GPU 分区。
@@ -2409,7 +2422,7 @@
 	Paragraph Character	段落字符
 	Paragraph Mark	段落标记
 	Paragraph spacing	段落间距
-	Parent unknown	父级未知
+	Parent unknown	父快照未知
 	Part of	部分
 	Partitionable GPU	可分区 GPU
 	Partly deleted disk	部分删除的磁盘
@@ -2464,6 +2477,7 @@
 	Polygon	多边形
 	Popular installers	热门安装程序
 	Popular only	仅热门
+	Port	端口
 	Port forwarding	端口转发
 	Port forwarding cannot be changed for this machine right now.	目前无法更改这台机器的端口转发。
 	Port forwarding rules saved.	端口转发规则已保存。

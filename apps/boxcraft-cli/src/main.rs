@@ -349,6 +349,13 @@ enum Command {
     /// x86-64 disk guests). BoxCraft has no service that runs before login: call this from your own login script.
     /// A machine that fails to start is listed under `failed` and the others still start.
     Autostart,
+    /// Pause or resume running guests configured with `--on-host-sleep pause` around a host sleep/wake cycle
+    /// (for example from a systemd-sleep or power-management hook). Never forces power off and leaves manually
+    /// paused guests paused.
+    HostSleep {
+        #[command(subcommand)]
+        action: HostSleepAction,
+    },
     /// Set a running disk guest's clock from this computer's, for example after the host slept (on a Linux x86-64 or Apple silicon host).
     /// The guest must run qemu-guest-agent. `power UUID resume` does this by itself.
     SyncTime { id: MachineId },
@@ -803,6 +810,14 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum HostSleepAction {
+    /// Pause running guests configured with `--on-host-sleep pause` and mark them for wake.
+    Prepare,
+    /// Resume guests paused by `host-sleep prepare` whose live session still matches.
+    Resume,
+}
+
+#[derive(Subcommand)]
 enum MediaAction {
     /// Delete one file from the library's Media folder for good, by its file name there. Refused for a link
     /// and while a machine uses the file. Requires --confirm.
@@ -970,6 +985,10 @@ struct Options {
     /// true or false. Closing the desktop window leaves this Linux disk guest running without asking.
     #[arg(long)]
     keep_running_on_close: Option<bool>,
+    /// What this machine does when `boxcraft-cli host-sleep prepare` runs: keep-running (default) or pause.
+    /// Never forces power off.
+    #[arg(long)]
+    on_host_sleep: Option<boxcraft_engine::HostSleep>,
     /// On a QEMU disk guest reset: restart (default) or power-off. Does not change installer restarts.
     #[arg(long)]
     guest_reset: Option<boxcraft_engine::GuestReset>,
@@ -1111,6 +1130,7 @@ impl Options {
             autostart: self.autostart.unwrap_or(current.autostart),
             clock: self.clock.unwrap_or(current.clock),
             keep_running_on_close: self.keep_running_on_close.unwrap_or(current.keep_running_on_close),
+            host_sleep: self.on_host_sleep.unwrap_or(current.host_sleep),
             guest_reset: self.guest_reset.unwrap_or(current.guest_reset),
             watchdog: self.watchdog.unwrap_or(current.watchdog),
             boot_menu: self.boot_menu.unwrap_or(current.boot_menu),
@@ -1697,6 +1717,16 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             })?;
             json!({"started":started,"failed":failed})
         }
+        Command::HostSleep { action } => match action {
+            HostSleepAction::Prepare => {
+                let machines = open()?.prepare_for_host_sleep()?;
+                json!({"action":"prepare","machines":machines})
+            }
+            HostSleepAction::Resume => {
+                let machines = open()?.resume_after_host_sleep()?;
+                json!({"action":"resume","machines":machines})
+            }
+        },
         Command::SyncTime { id } => {
             open()?.sync_time(id)?;
             json!({"id":id,"time_sync":"set"})

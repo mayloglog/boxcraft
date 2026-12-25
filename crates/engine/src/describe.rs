@@ -437,6 +437,14 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             true,
         ),
         row(
+            "config.host_sleep",
+            "When host sleeps",
+            c.host_sleep.label().into(),
+            "Pause pauses this running guest when `boxcraft-cli host-sleep prepare` runs and resumes it on `host-sleep resume`. Never forces power off.",
+            General,
+            true,
+        ),
+        row(
             "config.clock",
             "Hardware clock",
             c.clock.label().into(),
@@ -846,7 +854,7 @@ mod tests {
             "processor": {"sockets": 2, "threads": 2, "nested": true, "model": "baseline"}, "cpu_priority": "low", "cpu_affinity": [0, 1], "sound": true, "balloon": true,
             "overcommit": true, "network_delay_ms": 20, "remote_display": {"port": 5901, "address": "0.0.0.0"},
             "notes": "n", "group": "g", "favorite": true, "autostart": true, "clock": "local",
-            "keep_running_on_close": true, "network_card": "pcnet", "guest_agent": false, "network": "nat",
+            "keep_running_on_close": true, "host_sleep": "pause", "network_card": "pcnet", "guest_agent": false, "network": "nat",
         }));
         let plain = machine(json!({}));
         let (full_rows, plain_rows) = (describe(&full), describe(&plain));

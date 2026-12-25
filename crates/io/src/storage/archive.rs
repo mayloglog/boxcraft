@@ -165,6 +165,7 @@ pub fn sanitize_definition(config: &Definition, architecture: Architecture, firm
     portable.remote_display = None;
     portable.autostart = false;
     portable.keep_running_on_close = false;
+    portable.host_sleep = boxcraft_model::HostSleep::KeepRunning;
     portable.gpu_partition = false;
     portable
 }
@@ -1003,6 +1004,7 @@ mod tests {
             remote_display: Some(RemoteDisplay { address: None, port: 5900 }),
             autostart: true,
             keep_running_on_close: true,
+            host_sleep: boxcraft_model::HostSleep::Pause,
             gpu_partition: true,
             ..Definition::default()
         };
@@ -1055,6 +1057,7 @@ mod tests {
             remote_display: Some(RemoteDisplay { address: None, port: 5910 }),
             autostart: true,
             keep_running_on_close: true,
+            host_sleep: boxcraft_model::HostSleep::Pause,
             gpu_partition: true,
             sound: true,
             microphone: true,
@@ -1065,6 +1068,7 @@ mod tests {
         assert!(!clean.tpm);
         assert!(!clean.autostart);
         assert!(!clean.keep_running_on_close);
+        assert_eq!(clean.host_sleep, boxcraft_model::HostSleep::KeepRunning);
         assert!(!clean.overcommit);
         assert!(!clean.gpu_partition);
         assert!(clean.bridge.is_empty());
