@@ -5,10 +5,10 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 use boxcraft_model::{Machine, MachineId};
 use boxcraft_remote::{
-    BackendStatus, GuestPreview, HostReport, MachineStatus, Operation, PROTOCOL_VERSION, RemoteControl,
-    RemotePointerButton, Reply, Request, ServerUrl, available_controls, map_display_point, normalize_host_fingerprint,
-    validate_remote_click, validate_remote_drag, validate_remote_key, validate_remote_scroll, validate_remote_text,
-    verify_host_fingerprint,
+    BackendStatus, GuestPreview, HostReport, MachineStatus, Operation, PROTOCOL_VERSION, PairReply, PairRequest,
+    RemoteControl, RemotePointerButton, Reply, Request, ServerUrl, available_controls, map_display_point,
+    normalize_host_fingerprint, normalize_pairing_code, validate_remote_click, validate_remote_drag,
+    validate_remote_key, validate_remote_scroll, validate_remote_text, verify_host_fingerprint,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -157,6 +157,12 @@ pub struct LiveConsole {
 }
 
 pub enum Outgoing {
+    Pair {
+        generation: u64,
+        server: ServerUrl,
+        code: Zeroizing<String>,
+        expected_fingerprint: String,
+    },
     Connect {
         generation: u64,
         server: ServerUrl,
@@ -235,6 +241,12 @@ impl From<&str> for RpcError {
 }
 
 pub enum Incoming {
+    Paired {
+        generation: u64,
+        server: ServerUrl,
+        expected_fingerprint: String,
+        result: Result<PairReply, RpcError>,
+    },
     Connected {
         generation: u64,
         server: ServerUrl,
@@ -271,6 +283,8 @@ pub struct AppState {
     pub server_input: String,
     pub token_input: Zeroizing<String>,
     pub fingerprint_input: String,
+    pub pair_mode: bool,
+    pub pair_code_input: Zeroizing<String>,
     pub connected: Option<ConnectedHost>,
     pub preview: Option<PreviewFrame>,
     pub live: Option<LiveConsole>,
@@ -288,6 +302,8 @@ impl AppState {
             server_input: initial_server,
             token_input: Zeroizing::new(String::new()),
             fingerprint_input: String::new(),
+            pair_mode: false,
+            pair_code_input: Zeroizing::new(String::new()),
             connected: None,
             preview: None,
             live: None,
@@ -306,9 +322,60 @@ impl AppState {
         self.preview = None;
         self.live = None;
         self.token_input = Zeroizing::new(String::new());
+        self.pair_code_input = Zeroizing::new(String::new());
         self.busy = false;
         self.error = None;
         self.notice = None;
+    }
+
+    /// Exchange a short-lived one-time pairing code + explicitly verified host fingerprint for a
+    /// scoped, expiring bearer grant held in memory only.
+    pub fn request_pair(&mut self) -> Option<Outgoing> {
+        if self.busy {
+            return None;
+        }
+        self.error = None;
+        self.notice = None;
+        let server = match ServerUrl::parse(&self.server_input) {
+            Ok(server) => server,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        if !server.is_tls() && !server.is_loopback() {
+            self.error = Some(
+                "Use an https:// server URL for a remote host. Plain http:// is allowed only for loopback.".into(),
+            );
+            return None;
+        }
+        let expected_fingerprint = match normalize_host_fingerprint(&self.fingerprint_input) {
+            Ok(fp) => fp,
+            Err(_) => {
+                self.error = Some(
+                    "Enter the host fingerprint (sha256:...) printed by `boxcraft-server pair create` to verify host identity before pairing."
+                        .into(),
+                );
+                return None;
+            }
+        };
+        let normalized_code = match normalize_pairing_code(&self.pair_code_input) {
+            Ok(code) => code,
+            Err(error) => {
+                self.error = Some(error.into());
+                return None;
+            }
+        };
+        self.generation = self.generation.wrapping_add(1);
+        self.preview = None;
+        self.live = None;
+        self.busy = true;
+        Some(Outgoing::Pair {
+            generation: self.generation,
+            server,
+            code: Zeroizing::new(normalized_code),
+            expected_fingerprint,
+        })
     }
 
     pub fn cancel_connect(&mut self) {
@@ -709,7 +776,8 @@ impl AppState {
 
     pub fn apply(&mut self, event: Incoming) -> Option<Outgoing> {
         let event_gen = match &event {
-            Incoming::Connected { generation, .. }
+            Incoming::Paired { generation, .. }
+            | Incoming::Connected { generation, .. }
             | Incoming::Status { generation, .. }
             | Incoming::Preview { generation, .. }
             | Incoming::Input { generation, .. }
@@ -719,6 +787,48 @@ impl AppState {
             return None;
         }
         match event {
+            Incoming::Paired { server, expected_fingerprint, result, .. } => {
+                self.busy = false;
+                match result {
+                    Ok(reply) => {
+                        if reply.version != PROTOCOL_VERSION {
+                            self.error = Some(format!("Unsupported server protocol version {}", reply.version));
+                            return None;
+                        }
+                        if verify_host_fingerprint(Some(&expected_fingerprint), Some(&reply.host_fingerprint)).is_err()
+                        {
+                            self.invalidate_for_identity_failure(
+                                "Host fingerprint in pairing reply did not match the expected fingerprint.".into(),
+                            );
+                            return None;
+                        }
+                        self.server_input = server.base_url();
+                        self.fingerprint_input = reply.host_fingerprint;
+                        self.token_input = Zeroizing::new(reply.token);
+                        self.pair_code_input = Zeroizing::new(String::new());
+                        self.pair_mode = false;
+                        let mut scopes = Vec::new();
+                        if reply.preview {
+                            scopes.push("preview");
+                        }
+                        if reply.input {
+                            scopes.push("input");
+                        }
+                        if reply.power {
+                            scopes.push("power");
+                        }
+                        let scope_desc = if scopes.is_empty() { "read-only".to_owned() } else { scopes.join(", ") };
+                        let out = self.request_connect();
+                        self.notice = Some(format!("Paired as '{}' ({scope_desc}). Connecting…", reply.label));
+                        return out;
+                    }
+                    Err(RpcError::Identity(error)) => self.invalidate_for_identity_failure(error),
+                    Err(RpcError::Transport(error) | RpcError::Other(error)) => {
+                        self.error = Some(format!("Pairing failed: {error}"));
+                    }
+                }
+                None
+            }
             Incoming::Connected { server, pinned_fingerprint, result, .. } => {
                 self.busy = false;
                 match result {
@@ -1119,6 +1229,23 @@ pub fn decode_reply(bytes: &[u8]) -> Result<Value, String> {
 
 pub fn encode_request(operation: Operation) -> Result<String, String> {
     serde_json::to_string(&Request::new(operation)).map_err(|error| format!("Failed to encode request: {error}"))
+}
+
+pub fn encode_pair_request(code: String, expected_fingerprint: String) -> Result<String, String> {
+    serde_json::to_string(&PairRequest::new(code, expected_fingerprint))
+        .map_err(|error| format!("Failed to encode pairing request: {error}"))
+}
+
+pub fn decode_pair_reply(bytes: &[u8]) -> Result<PairReply, String> {
+    if bytes.len() >= boxcraft_remote::MAX_REPLY {
+        return Err("Server pairing reply exceeds the protocol size limit.".into());
+    }
+    let reply: PairReply =
+        serde_json::from_slice(bytes).map_err(|error| format!("Invalid server pairing reply: {error}"))?;
+    if reply.version != PROTOCOL_VERSION {
+        return Err(format!("Unsupported server protocol version {}", reply.version));
+    }
+    Ok(reply)
 }
 
 pub fn describe_backend(status: &BackendStatus) -> String {
@@ -1848,5 +1975,104 @@ mod tests {
         });
         assert!(state.live.is_none());
         assert!(state.error.as_deref().unwrap().contains("disconnected after"));
+    }
+
+    #[test]
+    fn one_time_pairing_requires_fingerprint_wipes_code_and_auto_connects() {
+        let mut state = AppState::new("http://example.com:8698".into());
+        state.pair_mode = true;
+        // Remote plain HTTP is refused before pairing.
+        assert!(state.request_pair().is_none());
+        assert!(state.error.as_deref().unwrap().contains("https://"));
+
+        // Invalid URL is refused.
+        state.server_input = "not-a-url".into();
+        assert!(state.request_pair().is_none());
+
+        // Missing or malformed fingerprint is refused (pairing always requires explicit fingerprint verification).
+        state.server_input = "http://127.0.0.1:8698".into();
+        state.pair_code_input = Zeroizing::new("2345-6789-ABCD-EFGH-JKLM-NPQR".into());
+        assert!(state.request_pair().is_none());
+        assert!(state.error.as_deref().unwrap().contains("fingerprint"));
+
+        let fp = format!("sha256:{}", "cd".repeat(32));
+        state.fingerprint_input = format!("SHA256:{}", "CD".repeat(32));
+        state.pair_code_input = Zeroizing::new("too-short".into());
+        assert!(state.request_pair().is_none());
+        assert!(state.error.as_deref().unwrap().contains("24 characters"));
+
+        state.pair_code_input = Zeroizing::new("2345-6789-abcd-efgh-jklm-npqr".into());
+        let out = state.request_pair().unwrap();
+        let Outgoing::Pair { generation, server, code, expected_fingerprint } = out else {
+            panic!("expected Pair");
+        };
+        assert_eq!(*code, "23456789ABCDEFGHJKLMNPQR");
+        assert_eq!(expected_fingerprint, fp);
+        assert!(state.busy);
+
+        // Encode/decode helpers round-trip and reject oversized or wrong-version replies.
+        let req_json = encode_pair_request((*code).clone(), fp.clone()).unwrap();
+        let parsed_req: PairRequest = serde_json::from_str(&req_json).unwrap();
+        assert_eq!(parsed_req.expected_fingerprint, fp);
+        let reply = PairReply {
+            version: PROTOCOL_VERSION,
+            grant_id: "gr_abc".into(),
+            label: "Mac Browser".into(),
+            token: "bcg_paired_secret_token".into(),
+            host_fingerprint: fp.clone(),
+            machines: Vec::new(),
+            power: false,
+            preview: true,
+            input: true,
+            expires_at: 5_000,
+        };
+        assert_eq!(decode_pair_reply(&serde_json::to_vec(&reply).unwrap()).unwrap(), reply);
+        let bad_ver = PairReply { version: 99, ..reply.clone() };
+        assert!(decode_pair_reply(&serde_json::to_vec(&bad_ver).unwrap()).is_err());
+
+        // Fingerprint mismatch in reply is rejected and does not store the token.
+        let wrong_reply = PairReply { host_fingerprint: format!("sha256:{}", "00".repeat(32)), ..reply.clone() };
+        assert!(
+            state
+                .apply(Incoming::Paired {
+                    generation,
+                    server: server.clone(),
+                    expected_fingerprint: fp.clone(),
+                    result: Ok(wrong_reply),
+                })
+                .is_none()
+        );
+        assert!(state.token_input.is_empty());
+        assert!(state.error.as_deref().unwrap().contains("fingerprint"));
+
+        // Non-identity error reports clearly without connecting.
+        state.pair_code_input = Zeroizing::new("2345-6789-ABCD-EFGH-JKLM-NPQR".into());
+        let Outgoing::Pair { generation, .. } = state.request_pair().unwrap() else { panic!("expected Pair") };
+        assert!(
+            state
+                .apply(Incoming::Paired {
+                    generation,
+                    server: server.clone(),
+                    expected_fingerprint: fp.clone(),
+                    result: Err(RpcError::Other("HTTP 401: expired".into())),
+                })
+                .is_none()
+        );
+        assert!(state.error.as_deref().unwrap().contains("Pairing failed"));
+
+        // Successful pairing wipes the one-time code, installs the scoped token, pins the
+        // fingerprint, exits pairing mode, and immediately initiates an authenticated connect.
+        let Outgoing::Pair { generation, .. } = state.request_pair().unwrap() else { panic!("expected Pair") };
+        let next =
+            state.apply(Incoming::Paired { generation, server, expected_fingerprint: fp.clone(), result: Ok(reply) });
+        assert!(state.pair_code_input.is_empty());
+        assert!(!state.pair_mode);
+        assert_eq!(*state.token_input, "bcg_paired_secret_token");
+        assert_eq!(state.fingerprint_input, fp);
+        assert!(state.notice.as_deref().unwrap().contains("preview, input"));
+        assert!(matches!(
+            next,
+            Some(Outgoing::Connect { pinned_fingerprint: Some(ref pinned), .. }) if *pinned == fp
+        ));
     }
 }

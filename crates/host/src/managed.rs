@@ -4371,19 +4371,24 @@ fn start_tpm_in(dir: &Path, state_dir: &str) -> Result<(), String> {
     if !md.is_dir() || md.uid() != dir.metadata().map_err(text)?.uid() || md.mode() & 0o077 != 0 {
         return Err("Unexpected TPM state entry. Check the machine directory.".into());
     }
+    let swtpm_path = tools::find(Tool::Swtpm).ok_or_else(crate::no_swtpm)?.path;
     // Relative paths: swtpm keeps this working directory, and its options split on commas.
-    let output = tools::command(Tool::Swtpm)
-        .current_dir(dir)
+    let mut cmd = Command::new(&swtpm_path);
+    cmd.current_dir(dir)
         .args(["socket", "--tpm2", "--daemon", "--tpmstate"])
         .arg(format!("dir={state_dir},mode=0600"))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={TPM_SOCKET},mode=0600,terminate"))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => crate::no_swtpm(),
-            _ => format!("Cannot start swtpm ({e})"),
-        })?;
+        .stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let policy = crate::sandbox::FsPolicy::for_swtpm(&swtpm_path, dir);
+        crate::sandbox::wrap_command(cmd, &policy, Some(dir))?
+    };
+    let output = cmd.output().map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => crate::no_swtpm(),
+        _ => format!("Cannot start swtpm ({e})"),
+    })?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
         return Err(format!("swtpm startup failed. {}", error.trim().chars().take(400).collect::<String>()));

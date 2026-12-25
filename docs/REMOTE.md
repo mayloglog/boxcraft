@@ -156,6 +156,16 @@ exponential backoff (0.5 s to 8 s, with a manual **Retry now** button), sending
 re-enabled; host-fingerprint mismatches, auth/revocation errors and stopped
 guests never retry. Nothing is recorded or sent to another service.
 
+`boxcraft-server grant create` issues scoped, expiring, revocable bearer tokens
+directly; `boxcraft-server pair create` issues a short-lived one-time pairing
+code (default 5 minutes, max 15 minutes, 120-bit unambiguous base32, stored only
+as a SHA-256 digest in `--grants-file`) alongside the server's `sha256:` host
+fingerprint so a browser client can exchange it once at `POST /api/v1/pair`
+(requiring an exact host-fingerprint match) for a fresh scoped, expiring bearer
+grant held in memory only. Manage pending pairing codes with
+`boxcraft-server pair list` and `boxcraft-server pair revoke`; BoxCraft never
+advertises services on the local network by default.
+
 The persistent HTTP server can also start and control supported Windows x64
 guests. Unlike an independent SSH request, it stays alive while a Windows
 QEMU guest and its disk lease belong to it. Keep that server running until

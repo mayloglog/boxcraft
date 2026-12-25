@@ -63,34 +63,75 @@ enum Command {
         #[command(subcommand)]
         action: GrantAction,
     },
+    /// Create, list, or revoke short-lived one-time pairing codes for browser/client enrollment.
+    Pair {
+        #[command(subcommand)]
+        action: PairAction,
+    },
+}
+
+#[derive(clap::Args)]
+struct ScopeArgs {
+    /// Private grants store file (created with mode 0600 on Unix if absent).
+    #[arg(long)]
+    grants_file: PathBuf,
+    /// Human-readable client label (1 to 80 printable ASCII characters).
+    #[arg(long)]
+    label: String,
+    /// Restrict access to one or more machine UUIDs (repeatable). Omit to allow the whole library.
+    #[arg(long = "machine")]
+    machines: Vec<MachineId>,
+    /// Permit disk start and power controls (bounded by the running server's --allow-power flag).
+    #[arg(long)]
+    allow_power: bool,
+    /// Permit guest screen preview frames (bounded by the running server's --allow-preview flag).
+    #[arg(long)]
+    allow_preview: bool,
+    /// Permit guest keyboard and pointer input (bounded by the running server's --allow-input flag).
+    #[arg(long)]
+    allow_input: bool,
+    /// Grant lifetime in seconds (60 to 2592000; defaults to 3600 = 1 hour).
+    #[arg(long, default_value_t = grants::DEFAULT_TTL_SECONDS)]
+    ttl_seconds: u64,
+}
+
+#[derive(clap::Args)]
+struct RevokeArgs {
+    /// Private grants store file.
+    #[arg(long)]
+    grants_file: PathBuf,
+    /// Entry ID to revoke (required unless --all is set).
+    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    id: Option<String>,
+    /// Revoke every matching entry in the store.
+    #[arg(long, conflicts_with = "id")]
+    all: bool,
+}
+
+#[derive(Subcommand)]
+enum PairAction {
+    /// Issue a short-lived one-time pairing code (prints the code and host fingerprint once; only a SHA-256 digest is saved).
+    Create {
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Pairing code lifetime in seconds (30 to 900; defaults to 300 = 5 minutes).
+        #[arg(long, default_value_t = grants::DEFAULT_PAIR_TTL_SECONDS)]
+        code_ttl_seconds: u64,
+    },
+    /// List pending pairing codes without printing raw codes or hashes.
+    List {
+        /// Private grants store file.
+        #[arg(long)]
+        grants_file: PathBuf,
+    },
+    /// Cancel one pending pairing code by ID or cancel all pending codes immediately.
+    Revoke(RevokeArgs),
 }
 
 #[derive(Subcommand)]
 enum GrantAction {
     /// Issue a new expiring bearer grant (prints the raw token once; only its SHA-256 digest is saved).
-    Create {
-        /// Private grants store file (created with mode 0600 on Unix if absent).
-        #[arg(long)]
-        grants_file: PathBuf,
-        /// Human-readable client label (1 to 80 printable ASCII characters).
-        #[arg(long)]
-        label: String,
-        /// Restrict this grant to one or more machine UUIDs (repeatable). Omit to allow the whole library.
-        #[arg(long = "machine")]
-        machines: Vec<MachineId>,
-        /// Permit disk start and power controls (bounded by the running server's --allow-power flag).
-        #[arg(long)]
-        allow_power: bool,
-        /// Permit guest screen preview frames (bounded by the running server's --allow-preview flag).
-        #[arg(long)]
-        allow_preview: bool,
-        /// Permit guest keyboard and pointer input (bounded by the running server's --allow-input flag).
-        #[arg(long)]
-        allow_input: bool,
-        /// Grant lifetime in seconds (60 to 2592000; defaults to 3600 = 1 hour).
-        #[arg(long, default_value_t = grants::DEFAULT_TTL_SECONDS)]
-        ttl_seconds: u64,
-    },
+    Create(ScopeArgs),
     /// List grant metadata without printing any bearer tokens or token hashes.
     List {
         /// Private grants store file.
@@ -98,17 +139,7 @@ enum GrantAction {
         grants_file: PathBuf,
     },
     /// Revoke one grant by ID or revoke all active grants immediately (no server restart required).
-    Revoke {
-        /// Private grants store file.
-        #[arg(long)]
-        grants_file: PathBuf,
-        /// Grant ID to revoke (required unless --all is set).
-        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
-        id: Option<String>,
-        /// Revoke every active grant in the store.
-        #[arg(long, conflicts_with = "id")]
-        all: bool,
-    },
+    Revoke(RevokeArgs),
     /// Print this server's stable SHA-256 host identity fingerprint for out-of-band verification.
     Fingerprint {
         /// Existing private grants store file.
@@ -146,24 +177,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             static_dir,
         }),
         Some(Command::Grant { action }) => match action {
-            GrantAction::Create {
-                grants_file,
-                label,
-                machines,
-                allow_power,
-                allow_preview,
-                allow_input,
-                ttl_seconds,
-            } => {
+            GrantAction::Create(scope) => {
                 let issued = grants::create_grant(
-                    &grants_file,
+                    &scope.grants_file,
                     grants::CreateSpec {
-                        label,
-                        machines,
-                        power: allow_power,
-                        preview: allow_preview,
-                        input: allow_input,
-                        ttl_seconds,
+                        label: scope.label,
+                        machines: scope.machines,
+                        power: scope.allow_power,
+                        preview: scope.allow_preview,
+                        input: scope.allow_input,
+                        ttl_seconds: scope.ttl_seconds,
                     },
                 )?;
                 println!("{}", serde_json::to_string_pretty(&issued)?);
@@ -174,14 +197,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&listing)?);
                 Ok(())
             }
-            GrantAction::Revoke { grants_file, id, all } => {
-                let outcome = grants::revoke_grant(&grants_file, id.as_deref(), all)?;
+            GrantAction::Revoke(revoke) => {
+                let outcome = grants::revoke_grant(&revoke.grants_file, revoke.id.as_deref(), revoke.all)?;
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
                 Ok(())
             }
             GrantAction::Fingerprint { grants_file } => {
                 let host_fingerprint = grants::read_fingerprint(&grants_file)?;
                 println!("{}", serde_json::json!({ "host_fingerprint": host_fingerprint }));
+                Ok(())
+            }
+        },
+        Some(Command::Pair { action }) => match action {
+            PairAction::Create { scope, code_ttl_seconds } => {
+                let issued = grants::create_pair_code(
+                    &scope.grants_file,
+                    grants::CreatePairSpec {
+                        label: scope.label,
+                        machines: scope.machines,
+                        power: scope.allow_power,
+                        preview: scope.allow_preview,
+                        input: scope.allow_input,
+                        grant_ttl_seconds: scope.ttl_seconds,
+                        code_ttl_seconds,
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&issued)?);
+                Ok(())
+            }
+            PairAction::List { grants_file } => {
+                let listing = grants::list_pair_codes(&grants_file)?;
+                println!("{}", serde_json::to_string_pretty(&listing)?);
+                Ok(())
+            }
+            PairAction::Revoke(revoke) => {
+                let outcome = grants::revoke_pair_code(&revoke.grants_file, revoke.id.as_deref(), revoke.all)?;
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
                 Ok(())
             }
         },
@@ -256,16 +307,13 @@ mod tests {
         ])
         .unwrap();
         match grant_create.command {
-            Some(Command::Grant {
-                action:
-                    GrantAction::Create { label, machines, allow_power, allow_preview, allow_input, ttl_seconds, .. },
-            }) => {
-                assert_eq!(label, "My laptop");
-                assert_eq!(machines, vec![id]);
-                assert!(!allow_power);
-                assert!(allow_preview);
-                assert!(!allow_input);
-                assert_eq!(ttl_seconds, 900);
+            Some(Command::Grant { action: GrantAction::Create(scope) }) => {
+                assert_eq!(scope.label, "My laptop");
+                assert_eq!(scope.machines, vec![id]);
+                assert!(!scope.allow_power);
+                assert!(scope.allow_preview);
+                assert!(!scope.allow_input);
+                assert_eq!(scope.ttl_seconds, 900);
             }
             _ => panic!("expected grant create subcommand"),
         }
@@ -275,6 +323,45 @@ mod tests {
         );
         assert!(
             Args::try_parse_from(["boxcraft-server", "grant", "revoke", "--grants-file", "/tmp/grants.json", "--all",])
+                .is_ok()
+        );
+
+        let pair_create = Args::try_parse_from([
+            "boxcraft-server",
+            "pair",
+            "create",
+            "--grants-file",
+            "/tmp/grants.json",
+            "--label",
+            "Linux browser",
+            "--machine",
+            &id.to_string(),
+            "--allow-preview",
+            "--allow-input",
+            "--ttl-seconds",
+            "1800",
+            "--code-ttl-seconds",
+            "120",
+        ])
+        .unwrap();
+        match pair_create.command {
+            Some(Command::Pair { action: PairAction::Create { scope, code_ttl_seconds } }) => {
+                assert_eq!(scope.label, "Linux browser");
+                assert_eq!(scope.machines, vec![id]);
+                assert!(!scope.allow_power);
+                assert!(scope.allow_preview);
+                assert!(scope.allow_input);
+                assert_eq!(scope.ttl_seconds, 1800);
+                assert_eq!(code_ttl_seconds, 120);
+            }
+            _ => panic!("expected pair create subcommand"),
+        }
+        assert!(Args::try_parse_from(["boxcraft-server", "pair", "list", "--grants-file", "/tmp/grants.json"]).is_ok());
+        assert!(
+            Args::try_parse_from(["boxcraft-server", "pair", "revoke", "--grants-file", "/tmp/grants.json"]).is_err()
+        );
+        assert!(
+            Args::try_parse_from(["boxcraft-server", "pair", "revoke", "--grants-file", "/tmp/grants.json", "--all"])
                 .is_ok()
         );
     }

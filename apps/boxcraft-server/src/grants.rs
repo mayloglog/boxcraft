@@ -20,10 +20,14 @@ pub use boxcraft_remote::HOST_FINGERPRINT_HEADER;
 pub const DEFAULT_TTL_SECONDS: u64 = 3600;
 pub const MIN_TTL_SECONDS: u64 = 60;
 pub const MAX_TTL_SECONDS: u64 = 30 * 24 * 3600;
+pub const DEFAULT_PAIR_TTL_SECONDS: u64 = 300;
+pub const MIN_PAIR_TTL_SECONDS: u64 = 30;
+pub const MAX_PAIR_TTL_SECONDS: u64 = 900;
 
 const STORE_VERSION: u32 = 1;
 const MAX_STORE_BYTES: u64 = 256 * 1024;
 const MAX_GRANTS: usize = 256;
+const MAX_PENDING_PAIRS: usize = 32;
 const MAX_LABEL_LEN: usize = 80;
 
 pub type Failure = Box<dyn std::error::Error>;
@@ -35,6 +39,27 @@ struct GrantStore {
     host_fingerprint: String,
     #[serde(default)]
     grants: Vec<GrantRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_pairs: Vec<PendingPairRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingPairRecord {
+    id: String,
+    label: String,
+    code_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    machines: Vec<MachineId>,
+    #[serde(default)]
+    power: bool,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    input: bool,
+    grant_ttl_seconds: u64,
+    created_at: u64,
+    expires_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,6 +134,60 @@ pub struct RevokeOutcome {
     pub revoked_ids: Vec<String>,
 }
 
+pub struct CreatePairSpec {
+    pub label: String,
+    pub machines: Vec<MachineId>,
+    pub power: bool,
+    pub preview: bool,
+    pub input: bool,
+    pub grant_ttl_seconds: u64,
+    pub code_ttl_seconds: u64,
+}
+
+/// Returned once when a one-time pairing code is created. Only its SHA-256 digest is stored.
+#[derive(Debug, Serialize)]
+pub struct IssuedPairCode {
+    pub id: String,
+    pub label: String,
+    pub code: String,
+    pub host_fingerprint: String,
+    pub machines: Vec<MachineId>,
+    pub power: bool,
+    pub preview: bool,
+    pub input: bool,
+    pub grant_ttl_seconds: u64,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairSummary {
+    pub id: String,
+    pub label: String,
+    pub machines: Vec<MachineId>,
+    pub power: bool,
+    pub preview: bool,
+    pub input: bool,
+    pub grant_ttl_seconds: u64,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub expired: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairListing {
+    pub host_fingerprint: String,
+    pub pending_pairs: Vec<PairSummary>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairRedeemError {
+    FingerprintMismatch { actual: String },
+    InvalidOrExpired,
+    LimitReached(String),
+    Store(String),
+}
+
 pub struct AuthorizedGrant {
     pub permissions: Permissions,
     pub host_fingerprint: String,
@@ -165,6 +244,9 @@ fn validate_store(store: &GrantStore) -> Result<(), Failure> {
     if store.grants.len() > MAX_GRANTS {
         return Err(format!("Grants store exceeds maximum of {MAX_GRANTS} entries.").into());
     }
+    if store.pending_pairs.len() > MAX_PENDING_PAIRS {
+        return Err(format!("Grants store exceeds maximum of {MAX_PENDING_PAIRS} pending pairing codes.").into());
+    }
     let mut seen = BTreeSet::new();
     for grant in &store.grants {
         if grant.id.is_empty() || !seen.insert(&grant.id) {
@@ -172,6 +254,18 @@ fn validate_store(store: &GrantStore) -> Result<(), Failure> {
         }
         if !is_lower_hex_64(&grant.token_sha256) {
             return Err("Grants store contains an invalid token digest.".into());
+        }
+    }
+    let mut seen_pairs = BTreeSet::new();
+    for pair in &store.pending_pairs {
+        if pair.id.is_empty() || !seen_pairs.insert(&pair.id) {
+            return Err("Grants store contains an empty or duplicate pairing code ID.".into());
+        }
+        if !is_lower_hex_64(&pair.code_sha256) {
+            return Err("Grants store contains an invalid pairing code digest.".into());
+        }
+        if !(MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&pair.grant_ttl_seconds) {
+            return Err("Grants store contains an out-of-range pairing grant TTL.".into());
         }
     }
     Ok(())
@@ -249,7 +343,219 @@ fn save_store(path: &Path, store: &GrantStore) -> Result<(), Failure> {
 fn new_store() -> Result<GrantStore, Failure> {
     let secret = random_hex(32)?;
     let host_fingerprint = format!("sha256:{}", sha256_hex(secret.as_bytes()));
-    Ok(GrantStore { version: STORE_VERSION, host_fingerprint, grants: Vec::new() })
+    Ok(GrantStore { version: STORE_VERSION, host_fingerprint, grants: Vec::new(), pending_pairs: Vec::new() })
+}
+
+fn random_pairing_code() -> Result<Zeroizing<String>, Failure> {
+    let mut raw = Zeroizing::new([0u8; boxcraft_remote::PAIRING_CODE_LEN]);
+    getrandom::fill(&mut *raw).map_err(|error| format!("No random source for pairing code: {error}"))?;
+    let mut normalized = Zeroizing::new(String::with_capacity(boxcraft_remote::PAIRING_CODE_LEN));
+    for &byte in raw.iter() {
+        // 32-symbol alphabet divides 256 evenly: `byte & 31` is uniform with zero modulo bias.
+        normalized.push(boxcraft_remote::PAIRING_CODE_ALPHABET[(byte & 31) as usize] as char);
+    }
+    Ok(normalized)
+}
+
+fn load_or_new_store(path: &Path) -> Result<GrantStore, Failure> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => load_store(path),
+        Err(error) if error.kind() == ErrorKind::NotFound => new_store(),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn validate_grant_ttl(ttl_seconds: u64) -> Result<(), Failure> {
+    if !(MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&ttl_seconds) {
+        return Err(format!(
+            "Grant TTL must be between {MIN_TTL_SECONDS} seconds and {MAX_TTL_SECONDS} seconds (30 days)."
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn push_new_grant(store: &mut GrantStore, spec: CreateSpec, now: u64) -> Result<IssuedGrant, Failure> {
+    let id = format!("gr_{}", *random_hex(12)?);
+    let token = Zeroizing::new(format!("bcg_{}", *random_hex(32)?));
+    let token_sha256 = sha256_hex(token.as_bytes());
+    let machines: Vec<MachineId> = spec.machines.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let expires_at = now.saturating_add(spec.ttl_seconds);
+    store.grants.push(GrantRecord {
+        id: id.clone(),
+        label: spec.label.clone(),
+        token_sha256,
+        machines: machines.clone(),
+        power: spec.power,
+        preview: spec.preview,
+        input: spec.input,
+        created_at: now,
+        expires_at,
+        revoked_at: None,
+    });
+    Ok(IssuedGrant {
+        id,
+        label: spec.label,
+        token: (*token).clone(),
+        host_fingerprint: store.host_fingerprint.clone(),
+        machines,
+        power: spec.power,
+        preview: spec.preview,
+        input: spec.input,
+        created_at: now,
+        expires_at,
+    })
+}
+
+/// Issue a short-lived, single-use pairing code and store only its SHA-256 digest.
+pub fn create_pair_code(path: &Path, spec: CreatePairSpec) -> Result<IssuedPairCode, Failure> {
+    create_pair_code_at(path, spec, now_unix())
+}
+
+fn create_pair_code_at(path: &Path, spec: CreatePairSpec, now: u64) -> Result<IssuedPairCode, Failure> {
+    let label = validate_label(&spec.label)?;
+    validate_grant_ttl(spec.grant_ttl_seconds)?;
+    if !(MIN_PAIR_TTL_SECONDS..=MAX_PAIR_TTL_SECONDS).contains(&spec.code_ttl_seconds) {
+        return Err(format!(
+            "Pairing code TTL must be between {MIN_PAIR_TTL_SECONDS} seconds and {MAX_PAIR_TTL_SECONDS} seconds (15 minutes)."
+        )
+        .into());
+    }
+    let mut store = load_or_new_store(path)?;
+    store.pending_pairs.retain(|pair| now < pair.expires_at);
+    if store.pending_pairs.len() >= MAX_PENDING_PAIRS {
+        return Err(format!("Grants store has reached its {MAX_PENDING_PAIRS} pending pairing code limit.").into());
+    }
+    let id = format!("pr_{}", *random_hex(12)?);
+    let normalized = random_pairing_code()?;
+    let code_sha256 = sha256_hex(normalized.as_bytes());
+    let machines: Vec<MachineId> = spec.machines.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let expires_at = now.saturating_add(spec.code_ttl_seconds);
+    store.pending_pairs.push(PendingPairRecord {
+        id: id.clone(),
+        label: label.clone(),
+        code_sha256,
+        machines: machines.clone(),
+        power: spec.power,
+        preview: spec.preview,
+        input: spec.input,
+        grant_ttl_seconds: spec.grant_ttl_seconds,
+        created_at: now,
+        expires_at,
+    });
+    save_store(path, &store)?;
+    Ok(IssuedPairCode {
+        id,
+        label,
+        code: boxcraft_remote::format_pairing_code(&normalized),
+        host_fingerprint: store.host_fingerprint,
+        machines,
+        power: spec.power,
+        preview: spec.preview,
+        input: spec.input,
+        grant_ttl_seconds: spec.grant_ttl_seconds,
+        created_at: now,
+        expires_at,
+    })
+}
+
+/// List pending pairing codes without exposing raw codes or hashes.
+pub fn list_pair_codes(path: &Path) -> Result<PairListing, Failure> {
+    list_pair_codes_at(path, now_unix())
+}
+
+fn list_pair_codes_at(path: &Path, now: u64) -> Result<PairListing, Failure> {
+    let store = load_store(path)?;
+    let pending_pairs = store
+        .pending_pairs
+        .into_iter()
+        .map(|pair| PairSummary {
+            id: pair.id,
+            label: pair.label,
+            machines: pair.machines,
+            power: pair.power,
+            preview: pair.preview,
+            input: pair.input,
+            grant_ttl_seconds: pair.grant_ttl_seconds,
+            created_at: pair.created_at,
+            expires_at: pair.expires_at,
+            expired: now >= pair.expires_at,
+        })
+        .collect();
+    Ok(PairListing { host_fingerprint: store.host_fingerprint, pending_pairs })
+}
+
+/// Cancel one pending pairing code by ID or all pending codes immediately.
+pub fn revoke_pair_code(path: &Path, id: Option<&str>, all: bool) -> Result<RevokeOutcome, Failure> {
+    let mut store = load_store(path)?;
+    let mut revoked_ids = Vec::new();
+    if all {
+        revoked_ids.extend(store.pending_pairs.drain(..).map(|p| p.id));
+    } else if let Some(target) = id {
+        let Some(pos) = store.pending_pairs.iter().position(|p| p.id == target) else {
+            return Err(format!("No pending pairing code with ID {target:?} found.").into());
+        };
+        revoked_ids.push(store.pending_pairs.remove(pos).id);
+    } else {
+        return Err("Pass --id PAIR_ID or --all to revoke pairing codes.".into());
+    }
+    save_store(path, &store)?;
+    Ok(RevokeOutcome { host_fingerprint: store.host_fingerprint, revoked_ids })
+}
+
+/// Atomically consume a valid one-time pairing code (after verifying `expected_fingerprint` in
+/// constant time) and issue a fresh scoped, expiring, revocable bearer grant.
+pub fn redeem_pair_code(
+    path: &Path,
+    raw_code: &str,
+    expected_fingerprint: &str,
+    now: u64,
+) -> Result<IssuedGrant, PairRedeemError> {
+    let mut store = load_store(path).map_err(|error| PairRedeemError::Store(error.to_string()))?;
+    let expected = boxcraft_remote::normalize_host_fingerprint(expected_fingerprint)
+        .map_err(|_| PairRedeemError::FingerprintMismatch { actual: store.host_fingerprint.clone() })?;
+    if !bool::from(expected.as_bytes().ct_eq(store.host_fingerprint.as_bytes())) {
+        return Err(PairRedeemError::FingerprintMismatch { actual: store.host_fingerprint });
+    }
+    let normalized = Zeroizing::new(
+        boxcraft_remote::normalize_pairing_code(raw_code).map_err(|_| PairRedeemError::InvalidOrExpired)?,
+    );
+    let presented = sha256_hex(normalized.as_bytes());
+    let mut matched_idx: Option<usize> = None;
+    for (idx, record) in store.pending_pairs.iter().enumerate() {
+        if bool::from(presented.as_bytes().ct_eq(record.code_sha256.as_bytes())) {
+            matched_idx = Some(idx);
+        }
+    }
+    let Some(idx) = matched_idx else {
+        return Err(PairRedeemError::InvalidOrExpired);
+    };
+    if now >= store.pending_pairs[idx].expires_at {
+        store.pending_pairs.retain(|pair| now < pair.expires_at);
+        let _ = save_store(path, &store);
+        return Err(PairRedeemError::InvalidOrExpired);
+    }
+    if store.grants.len() >= MAX_GRANTS {
+        return Err(PairRedeemError::LimitReached(format!("Grants store has reached its {MAX_GRANTS}-grant limit.")));
+    }
+    let pair = store.pending_pairs.remove(idx);
+    store.pending_pairs.retain(|pending| now < pending.expires_at);
+
+    let issued = push_new_grant(
+        &mut store,
+        CreateSpec {
+            label: pair.label,
+            machines: pair.machines,
+            power: pair.power,
+            preview: pair.preview,
+            input: pair.input,
+            ttl_seconds: pair.grant_ttl_seconds,
+        },
+        now,
+    )
+    .map_err(|error| PairRedeemError::Store(error.to_string()))?;
+    save_store(path, &store).map_err(|error| PairRedeemError::Store(error.to_string()))?;
+    Ok(issued)
 }
 
 /// Ensure a grants file exists (creating an empty store with a fresh host fingerprint if absent)
@@ -278,50 +584,14 @@ pub fn create_grant(path: &Path, spec: CreateSpec) -> Result<IssuedGrant, Failur
 
 fn create_grant_at(path: &Path, spec: CreateSpec, now: u64) -> Result<IssuedGrant, Failure> {
     let label = validate_label(&spec.label)?;
-    if !(MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&spec.ttl_seconds) {
-        return Err(format!(
-            "Grant TTL must be between {MIN_TTL_SECONDS} seconds and {MAX_TTL_SECONDS} seconds (30 days)."
-        )
-        .into());
-    }
-    let mut store = match fs::symlink_metadata(path) {
-        Ok(_) => load_store(path)?,
-        Err(error) if error.kind() == ErrorKind::NotFound => new_store()?,
-        Err(error) => return Err(error.into()),
-    };
+    validate_grant_ttl(spec.ttl_seconds)?;
+    let mut store = load_or_new_store(path)?;
     if store.grants.len() >= MAX_GRANTS {
         return Err(format!("Grants store has reached its {MAX_GRANTS}-grant limit.").into());
     }
-    let id = format!("gr_{}", *random_hex(12)?);
-    let token = Zeroizing::new(format!("bcg_{}", *random_hex(32)?));
-    let token_sha256 = sha256_hex(token.as_bytes());
-    let machines: Vec<MachineId> = spec.machines.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-    let expires_at = now.saturating_add(spec.ttl_seconds);
-    store.grants.push(GrantRecord {
-        id: id.clone(),
-        label: label.clone(),
-        token_sha256,
-        machines: machines.clone(),
-        power: spec.power,
-        preview: spec.preview,
-        input: spec.input,
-        created_at: now,
-        expires_at,
-        revoked_at: None,
-    });
+    let issued = push_new_grant(&mut store, CreateSpec { label, ..spec }, now)?;
     save_store(path, &store)?;
-    Ok(IssuedGrant {
-        id,
-        label,
-        token: (*token).clone(),
-        host_fingerprint: store.host_fingerprint,
-        machines,
-        power: spec.power,
-        preview: spec.preview,
-        input: spec.input,
-        created_at: now,
-        expires_at,
-    })
+    Ok(issued)
 }
 
 /// List grant metadata without ever exposing tokens or token hashes.
@@ -529,5 +799,110 @@ mod tests {
 
         fs::set_permissions(&real, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_fingerprint(&real).is_err());
+    }
+
+    #[test]
+    fn pairing_codes_enforce_fingerprint_single_use_expiry_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grants.json");
+        let vm = MachineId::new_v4();
+
+        let issued = create_pair_code_at(
+            &path,
+            CreatePairSpec {
+                label: "Remote Mac Browser".into(),
+                machines: vec![vm],
+                power: false,
+                preview: true,
+                input: true,
+                grant_ttl_seconds: 1800,
+                code_ttl_seconds: 300,
+            },
+            1_000,
+        )
+        .unwrap();
+        assert!(issued.id.starts_with("pr_"));
+        assert_eq!(issued.code.len(), 29); // 24 chars + 5 hyphens
+        assert!(valid_fingerprint(&issued.host_fingerprint));
+
+        // Raw pairing code must never appear on disk or in listings.
+        let disk = fs::read_to_string(&path).unwrap();
+        let raw_flat = boxcraft_remote::normalize_pairing_code(&issued.code).unwrap();
+        assert!(!disk.contains(&issued.code) && !disk.contains(&raw_flat));
+        let listed = list_pair_codes_at(&path, 1_010).unwrap();
+        assert_eq!(listed.pending_pairs.len(), 1);
+        assert!(!listed.pending_pairs[0].expired);
+        assert!(!serde_json::to_string(&listed).unwrap().contains(&raw_flat));
+
+        // Wrong fingerprint is rejected without consuming the one-time code.
+        let wrong_fp = format!("sha256:{}", "00".repeat(32));
+        assert_eq!(
+            redeem_pair_code(&path, &issued.code, &wrong_fp, 1_050).unwrap_err(),
+            PairRedeemError::FingerprintMismatch { actual: issued.host_fingerprint.clone() }
+        );
+
+        // Valid redemption (case/whitespace/hyphen-insensitive) issues a scoped grant and consumes the code.
+        let redeemed =
+            redeem_pair_code(&path, &issued.code.to_lowercase().replace('-', " "), &issued.host_fingerprint, 1_060)
+                .unwrap();
+        assert!(redeemed.id.starts_with("gr_"));
+        assert!(redeemed.token.starts_with("bcg_"));
+        assert_eq!(redeemed.machines, vec![vm]);
+        assert!(!redeemed.power && redeemed.preview && redeemed.input);
+        assert_eq!(redeemed.expires_at, 2_860);
+
+        // Replaying the same code fails immediately.
+        assert_eq!(
+            redeem_pair_code(&path, &issued.code, &issued.host_fingerprint, 1_061).unwrap_err(),
+            PairRedeemError::InvalidOrExpired
+        );
+
+        // The paired grant authenticates against the live store.
+        let ceiling = Permissions { power: true, preview: true, input: true, machines: None };
+        let auth = authenticate(&path, redeemed.token.as_bytes(), &ceiling, 1_100).unwrap().unwrap();
+        assert!(!auth.permissions.power && auth.permissions.preview && auth.permissions.input);
+        assert!(auth.permissions.allows_machine(vm));
+
+        // Expired codes are rejected and pruned.
+        let expiring = create_pair_code_at(
+            &path,
+            CreatePairSpec {
+                label: "Expiring".into(),
+                machines: Vec::new(),
+                power: false,
+                preview: false,
+                input: false,
+                grant_ttl_seconds: 600,
+                code_ttl_seconds: 60,
+            },
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(
+            redeem_pair_code(&path, &expiring.code, &expiring.host_fingerprint, 2_060).unwrap_err(),
+            PairRedeemError::InvalidOrExpired
+        );
+
+        // Explicit revocation cancels a pending code before redemption.
+        let to_cancel = create_pair_code_at(
+            &path,
+            CreatePairSpec {
+                label: "Cancelled".into(),
+                machines: Vec::new(),
+                power: false,
+                preview: false,
+                input: false,
+                grant_ttl_seconds: 600,
+                code_ttl_seconds: 300,
+            },
+            2_100,
+        )
+        .unwrap();
+        let revoked = revoke_pair_code(&path, Some(&to_cancel.id), false).unwrap();
+        assert_eq!(revoked.revoked_ids, vec![to_cancel.id]);
+        assert_eq!(
+            redeem_pair_code(&path, &to_cancel.code, &to_cancel.host_fingerprint, 2_110).unwrap_err(),
+            PairRedeemError::InvalidOrExpired
+        );
     }
 }

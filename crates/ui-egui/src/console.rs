@@ -45,9 +45,8 @@ pub(super) struct Running {
     info: String,
     /// A floppy change (true) or eject chosen in the Devices menu, for the desktop to carry out.
     pub floppy_request: Option<bool>,
-    /// Devices → Copy file from guest… validated a guest path and asks the desktop for a Save dialog.
-    /// Carries `(guest_path, suggested_file_name)`.
-    pub fetch_request: Option<(String, String)>,
+    /// Devices → Copy file/folder from guest… validated a guest path and asks the desktop for a host dialog.
+    pub(crate) fetch_request: Option<FetchRequest>,
     /// Console → Suspend was chosen, for the desktop to carry out through the engine.
     pub suspend_request: bool,
     /// A Devices menu request to start or stop a traffic capture, the capture now recording
@@ -124,19 +123,27 @@ pub(super) struct Running {
     serial: crate::terminal::SerialView,
 }
 
-/// Whether a dropped host path is a single file or a directory tree.
+/// Whether a transfer handles a single file or a directory tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TransferKind {
+pub(crate) enum TransferKind {
     File,
     Directory,
+}
+
+/// Validated guest-to-host transfer awaiting a host destination dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FetchRequest {
+    pub guest_path: String,
+    pub suggested_name: String,
+    pub kind: TransferKind,
 }
 
 /// An inline file-transfer prompt waiting for user confirmation in the console header.
 enum TransferPrompt {
     /// A dropped host file or directory waiting for the target path inside the guest.
     Send { source: PathBuf, guest_path: String, kind: TransferKind },
-    /// Devices → Copy file from guest… waiting for the POSIX path inside the guest.
-    Fetch { guest_path: String },
+    /// Devices → Copy file/folder from guest… waiting for the POSIX path inside the guest.
+    Fetch { guest_path: String, kind: TransferKind },
 }
 
 /// A running file or directory transfer with live byte progress and cancellation.
@@ -1082,16 +1089,23 @@ impl Running {
         }
     }
 
-    /// Begin copying one guest file to a chosen new host path with live progress and cancellation.
-    pub fn start_fetch_file(&mut self, library: &Path, guest_path: String, dest: PathBuf, ctx: &Context) {
+    /// Begin copying one guest file or folder to a chosen new host path with live progress and cancellation.
+    pub(crate) fn start_fetch(
+        &mut self,
+        library: &Path,
+        guest_path: String,
+        dest: PathBuf,
+        kind: TransferKind,
+        ctx: &Context,
+    ) {
         if self.active_transfer.is_some() || self.sending.is_some() {
             self.info = boxcraft_i18n::tr("Wait for the current transfer to finish first.").into();
             return;
         }
         let (library, id) = (library.to_owned(), self.id);
-        let label = boxcraft_i18n::tf!("Copying {guest_path} from guest", "正在从客户机复制 {guest_path}");
+        let label = fetch_transfer_label(&guest_path, kind);
         self.active_transfer = Some(spawn_transfer_worker(label, ctx, move |progress| {
-            run_fetch_transfer(library, id, &guest_path, &dest, progress)
+            run_fetch_transfer(library, id, &guest_path, &dest, kind, progress)
         }));
         self.info.clear();
     }
@@ -1119,16 +1133,18 @@ impl Running {
                         self.info.clear();
                     }
                 }
-                Some(TransferPrompt::Fetch { guest_path }) => match validate_fetch_guest_path(&guest_path) {
-                    Ok(suggested_name) => {
-                        self.info.clear();
-                        self.fetch_request = Some((guest_path, suggested_name));
+                Some(TransferPrompt::Fetch { guest_path, kind }) => {
+                    match validate_fetch_guest_path(&guest_path, kind) {
+                        Ok((normalized, suggested_name)) => {
+                            self.info.clear();
+                            self.fetch_request = Some(FetchRequest { guest_path: normalized, suggested_name, kind });
+                        }
+                        Err(err) => {
+                            self.info = err;
+                            self.transfer = Some(TransferPrompt::Fetch { guest_path, kind });
+                        }
                     }
-                    Err(err) => {
-                        self.info = err;
-                        self.transfer = Some(TransferPrompt::Fetch { guest_path });
-                    }
-                },
+                }
                 None => {}
             },
         }
@@ -1198,7 +1214,12 @@ impl Running {
             }
             Choice::FetchFile => {
                 self.release();
-                self.transfer = Some(TransferPrompt::Fetch { guest_path: String::new() });
+                self.transfer = Some(TransferPrompt::Fetch { guest_path: String::new(), kind: TransferKind::File });
+            }
+            Choice::FetchDir => {
+                self.release();
+                self.transfer =
+                    Some(TransferPrompt::Fetch { guest_path: String::new(), kind: TransferKind::Directory });
             }
             Choice::Memory(percent) => {
                 let (sender, done) = mpsc::channel();
@@ -3086,7 +3107,7 @@ fn draw_transfer_prompt_ui(ui: &mut Ui, prompt: &mut TransferPrompt, windows: bo
             };
             (text, guest_path, boxcraft_i18n::tr("Guest path"), label, "check")
         }
-        TransferPrompt::Fetch { guest_path } => (
+        TransferPrompt::Fetch { guest_path, kind: TransferKind::File } => (
             boxcraft_i18n::tr(
                 "Copy a file from the guest (up to 64 MiB). The guest must run qemu-guest-agent. Existing host files are never overwritten.",
             )
@@ -3095,6 +3116,16 @@ fn draw_transfer_prompt_ui(ui: &mut Ui, prompt: &mut TransferPrompt, windows: bo
             "/etc/os-release",
             boxcraft_i18n::tr("Choose destination…"),
             "save",
+        ),
+        TransferPrompt::Fetch { guest_path, kind: TransferKind::Directory } => (
+            boxcraft_i18n::tr(
+                "Copy a folder from the guest (up to 64 MiB, 256 files, depth 16, no symbolic links). The guest must run qemu-guest-agent. BoxCraft creates a new subfolder inside the chosen host folder and never overwrites an existing one.",
+            )
+            .into(),
+            guest_path,
+            "/tmp/export",
+            boxcraft_i18n::tr("Choose parent folder…"),
+            "folder_open",
         ),
     };
     Text::new(prompt_text).show(ui);
@@ -3185,17 +3216,39 @@ fn run_send_transfer(
     }
 }
 
+fn fetch_transfer_label(guest_path: &str, kind: TransferKind) -> String {
+    match kind {
+        TransferKind::File => {
+            boxcraft_i18n::tf!("Copying {guest_path} from guest", "正在从客户机复制 {guest_path}")
+        }
+        TransferKind::Directory => {
+            boxcraft_i18n::tf!("Copying folder {guest_path} from guest", "正在从客户机复制文件夹 {guest_path}")
+        }
+    }
+}
+
 fn run_fetch_transfer(
     library: PathBuf,
     id: MachineId,
     guest_path: &str,
     dest: &Path,
+    kind: TransferKind,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> String {
-    let result = Manager::open(Some(library))
-        .map_err(|e| e.to_string())
-        .and_then(|manager| manager.fetch_file_with_progress(id, guest_path, dest, progress));
-    format_fetch_file_result(guest_path, dest, result)
+    match kind {
+        TransferKind::File => {
+            let result = Manager::open(Some(library))
+                .map_err(|e| e.to_string())
+                .and_then(|manager| manager.fetch_file_with_progress(id, guest_path, dest, progress));
+            format_fetch_file_result(guest_path, dest, result)
+        }
+        TransferKind::Directory => {
+            let result = Manager::open(Some(library))
+                .map_err(|e| e.to_string())
+                .and_then(|manager| manager.fetch_dir_with_progress(id, guest_path, dest, progress));
+            format_fetch_dir_result(guest_path, dest, result)
+        }
+    }
 }
 
 fn guest_transfer_available(is_qemu_host: bool, persistent: bool, disk: bool, installing: bool) -> bool {
@@ -3224,9 +3277,12 @@ fn classify_dropped_path(path: &Path) -> Result<TransferKind, String> {
     }
 }
 
-fn validate_fetch_guest_path(guest_path: &str) -> Result<String, String> {
+fn validate_fetch_guest_path(guest_path: &str, kind: TransferKind) -> Result<(String, String), String> {
     if guest_path.is_empty() {
-        return Err(boxcraft_i18n::tr("Enter the path of the file inside the guest.").into());
+        return Err(match kind {
+            TransferKind::File => boxcraft_i18n::tr("Enter the path of the file inside the guest.").into(),
+            TransferKind::Directory => boxcraft_i18n::tr("Enter the path of the folder inside the guest.").into(),
+        });
     }
     if guest_path.contains(['\0', '\n', '\r']) {
         return Err(boxcraft_i18n::tr("Guest paths cannot contain control characters.").into());
@@ -3234,16 +3290,46 @@ fn validate_fetch_guest_path(guest_path: &str) -> Result<String, String> {
     if !guest_path.starts_with('/') {
         return Err(boxcraft_i18n::tr("Enter an absolute POSIX path in the guest, starting with /.").into());
     }
-    if guest_path.ends_with('/') {
-        return Err(boxcraft_i18n::tr("Enter the path of a file inside the guest, not a folder.").into());
-    }
-    if guest_path.split('/').any(|part| part == "..") {
+    let normalized = match kind {
+        TransferKind::File => {
+            if guest_path.ends_with('/') {
+                return Err(boxcraft_i18n::tr("Enter the path of a file inside the guest, not a folder.").into());
+            }
+            guest_path
+        }
+        TransferKind::Directory => {
+            if guest_path.contains('\\') {
+                return Err(
+                    boxcraft_i18n::tr("Folder transfer expects a POSIX guest path without backslashes.").into(),
+                );
+            }
+            let trimmed = guest_path.trim_end_matches('/');
+            if trimmed.is_empty() {
+                return Err(boxcraft_i18n::tr("Choose a folder inside the guest rather than '/'.").into());
+            }
+            if trimmed[1..].split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+                return Err(
+                    boxcraft_i18n::tr("Guest folder paths cannot contain empty, '.', or '..' components.").into(),
+                );
+            }
+            trimmed
+        }
+    };
+    if normalized.split('/').any(|part| part == "..") {
         return Err(boxcraft_i18n::tr("Guest paths cannot contain '..'.").into());
     }
-    let name = guest_path.rsplit('/').next().filter(|part| !part.is_empty() && *part != ".");
+    let name = normalized.rsplit('/').next().filter(|part| !part.is_empty() && *part != ".");
     match name {
-        Some(file_name) => Ok(file_name.to_owned()),
-        None => Err("Enter the path of a file inside the guest.".into()),
+        Some(item_name) => {
+            if kind == TransferKind::Directory && item_name.contains(':') {
+                return Err(boxcraft_i18n::tr("Guest folder name cannot contain ':'.").into());
+            }
+            Ok((normalized.to_owned(), item_name.to_owned()))
+        }
+        None => Err(match kind {
+            TransferKind::File => boxcraft_i18n::tr("Enter the path of the file inside the guest.").into(),
+            TransferKind::Directory => boxcraft_i18n::tr("Enter the path of the folder inside the guest.").into(),
+        }),
     }
 }
 
@@ -3278,36 +3364,36 @@ fn format_send_file_result(name: &str, guest_path: &str, result: Result<u64, Str
     }
 }
 
+fn format_dir_counts(summary: &boxcraft_engine::DirectoryTransfer) -> String {
+    let files = if summary.files == 1 {
+        boxcraft_i18n::tr("1 file").to_owned()
+    } else {
+        boxcraft_i18n::tf!("{} files", "{} 个文件", summary.files)
+    };
+    let bytes = activity::bytes(summary.bytes);
+    if summary.directories == 0 {
+        boxcraft_i18n::tf!("{files}, {bytes}", "{files}，{bytes}")
+    } else {
+        let folders = if summary.directories == 1 {
+            boxcraft_i18n::tr("1 subfolder").to_owned()
+        } else {
+            boxcraft_i18n::tf!("{} subfolders", "{} 个子文件夹", summary.directories)
+        };
+        boxcraft_i18n::tf!("{files}, {folders}, {bytes}", "{files}，{folders}，{bytes}")
+    }
+}
+
 fn format_send_dir_result(
     name: &str,
     guest_path: &str,
     result: Result<boxcraft_engine::DirectoryTransfer, String>,
 ) -> String {
     match result {
-        Ok(summary) => {
-            let files = if summary.files == 1 {
-                boxcraft_i18n::tr("1 file").to_owned()
-            } else {
-                boxcraft_i18n::tf!("{} files", "{} 个文件", summary.files)
-            };
-            let bytes = activity::bytes(summary.bytes);
-            if summary.directories == 0 {
-                boxcraft_i18n::tf!(
-                    "Sent folder {name} ({files}, {bytes}) to {guest_path}.",
-                    "已将文件夹 {name}（{files}，{bytes}）发送到 {guest_path}。"
-                )
-            } else {
-                let folders = if summary.directories == 1 {
-                    boxcraft_i18n::tr("1 subfolder").to_owned()
-                } else {
-                    boxcraft_i18n::tf!("{} subfolders", "{} 个子文件夹", summary.directories)
-                };
-                boxcraft_i18n::tf!(
-                    "Sent folder {name} ({files}, {folders}, {bytes}) to {guest_path}.",
-                    "已将文件夹 {name}（{files}，{folders}，{bytes}）发送到 {guest_path}。"
-                )
-            }
-        }
+        Ok(summary) => boxcraft_i18n::tf!(
+            "Sent folder {name} ({}) to {guest_path}.",
+            "已将文件夹 {name}（{}）发送到 {guest_path}。",
+            format_dir_counts(&summary)
+        ),
         Err(err) => err,
     }
 }
@@ -3318,6 +3404,22 @@ fn format_fetch_file_result(guest_path: &str, dest: &Path, result: Result<u64, S
             "Copied {guest_path} ({}) to {}.",
             "已将 {guest_path}（{}）复制到 {}。",
             activity::bytes(bytes),
+            dest.display()
+        ),
+        Err(err) => err,
+    }
+}
+
+fn format_fetch_dir_result(
+    guest_path: &str,
+    dest: &Path,
+    result: Result<boxcraft_engine::DirectoryTransfer, String>,
+) -> String {
+    match result {
+        Ok(summary) => boxcraft_i18n::tf!(
+            "Copied folder {guest_path} ({}) to {}.",
+            "已将文件夹 {guest_path}（{}）复制到 {}。",
+            format_dir_counts(&summary),
             dest.display()
         ),
         Err(err) => err,
@@ -3424,16 +3526,41 @@ fn desktop_file_transfer_helpers_validate_drops_paths_progress_and_cancellation(
     }
     let _ = std::fs::remove_dir_all(&root);
 
-    assert_eq!(validate_fetch_guest_path("/etc/os-release"), Ok("os-release".into()));
-    assert_eq!(validate_fetch_guest_path("/tmp/sub/report.log"), Ok("report.log".into()));
-    assert!(validate_fetch_guest_path("").is_err());
-    assert!(validate_fetch_guest_path("etc/os-release").is_err());
-    assert!(validate_fetch_guest_path("/tmp/").is_err());
-    assert!(validate_fetch_guest_path("/").is_err());
-    assert!(validate_fetch_guest_path("/tmp/.").is_err());
-    assert!(validate_fetch_guest_path("/tmp/../etc/shadow").is_err());
-    assert!(validate_fetch_guest_path("/tmp/bad\nname").is_err());
-    assert!(validate_fetch_guest_path("/tmp/bad\0name").is_err());
+    assert_eq!(
+        validate_fetch_guest_path("/etc/os-release", TransferKind::File),
+        Ok(("/etc/os-release".into(), "os-release".into()))
+    );
+    assert_eq!(
+        validate_fetch_guest_path("/tmp/sub/report.log", TransferKind::File),
+        Ok(("/tmp/sub/report.log".into(), "report.log".into()))
+    );
+    assert!(validate_fetch_guest_path("", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("etc/os-release", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/tmp/", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/tmp/.", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/tmp/../etc/shadow", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/tmp/bad\nname", TransferKind::File).is_err());
+    assert!(validate_fetch_guest_path("/tmp/bad\0name", TransferKind::File).is_err());
+
+    assert_eq!(
+        validate_fetch_guest_path("/tmp/export", TransferKind::Directory),
+        Ok(("/tmp/export".into(), "export".into()))
+    );
+    assert_eq!(
+        validate_fetch_guest_path("/tmp/export/", TransferKind::Directory),
+        Ok(("/tmp/export".into(), "export".into()))
+    );
+    assert!(validate_fetch_guest_path("", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("tmp/export", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("///", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp//export", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp/./export", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp/../export", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp/bad\\dir", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp/bad:dir", TransferKind::Directory).is_err());
+    assert!(validate_fetch_guest_path("/tmp/bad\ndir", TransferKind::Directory).is_err());
 
     assert_eq!(transfer_progress_line("Sending a.txt to /tmp/a.txt", 0, 0, false), "Sending a.txt to /tmp/a.txt…");
     assert_eq!(
@@ -3485,6 +3612,17 @@ fn desktop_file_transfer_helpers_validate_drops_paths_progress_and_cancellation(
         "Copied /etc/hosts (128 B) to /tmp/hosts."
     );
     assert_eq!(format_fetch_file_result("/etc/hosts", Path::new("/tmp/hosts"), Err("exists".into())), "exists");
+    assert_eq!(
+        format_fetch_dir_result(
+            "/tmp/export",
+            Path::new("/host/export"),
+            Ok(boxcraft_engine::DirectoryTransfer { files: 2, directories: 1, bytes: 1024 })
+        ),
+        "Copied folder /tmp/export (2 files, 1 subfolder, 1.0 KiB) to /host/export."
+    );
+    assert_eq!(format_fetch_dir_result("/tmp/export", Path::new("/host/export"), Err("exists".into())), "exists");
+    assert_eq!(fetch_transfer_label("/etc/hosts", TransferKind::File), "Copying /etc/hosts from guest");
+    assert_eq!(fetch_transfer_label("/tmp/export", TransferKind::Directory), "Copying folder /tmp/export from guest");
 
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -3586,10 +3724,32 @@ fn desktop_file_transfer_helpers_validate_drops_paths_progress_and_cancellation(
         )
         .is_empty()
     );
+    let out_file = lib_root.join("out");
+    let out_dir = lib_root.join("out-dir");
     assert!(
-        !run_fetch_transfer(lib_path.clone(), missing_id, "/etc/os-release", &lib_root.join("out"), &mut |_, _| true,)
-            .is_empty()
+        !run_fetch_transfer(
+            lib_path.clone(),
+            missing_id,
+            "/etc/os-release",
+            &out_file,
+            TransferKind::File,
+            &mut |_, _| true,
+        )
+        .is_empty()
     );
+    assert!(
+        !run_fetch_transfer(
+            lib_path.clone(),
+            missing_id,
+            "/tmp/export",
+            &out_dir,
+            TransferKind::Directory,
+            &mut |_, _| true,
+        )
+        .is_empty()
+    );
+    assert!(!out_file.exists());
+    assert!(!out_dir.exists());
     let _ = std::fs::remove_dir_all(&lib_root);
 
     // Verify all prompt variants and the active transfer progress strip render cleanly and click actions fire.
@@ -3603,7 +3763,10 @@ fn desktop_file_transfer_helpers_validate_drops_paths_progress_and_cancellation(
         guest_path: "/tmp/proj".into(),
         kind: TransferKind::Directory,
     };
-    let mut fetch_prompt = TransferPrompt::Fetch { guest_path: "/etc/os-release".into() };
+    let mut fetch_file_prompt =
+        TransferPrompt::Fetch { guest_path: "/etc/os-release".into(), kind: TransferKind::File };
+    let mut fetch_dir_prompt =
+        TransferPrompt::Fetch { guest_path: "/tmp/export".into(), kind: TransferKind::Directory };
     let (_tx, rx) = mpsc::channel();
     let mut bar = ActiveTransfer {
         label: "Sending notes.txt to /tmp/notes.txt".into(),
@@ -3616,14 +3779,36 @@ fn desktop_file_transfer_helpers_validate_drops_paths_progress_and_cancellation(
     let mut frame = ctx.run_ui(Default::default(), |ui| {
         assert_eq!(draw_transfer_prompt_ui(ui, &mut send_file_prompt, false), PromptAction::None);
         assert_eq!(draw_transfer_prompt_ui(ui, &mut send_dir_prompt, false), PromptAction::None);
-        assert_eq!(draw_transfer_prompt_ui(ui, &mut fetch_prompt, false), PromptAction::None);
+        assert_eq!(draw_transfer_prompt_ui(ui, &mut fetch_file_prompt, false), PromptAction::None);
+        assert_eq!(draw_transfer_prompt_ui(ui, &mut fetch_dir_prompt, false), PromptAction::None);
         draw_active_transfer_bar_ui(ui, &mut bar);
     });
     frame.textures_delta.clear();
 
-    // Drive Confirm and Cancel clicks through craft_ui's interactive test Fixture.
+    // Drive Confirm and Cancel clicks for fetch-dir prompt through craft_ui's interactive Fixture.
     use std::cell::RefCell;
     use std::rc::Rc;
+    let dir_prompt_state = Rc::new(RefCell::new(TransferPrompt::Fetch {
+        guest_path: "/tmp/export".into(),
+        kind: TransferKind::Directory,
+    }));
+    let dir_action = Rc::new(RefCell::new(PromptAction::None));
+    let dp_ref = Rc::clone(&dir_prompt_state);
+    let da_ref = Rc::clone(&dir_action);
+    let mut dir_prompt_fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let act = draw_transfer_prompt_ui(ui, &mut dp_ref.borrow_mut(), false);
+        if act != PromptAction::None {
+            *da_ref.borrow_mut() = act;
+        }
+    });
+    dir_prompt_fixture.window(egui::vec2(900., 220.));
+    dir_prompt_fixture.settle();
+    let choose_parent = dir_prompt_fixture.by_label("Choose parent folder…").expect("Choose parent folder button");
+    dir_prompt_fixture.click(&choose_parent);
+    dir_prompt_fixture.settle();
+    assert_eq!(*dir_action.borrow(), PromptAction::Confirm);
+
+    // Drive Confirm and Cancel clicks for send prompt through craft_ui's interactive test Fixture.
     let prompt_state = Rc::new(RefCell::new(TransferPrompt::Send {
         source: PathBuf::from("/tmp/notes.txt"),
         guest_path: "/tmp/notes.txt".into(),

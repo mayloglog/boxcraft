@@ -1,10 +1,10 @@
 //! Browser runtime (`craft_ui::shell::app::start_web` + `web-sys` `fetch` + `craft-web-host` + `craft-web-api`).
 use crate::state::{
-    AppState, Incoming, Outgoing, RpcError, classify_http_status_error, decode_reply, encode_request,
-    verify_http_response_fingerprint,
+    AppState, Incoming, Outgoing, RpcError, classify_http_status_error, decode_pair_reply, decode_reply,
+    encode_pair_request, encode_request, verify_http_response_fingerprint,
 };
 use boxcraft_model::Machine;
-use boxcraft_remote::{HOST_FINGERPRINT_HEADER, HostReport, MachineStatus, Operation, ServerUrl};
+use boxcraft_remote::{HOST_FINGERPRINT_HEADER, HostReport, MachineStatus, Operation, PairReply, ServerUrl};
 use craft_behavior::placement::Defaults;
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::shell::app::{AppSpec, ShellApp, start_web};
@@ -114,6 +114,10 @@ impl ShellApp for WebApp {
 fn spawn_request(ctx: egui::Context, inbox: Rc<RefCell<VecDeque<Incoming>>>, outgoing: Outgoing) {
     wasm_bindgen_futures::spawn_local(async move {
         let event = match outgoing {
+            Outgoing::Pair { generation, server, code, expected_fingerprint } => {
+                let result = pair_call(&server, &code, &expected_fingerprint).await;
+                Incoming::Paired { generation, server, expected_fingerprint, result }
+            }
             Outgoing::Connect { generation, server, token, pinned_fingerprint, expected_fingerprint } => {
                 let result = async {
                     let (host_val, observed_fp) =
@@ -189,30 +193,31 @@ fn spawn_request(ctx: egui::Context, inbox: Rc<RefCell<VecDeque<Incoming>>>, out
     });
 }
 
-async fn rpc_call(
-    server: &ServerUrl,
-    token: &str,
+async fn post_json(
+    url: &str,
+    bearer: Option<&str>,
+    body: &str,
     expected_fingerprint: Option<&str>,
-    operation: Operation,
-) -> Result<(Value, Option<String>), RpcError> {
-    let body = encode_request(operation).map_err(RpcError::Other)?;
+) -> Result<(String, Option<String>), RpcError> {
     let headers = web_sys::Headers::new().map_err(|e| RpcError::Other(format!("Headers error: {e:?}")))?;
     headers
         .set("Content-Type", "application/json")
         .map_err(|e| RpcError::Other(format!("Content-Type header error: {e:?}")))?;
-    headers
-        .set("Authorization", &format!("Bearer {token}"))
-        .map_err(|e| RpcError::Other(format!("Authorization header error: {e:?}")))?;
+    if let Some(token) = bearer {
+        headers
+            .set("Authorization", &format!("Bearer {token}"))
+            .map_err(|e| RpcError::Other(format!("Authorization header error: {e:?}")))?;
+    }
 
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_mode(web_sys::RequestMode::Cors);
     init.set_headers(&headers);
-    init.set_body(&wasm_bindgen::JsValue::from_str(&body));
+    init.set_body(&wasm_bindgen::JsValue::from_str(body));
     let signal = web_sys::AbortSignal::timeout_with_u32(15_000);
     init.set_signal(Some(&signal));
 
-    let request = web_sys::Request::new_with_str_and_init(&server.rpc_url(), &init)
+    let request = web_sys::Request::new_with_str_and_init(url, &init)
         .map_err(|e| RpcError::Other(format!("Could not construct request: {e:?}")))?;
     let window = web_sys::window().ok_or_else(|| RpcError::Other("Browser window unavailable".to_owned()))?;
     let resp_value = JsFuture::from(window.fetch_with_request(&request)).await.map_err(|_| {
@@ -245,6 +250,23 @@ async fn rpc_call(
         };
         return Err(classify_http_status_error(status, detail));
     }
+    Ok((text, verified_fingerprint))
+}
+
+async fn rpc_call(
+    server: &ServerUrl,
+    token: &str,
+    expected_fingerprint: Option<&str>,
+    operation: Operation,
+) -> Result<(Value, Option<String>), RpcError> {
+    let body = encode_request(operation).map_err(RpcError::Other)?;
+    let (text, verified_fingerprint) = post_json(&server.rpc_url(), Some(token), &body, expected_fingerprint).await?;
     let decoded = decode_reply(text.as_bytes()).map_err(RpcError::Other)?;
     Ok((decoded, verified_fingerprint))
+}
+
+async fn pair_call(server: &ServerUrl, code: &str, expected_fingerprint: &str) -> Result<PairReply, RpcError> {
+    let body = encode_pair_request(code.to_owned(), expected_fingerprint.to_owned()).map_err(RpcError::Other)?;
+    let (text, _) = post_json(&server.pair_url(), None, &body, Some(expected_fingerprint)).await?;
+    decode_pair_reply(text.as_bytes()).map_err(RpcError::Other)
 }

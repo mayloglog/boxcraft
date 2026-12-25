@@ -4,9 +4,11 @@
 //! `boxcraft_provider::execute` handler as SSH mode) and optionally serves static `boxcraft-web`
 //! files on `/` so the browser client runs same-origin without CORS.
 use crate::grants;
-use boxcraft_remote::{MAX_REPLY, MAX_REQUEST, PROTOCOL_VERSION, RPC_PATH, Reply, Request, ServerUrl};
+use boxcraft_remote::{
+    MAX_REPLY, MAX_REQUEST, PAIR_PATH, PROTOCOL_VERSION, PairReply, PairRequest, RPC_PATH, Reply, Request, ServerUrl,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -20,6 +22,8 @@ const MAX_HEAD: usize = 8 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STATIC_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PAIR_FAILURES_PER_WINDOW: usize = 10;
+const PAIR_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -88,6 +92,7 @@ struct Server {
     static_dir: Option<PathBuf>,
     timeout: Duration,
     engine: Mutex<()>,
+    pair_failures: Mutex<VecDeque<Instant>>,
 }
 
 pub fn serve(config: Config) -> Result<(), Failure> {
@@ -179,6 +184,7 @@ fn prepare(config: Config) -> Result<(Server, TcpListener), Failure> {
         static_dir,
         timeout: TIMEOUT,
         engine: Mutex::new(()),
+        pair_failures: Mutex::new(VecDeque::new()),
     };
     Ok((server, listener))
 }
@@ -278,8 +284,10 @@ fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         _ => "Service Unavailable",
     };
@@ -496,10 +504,44 @@ impl Server {
                 body,
             );
         }
+        if path == PAIR_PATH {
+            return self.handle_pair(&method, &host, origin.as_deref(), json_body, body);
+        }
         if self.static_dir.is_some() {
             return self.handle_static(&method, &path, body);
         }
         Err(Response::error(404, "No such resource", None))
+    }
+
+    fn check_post_cors(
+        &self,
+        method: &str,
+        host: &str,
+        origin: Option<&str>,
+    ) -> Result<Option<String>, Result<Response, Response>> {
+        let cors_origin = match origin {
+            Some(raw) => match self.allowed_origin(raw, host) {
+                Some(allowed) => Some(allowed),
+                None => {
+                    return Err(Err(Response::error(
+                        403,
+                        "This browser origin is not allowed. Pass --allow-origin or serve the UI with --static-dir.",
+                        None,
+                    )));
+                }
+            },
+            None => None,
+        };
+        if method == "OPTIONS" {
+            return Err(match cors_origin {
+                Some(allowed) => Ok(Response::preflight(allowed)),
+                None => Err(Response::error(403, "Preflight requires an allowed Origin header", None)),
+            });
+        }
+        if method != "POST" {
+            return Err(Err(Response::error(405, "Use POST", cors_origin)));
+        }
+        Ok(cors_origin)
     }
 
     fn handle_rpc(
@@ -511,28 +553,10 @@ impl Server {
         json_body: bool,
         body: &[u8],
     ) -> Result<Response, Response> {
-        let cors_origin = match origin {
-            Some(raw) => match self.allowed_origin(raw, host) {
-                Some(allowed) => Some(allowed),
-                None => {
-                    return Err(Response::error(
-                        403,
-                        "This browser origin is not allowed. Pass --allow-origin or serve the UI with --static-dir.",
-                        None,
-                    ));
-                }
-            },
-            None => None,
+        let cors_origin = match self.check_post_cors(method, host, origin) {
+            Ok(origin) => origin,
+            Err(early) => return early,
         };
-        if method == "OPTIONS" {
-            return match cors_origin {
-                Some(allowed) => Ok(Response::preflight(allowed)),
-                None => Err(Response::error(403, "Preflight requires an allowed Origin header", None)),
-            };
-        }
-        if method != "POST" {
-            return Err(Response::error(405, "Use POST", cors_origin));
-        }
         let Some((effective_permissions, host_fingerprint)) = self.authorize(bearer) else {
             return Err(Response::error(401, "A valid bearer token is required", cors_origin));
         };
@@ -562,6 +586,107 @@ impl Server {
         let value = serde_json::to_value(&reply)
             .map_err(|_| Response::error(503, "Failed to encode provider reply", cors_origin.clone()))?;
         Ok(Response::json(200, &value, cors_origin, host_fingerprint))
+    }
+
+    fn record_pair_failure(&self, now: Instant) {
+        let mut recent = self.pair_failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= PAIR_FAILURE_WINDOW) {
+            recent.pop_front();
+        }
+        recent.push_back(now);
+    }
+
+    fn pair_rate_limited(&self, now: Instant) -> bool {
+        let mut recent = self.pair_failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= PAIR_FAILURE_WINDOW) {
+            recent.pop_front();
+        }
+        recent.len() >= MAX_PAIR_FAILURES_PER_WINDOW
+    }
+
+    fn handle_pair(
+        &self,
+        method: &str,
+        host: &str,
+        origin: Option<&str>,
+        json_body: bool,
+        body: &[u8],
+    ) -> Result<Response, Response> {
+        let cors_origin = match self.check_post_cors(method, host, origin) {
+            Ok(origin) => origin,
+            Err(early) => return early,
+        };
+        let Some(grants_file) = &self.grants_file else {
+            return Err(Response::error(
+                403,
+                "One-time pairing requires --grants-file on boxcraft-server web.",
+                cors_origin,
+            ));
+        };
+        let now = Instant::now();
+        if self.pair_rate_limited(now) {
+            return Err(Response::error(
+                429,
+                "Too many failed pairing attempts; wait a minute and try again.",
+                cors_origin,
+            ));
+        }
+        if !json_body {
+            return Err(Response::error(415, "Send application/json", cors_origin));
+        }
+        let req: PairRequest = serde_json::from_slice(body).map_err(|_| {
+            self.record_pair_failure(now);
+            Response::error(400, "Expected a valid BoxCraft pairing request JSON object", cors_origin.clone())
+        })?;
+        if req.version != PROTOCOL_VERSION {
+            self.record_pair_failure(now);
+            return Err(Response::error(400, "Unsupported provider protocol version", cors_origin));
+        }
+        // Serialize redemption so two concurrent requests cannot double-redeem one code.
+        let _one = self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match grants::redeem_pair_code(grants_file, &req.code, &req.expected_fingerprint, grants::now_unix()) {
+            Ok(issued) => {
+                let fp = issued.host_fingerprint.clone();
+                let reply = PairReply {
+                    version: PROTOCOL_VERSION,
+                    grant_id: issued.id,
+                    label: issued.label,
+                    token: issued.token,
+                    host_fingerprint: issued.host_fingerprint,
+                    machines: issued.machines,
+                    power: issued.power && self.permissions.power,
+                    preview: issued.preview && self.permissions.preview,
+                    input: issued.input && self.permissions.input,
+                    expires_at: issued.expires_at,
+                };
+                let value = serde_json::to_value(&reply)
+                    .map_err(|_| Response::error(503, "Failed to encode pairing reply", cors_origin.clone()))?;
+                Ok(Response::json(200, &value, cors_origin, Some(fp)))
+            }
+            Err(grants::PairRedeemError::FingerprintMismatch { actual }) => {
+                self.record_pair_failure(now);
+                Ok(Response::json(
+                    409,
+                    &json!({ "error": "Host fingerprint mismatch; verify the fingerprint printed by boxcraft-server pair create." }),
+                    cors_origin,
+                    Some(actual),
+                ))
+            }
+            Err(grants::PairRedeemError::InvalidOrExpired) => {
+                self.record_pair_failure(now);
+                Ok(Response::json(
+                    401,
+                    &json!({ "error": "Pairing code is invalid, expired, or already used." }),
+                    cors_origin,
+                    self.host_fingerprint.clone(),
+                ))
+            }
+            Err(grants::PairRedeemError::LimitReached(message)) => Err(Response::error(503, &message, cors_origin)),
+            Err(grants::PairRedeemError::Store(error)) => {
+                eprintln!("web: pairing store error: {error}");
+                Err(Response::error(503, "Pairing store is unavailable.", cors_origin))
+            }
+        }
     }
 
     fn handle_static(&self, method: &str, path: &str, body: &[u8]) -> Result<Response, Response> {
@@ -1177,5 +1302,140 @@ mod tests {
         let (status, head, _) = call(&issued.token, Operation::Host {});
         assert_eq!(status, 401);
         assert!(!head.contains(grants::HOST_FINGERPRINT_HEADER));
+    }
+
+    #[test]
+    fn one_time_pairing_exchanges_code_for_scoped_grant_and_rejects_replay_and_wrong_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.json");
+        let mut manager = Manager::open(Some(library.clone())).unwrap();
+        let vm_a = manager.create(Definition { name: "Paired Alpha".into(), ..Default::default() }).unwrap();
+        let vm_b = manager.create(Definition { name: "Unpaired Beta".into(), ..Default::default() }).unwrap();
+        let grants_path = dir.path().join("grants.json");
+
+        // Pairing is refused when server uses only --token-file.
+        let (token_only_port, _token_dir, _) = start_test_server(false, Vec::new(), false);
+        let dummy_pair = serde_json::to_string(&PairRequest::new(
+            "2345-6789-ABCD-EFGH-JKLM-NPQR".into(),
+            format!("sha256:{}", "ab".repeat(32)),
+        ))
+        .unwrap();
+        let (status, _, _) = exchange(
+            token_only_port,
+            &format!(
+                "POST {PAIR_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{token_only_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{dummy_pair}",
+                dummy_pair.len()
+            ),
+        );
+        assert_eq!(status, 403);
+
+        // Start grants-backed server with preview=true, power=false, input=false ceiling.
+        let (server, listener) = prepare(Config {
+            listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            allow_remote_bind: false,
+            token_file: None,
+            grants_file: Some(grants_path.clone()),
+            library: Some(library),
+            allow_power: false,
+            allow_preview: true,
+            allow_input: false,
+            allow_origins: vec!["https://web.example.com".into()],
+            static_dir: None,
+        })
+        .unwrap();
+        let expected_fp = server.host_fingerprint.clone().unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || server.run(listener));
+
+        // Issue a one-time pairing code live while server is running.
+        let issued = grants::create_pair_code(
+            &grants_path,
+            grants::CreatePairSpec {
+                label: "Mac Browser".into(),
+                machines: vec![vm_a],
+                power: true, // Exceeds server ceiling (allow_power=false) -> reply reports power=false.
+                preview: true,
+                input: false,
+                grant_ttl_seconds: 1200,
+                code_ttl_seconds: 300,
+            },
+        )
+        .unwrap();
+        assert_eq!(issued.host_fingerprint, expected_fp);
+
+        let pair_call = |code: &str, fp: &str| {
+            let body = serde_json::to_string(&PairRequest::new(code.to_owned(), fp.to_owned())).unwrap();
+            exchange(
+                port,
+                &format!(
+                    "POST {PAIR_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://web.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+
+        // CORS preflight succeeds on PAIR_PATH for allowed origin and rejects foreign origin.
+        let (status, _, _) = exchange(
+            port,
+            &format!("OPTIONS {PAIR_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n"),
+        );
+        assert_eq!(status, 403);
+        let (status, head, _) = exchange(
+            port,
+            &format!(
+                "OPTIONS {PAIR_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://web.example.com\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 204);
+        assert!(head.contains("Access-Control-Allow-Origin: https://web.example.com"));
+
+        // Wrong fingerprint returns 409 Conflict with actual fingerprint header and does NOT consume the code.
+        let wrong_fp = format!("sha256:{}", "00".repeat(32));
+        let (status, head, _) = pair_call(&issued.code, &wrong_fp);
+        assert_eq!(status, 409);
+        assert!(head.contains(&format!("{}: {expected_fp}", grants::HOST_FINGERPRINT_HEADER)));
+
+        // Valid pairing returns 200 with scoped bearer token and host fingerprint header.
+        let (status, head, resp) = pair_call(&issued.code, &expected_fp);
+        assert_eq!(status, 200);
+        assert!(head.contains(&format!("{}: {expected_fp}", grants::HOST_FINGERPRINT_HEADER)));
+        assert!(head.contains("Cache-Control: no-store"));
+        let paired: PairReply = serde_json::from_str(&resp).unwrap();
+        assert_eq!(paired.version, PROTOCOL_VERSION);
+        assert_eq!(paired.host_fingerprint, expected_fp);
+        assert_eq!(paired.machines, vec![vm_a]);
+        assert!(!paired.power && paired.preview && !paired.input);
+
+        // Replaying the same one-time code fails with 401.
+        let (status, _, _) = pair_call(&issued.code, &expected_fp);
+        assert_eq!(status, 401);
+
+        // The paired token works on /api/v1/rpc and stays strictly scoped to vm_a.
+        let list_body = serde_json::to_string(&Request::new(Operation::List {})).unwrap();
+        let (status, _, resp) = exchange(
+            port,
+            &format!(
+                "POST {RPC_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{list_body}",
+                paired.token,
+                list_body.len()
+            ),
+        );
+        assert_eq!(status, 200);
+        let listed = serde_json::from_str::<Reply>(&resp).unwrap().result.unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["id"], json!(vm_a));
+        assert_ne!(listed[0]["id"], json!(vm_b));
+
+        // Revoking the paired grant immediately rejects further RPC calls.
+        grants::revoke_grant(&grants_path, Some(&paired.grant_id), false).unwrap();
+        let (status, _, _) = exchange(
+            port,
+            &format!(
+                "POST {RPC_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{list_body}",
+                paired.token,
+                list_body.len()
+            ),
+        );
+        assert_eq!(status, 401);
     }
 }

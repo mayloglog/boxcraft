@@ -204,6 +204,40 @@ impl FsPolicy {
         policy
     }
 
+    /// Build a tight confinement policy for the per-machine `swtpm` emulator daemon, allowing only
+    /// system libraries, read-only system metadata, random/null device nodes, and the machine's
+    /// own directory (for its private TPM state directory and UnixIO control socket). Never grants
+    /// `/dev/kvm`, `/dev/net/tun`, `$HOME`, `/tmp`, `/dev/shm`, or sibling VM folders.
+    pub fn for_swtpm(swtpm: &Path, dir: &Path) -> Self {
+        let mut read_exec = vec![
+            PathBuf::from("/usr"),
+            PathBuf::from("/lib"),
+            PathBuf::from("/lib64"),
+            PathBuf::from("/lib32"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/sbin"),
+        ];
+        let system_read_only = vec![PathBuf::from("/etc"), PathBuf::from("/proc"), PathBuf::from("/sys")];
+        let resolved = swtpm.canonicalize().unwrap_or_else(|_| swtpm.to_path_buf());
+        if resolved.is_absolute() {
+            push_unique(&mut read_exec, resolved.clone());
+            if let Some(prefix) = package_prefix(&resolved) {
+                push_unique(&mut read_exec, prefix);
+            }
+            if let Some((lib, _)) = bundled_runtime_dirs(&resolved) {
+                push_unique(&mut read_exec, lib);
+            }
+        }
+        let devices = vec![
+            PathBuf::from("/dev/null"),
+            PathBuf::from("/dev/zero"),
+            PathBuf::from("/dev/full"),
+            PathBuf::from("/dev/urandom"),
+            PathBuf::from("/dev/random"),
+        ];
+        Self { read_exec, system_read_only, read_only: Vec::new(), read_write: vec![resolve_policy_path(dir)], devices }
+    }
+
     /// Add a required read-write directory (for example, an embedded live console's private socket dir).
     pub fn allow_read_write(&mut self, path: PathBuf) {
         push_unique(&mut self.read_write, resolve_policy_path(&path));
@@ -848,5 +882,41 @@ mod tests {
         assert!(policy.read_only.contains(&expected_existing), "{:?}", policy.read_only);
         assert!(policy.read_only.contains(&cwd.join(rel_missing)), "{:?}", policy.read_only);
         assert!(policy.read_only.iter().all(|p| p.is_absolute()));
+    }
+
+    #[test]
+    fn swtpm_fs_policy_scopes_strictly_to_machine_dir_without_kvm_or_broad_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let vm_dir = dir.path().join("vm-tpm");
+        std::fs::create_dir(&vm_dir).unwrap();
+        let policy = FsPolicy::for_swtpm(Path::new("/home/u/boxcraft/tools/bin/swtpm"), &vm_dir);
+
+        let canonical_vm = std::fs::canonicalize(&vm_dir).unwrap();
+        assert_eq!(policy.read_write, vec![canonical_vm]);
+        assert!(policy.read_only.is_empty());
+        assert!(!policy.devices.contains(&PathBuf::from("/dev/kvm")));
+        assert!(!policy.devices.contains(&PathBuf::from("/dev/net/tun")));
+        assert!(policy.devices.contains(&PathBuf::from("/dev/urandom")));
+        #[cfg(unix)]
+        {
+            assert!(policy.read_exec.contains(&PathBuf::from("/home/u/boxcraft/tools/lib")));
+            assert!(!policy.read_exec.contains(&PathBuf::from("/home/u")));
+        }
+        for list in [&policy.read_exec, &policy.system_read_only, &policy.read_only, &policy.read_write] {
+            assert!(!list.contains(&PathBuf::from("/tmp")));
+            assert!(!list.contains(&PathBuf::from("/dev/shm")));
+            assert!(!list.contains(&PathBuf::from("/home")));
+        }
+
+        #[cfg(unix)]
+        {
+            let nix_policy = FsPolicy::for_swtpm(Path::new("/nix/store/abc-swtpm/bin/swtpm"), &vm_dir);
+            assert!(nix_policy.read_exec.contains(&PathBuf::from("/nix/store")));
+        }
+
+        #[cfg(target_os = "linux")]
+        if landlock_available() {
+            assert!(build_ruleset(&policy).is_ok());
+        }
     }
 }

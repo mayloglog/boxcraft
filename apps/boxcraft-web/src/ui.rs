@@ -89,6 +89,30 @@ fn header(ui: &mut Ui, state: &mut AppState, outgoing: &mut Vec<Outgoing>) {
     });
 }
 
+fn connect_field(
+    ui: &mut Ui,
+    label: &'static str,
+    value: &mut String,
+    widget_id: &'static str,
+    placeholder: &'static str,
+    masked: bool,
+    busy: bool,
+) -> bool {
+    ui.allocate_ui(egui::vec2(ui.available_width(), 30.0), |ui| {
+        let mut field = TextField::new(label, Bind::bound(value))
+            .id_salt(widget_id)
+            .placeholder(placeholder)
+            .sizing(Sizing::Fill)
+            .enabled(!busy)
+            .submits();
+        if masked {
+            field = field.masked();
+        }
+        field.show(ui).submitted
+    })
+    .inner
+}
+
 fn connect_view(ui: &mut Ui, state: &mut AppState, outgoing: &mut Vec<Outgoing>) {
     Text::new("Connect to a remote BoxCraft server").role(TypeRole::Title).show(ui);
     ui.add_space(4.0);
@@ -100,51 +124,84 @@ fn connect_view(ui: &mut Ui, state: &mut AppState, outgoing: &mut Vec<Outgoing>)
     ui.add_space(14.0);
 
     let busy = state.busy;
-    let url_submit = ui
-        .allocate_ui(egui::vec2(ui.available_width(), 30.0), |ui| {
-            TextField::new("Server URL", Bind::bound(&mut state.server_input))
-                .id_salt("server_url")
-                .placeholder("http://127.0.0.1:8698 or https://vm-host.example.com")
-                .sizing(Sizing::Fill)
-                .enabled(!busy)
-                .submits()
-                .show(ui)
-                .submitted
-        })
-        .inner;
+    ui.horizontal_wrapped(|ui| {
+        let token_variant = if !state.pair_mode { Variant::PRIMARY } else { Variant::SECONDARY };
+        let pair_variant = if state.pair_mode { Variant::PRIMARY } else { Variant::SECONDARY };
+        if Button::new("Bearer token").variant(token_variant).enabled(!busy).show(ui).clicked() {
+            state.pair_mode = false;
+            state.error = None;
+        }
+        if Button::new("Pair with one-time code").variant(pair_variant).enabled(!busy).show(ui).clicked() {
+            state.pair_mode = true;
+            state.error = None;
+        }
+    });
+    ui.add_space(10.0);
+
+    let url_submit = connect_field(
+        ui,
+        "Server URL",
+        &mut state.server_input,
+        "server_url",
+        "http://127.0.0.1:8698 or https://vm-host.example.com",
+        false,
+        busy,
+    );
     ui.add_space(8.0);
-    let token_submit = ui
-        .allocate_ui(egui::vec2(ui.available_width(), 30.0), |ui| {
-            TextField::new("Bearer token", Bind::bound(&mut *state.token_input))
-                .id_salt("bearer_token")
-                .placeholder("Paste the token from --token-file or grant create (kept in memory only)")
-                .masked()
-                .sizing(Sizing::Fill)
-                .enabled(!busy)
-                .submits()
-                .show(ui)
-                .submitted
-        })
-        .inner;
-    ui.add_space(8.0);
-    let fingerprint_submit = ui
-        .allocate_ui(egui::vec2(ui.available_width(), 30.0), |ui| {
-            TextField::new("Host fingerprint (optional)", Bind::bound(&mut state.fingerprint_input))
-                .id_salt("host_fingerprint")
-                .placeholder("sha256:... from boxcraft-server grant fingerprint")
-                .sizing(Sizing::Fill)
-                .enabled(!busy)
-                .submits()
-                .show(ui)
-                .submitted
-        })
-        .inner;
-    ui.add_space(12.0);
-    let clicked = Button::new("Connect").variant(Variant::PRIMARY).enabled(!busy).show(ui).clicked();
-    if (clicked || url_submit || token_submit || fingerprint_submit)
-        && let Some(req) = state.request_connect()
-    {
-        outgoing.push(req);
+    if state.pair_mode {
+        let fingerprint_submit = connect_field(
+            ui,
+            "Host fingerprint (required)",
+            &mut state.fingerprint_input,
+            "pair_host_fingerprint",
+            "sha256:... from boxcraft-server pair create",
+            false,
+            busy,
+        );
+        ui.add_space(8.0);
+        let code_submit = connect_field(
+            ui,
+            "One-time pairing code",
+            &mut state.pair_code_input,
+            "pair_code",
+            "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX (single-use, expires in minutes)",
+            true,
+            busy,
+        );
+        ui.add_space(12.0);
+        let clicked = Button::new("Pair and connect").variant(Variant::PRIMARY).enabled(!busy).show(ui).clicked();
+        if (clicked || url_submit || fingerprint_submit || code_submit)
+            && let Some(req) = state.request_pair()
+        {
+            outgoing.push(req);
+        }
+    } else {
+        let token_submit = connect_field(
+            ui,
+            "Bearer token",
+            &mut state.token_input,
+            "bearer_token",
+            "Paste the token from --token-file or grant create (kept in memory only)",
+            true,
+            busy,
+        );
+        ui.add_space(8.0);
+        let fingerprint_submit = connect_field(
+            ui,
+            "Host fingerprint (optional)",
+            &mut state.fingerprint_input,
+            "host_fingerprint",
+            "sha256:... from boxcraft-server grant fingerprint",
+            false,
+            busy,
+        );
+        ui.add_space(12.0);
+        let clicked = Button::new("Connect").variant(Variant::PRIMARY).enabled(!busy).show(ui).clicked();
+        if (clicked || url_submit || token_submit || fingerprint_submit)
+            && let Some(req) = state.request_connect()
+        {
+            outgoing.push(req);
+        }
     }
 
     ui.add_space(18.0);
@@ -156,17 +213,17 @@ fn connect_view(ui: &mut Ui, state: &mut AppState, outgoing: &mut Vec<Outgoing>)
     });
     ui.add_space(4.0);
     Text::new(
-        "Serve both the RPC API and this browser app on the same origin (no CORS needed), or pass --allow-origin for a separately hosted page:",
+        "Serve both the RPC API and this browser app on the same origin (no CORS needed), or pass --allow-origin for a separately hosted page. Use --grants-file and `pair create` for short-lived scoped pairing codes:",
     )
     .role(TypeRole::Caption)
     .show(ui);
     ui.add_space(6.0);
-    SelectableText::new(
-        "Server command",
-        "boxcraft-server web --token-file ~/.config/boxcraft-web.token --static-dir ./boxcraft-web --allow-power",
-    )
-    .mono()
-    .show(ui);
+    let command = if state.pair_mode {
+        "boxcraft-server pair create --grants-file ~/.config/boxcraft-grants.json --label \"Browser\" --allow-preview --allow-input"
+    } else {
+        "boxcraft-server web --grants-file ~/.config/boxcraft-grants.json --static-dir ./boxcraft-web --allow-power --allow-preview --allow-input"
+    };
+    SelectableText::new("Server command", command).mono().show(ui);
 }
 
 fn connected_view(ui: &mut Ui, state: &mut AppState, now_secs: f64, outgoing: &mut Vec<Outgoing>) {
@@ -961,5 +1018,41 @@ mod tests {
         fixture.click(&check);
         fixture.settle();
         assert!(matches!(*emitted.borrow(), Some(Outgoing::CheckStatus { id: got, .. }) if got == id));
+    }
+
+    #[test]
+    fn connect_view_switches_to_pairing_mode_and_emits_pair_request() {
+        let fp = format!("sha256:{}", "ab".repeat(32));
+        let state = Rc::new(RefCell::new(AppState::new("http://127.0.0.1:8698".into())));
+        let emitted: Rc<RefCell<Option<Outgoing>>> = Rc::new(RefCell::new(None));
+        let state_ref = Rc::clone(&state);
+        let emitted_ref = Rc::clone(&emitted);
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut s = state_ref.borrow_mut();
+            if let Some(out) = show(ui, &mut s, 10.0).into_iter().next() {
+                *emitted_ref.borrow_mut() = Some(out);
+            }
+        });
+        fixture.window(egui::vec2(960., 760.));
+        fixture.settle();
+
+        let toggle = fixture.by_label("Pair with one-time code").expect("Pair toggle");
+        fixture.click(&toggle);
+        fixture.settle();
+        assert!(state.borrow().pair_mode);
+
+        {
+            let mut s = state.borrow_mut();
+            s.fingerprint_input = fp.clone();
+            s.pair_code_input = Zeroizing::new("2345-6789-ABCD-EFGH-JKLM-NPQR".into());
+        }
+        fixture.settle();
+        let pair_btn = fixture.by_label("Pair and connect").expect("Pair and connect button");
+        fixture.click(&pair_btn);
+        fixture.settle();
+        assert!(matches!(
+            *emitted.borrow(),
+            Some(Outgoing::Pair { ref expected_fingerprint, .. }) if *expected_fingerprint == fp
+        ));
     }
 }

@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -107,7 +108,18 @@ def main() -> int:
             return False
 
     started: list[str] = []
+    tracked_swtpm: tuple[int, Path] | None = None
     all_stopped = True
+
+    def swtpm_matches(pid: int, expected_dir: Path) -> bool:
+        proc_dir = Path(f"/proc/{pid}")
+        try:
+            if (proc_dir / "cwd").resolve() != expected_dir:
+                return False
+            cmdline = (proc_dir / "cmdline").read_bytes()
+            return b"swtpm" in cmdline and b"dir=tpm" in cmdline
+        except OSError:
+            return False
     try:
         vm_a = call(
             "--library", str(lib), "create", "ConfinedA",
@@ -206,16 +218,74 @@ def main() -> int:
 
         assert stop_and_confirm(vm_a), f"Could not confirm shutdown of {vm_a}"
         started.remove(vm_a)
-        print("smoke-landlock: PASS (BIOS KVM + seccomp + Landlock VM/sibling/share barriers verified)")
+
+        # Also exercise Linux Landlock confinement on the per-machine swtpm daemon when available.
+        tpm_note = "swtpm not installed"
+        if shutil.which("swtpm"):
+            vm_tpm = call(
+                "--library", str(lib), "create", "ConfinedTpm",
+                "--cpus", "1", "--memory-mib", "256", "--disk-gib", "1", "--firmware", "bios", "--tpm", "true",
+            )["id"]
+            call("--library", str(lib), "disk", vm_tpm)
+            dir_tpm = work / "lab.json.machines" / vm_tpm
+            call("--library", str(lib), "start", vm_tpm)
+            started.append(vm_tpm)
+            tpm_qemu_pid = int((dir_tpm / "qemu.pid").read_text().strip())
+            q_status = Path(f"/proc/{tpm_qemu_pid}/status").read_text().splitlines()
+            assert any(line.startswith("NoNewPrivs:") and line.endswith("\t1") for line in q_status), q_status
+            assert any(line.startswith("Seccomp:") and line.endswith("\t2") for line in q_status), q_status
+            assert (dir_tpm / "tpm.sock").is_socket(), "expected swtpm control socket"
+
+            # Find the live swtpm process whose working directory is dir_tpm and verify NoNewPrivs: 1
+            # (set by Landlock restrict_self() in the trampoline before execve(swtpm)).
+            dir_tpm_real = dir_tpm.resolve()
+            swtpm_pid = None
+            for proc_entry in Path("/proc").iterdir():
+                if not proc_entry.name.isdigit():
+                    continue
+                candidate = int(proc_entry.name)
+                if swtpm_matches(candidate, dir_tpm_real):
+                    swtpm_pid = candidate
+                    break
+            assert swtpm_pid is not None, f"Could not locate live swtpm process in {dir_tpm_real}"
+            tracked_swtpm = (swtpm_pid, dir_tpm_real)
+            swtpm_status = Path(f"/proc/{swtpm_pid}/status").read_text().splitlines()
+            swtpm_nnp = next(line for line in swtpm_status if line.startswith("NoNewPrivs:"))
+            assert swtpm_nnp.endswith("\t1"), f"expected confined swtpm with NoNewPrivs=1, got {swtpm_nnp}"
+            assert (dir_tpm / "tpm" / "tpm2-00.permall").is_file(), "expected TPM state inside machine dir"
+
+            assert stop_and_confirm(vm_tpm), f"Could not confirm shutdown of {vm_tpm}"
+            started.remove(vm_tpm)
+            # Confirm swtpm terminated when QEMU closed its control socket.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and swtpm_matches(swtpm_pid, dir_tpm_real):
+                time.sleep(0.1)
+            assert not swtpm_matches(swtpm_pid, dir_tpm_real), f"swtpm pid {swtpm_pid} stayed alive after power-off"
+            tracked_swtpm = None
+            tpm_note = "swtpm Landlock NoNewPrivs=1 verified"
+
+        print(f"smoke-landlock: PASS (BIOS KVM + seccomp + Landlock VM/sibling/share barriers + {tpm_note})")
         return 0
     finally:
         for vid in list(started):
             if not stop_and_confirm(vid):
                 all_stopped = False
+        if tracked_swtpm is not None:
+            pid, expected_dir = tracked_swtpm
+            if swtpm_matches(pid, expected_dir):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and swtpm_matches(pid, expected_dir):
+                    time.sleep(0.1)
+                if swtpm_matches(pid, expected_dir):
+                    all_stopped = False
         if all_stopped:
             shutil.rmtree(work, ignore_errors=True)
         else:
-            print(f"smoke-landlock: retained {work} because guest shutdown was not confirmed", file=sys.stderr)
+            print(f"smoke-landlock: retained {work} because guest or swtpm shutdown was not confirmed", file=sys.stderr)
 
 
 if __name__ == "__main__":

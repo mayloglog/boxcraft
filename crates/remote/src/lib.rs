@@ -16,7 +16,11 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_REQUEST: usize = 4096;
 pub const MAX_REPLY: usize = 1024 * 1024;
 pub const RPC_PATH: &str = "/api/v1/rpc";
+pub const PAIR_PATH: &str = "/api/v1/pair";
 pub const HOST_FINGERPRINT_HEADER: &str = "X-BoxCraft-Host-Fingerprint";
+/// Unambiguous 32-symbol alphabet (omits 0, 1, I, O) so 24 symbols carry exactly 120 bits of entropy.
+pub const PAIRING_CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+pub const PAIRING_CODE_LEN: usize = 24;
 pub const MAX_REMOTE_KEY_LEN: usize = 64;
 pub const MAX_REMOTE_TEXT_LEN: usize = 256;
 pub const MAX_REMOTE_CLICK_COUNT: u8 = 3;
@@ -85,6 +89,79 @@ pub fn normalize_host_fingerprint(input: &str) -> Result<String, &'static str> {
         return Err("Host fingerprint must be sha256:<64 hex characters>.");
     }
     Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
+}
+
+/// Validate and normalize a one-time pairing code (24 unambiguous base32 characters, ignoring
+/// ASCII whitespace and `-` group separators).
+pub fn normalize_pairing_code(input: &str) -> Result<String, &'static str> {
+    let mut normalized = String::with_capacity(PAIRING_CODE_LEN);
+    for ch in input.chars() {
+        if ch == '-' || ch.is_ascii_whitespace() {
+            continue;
+        }
+        if !ch.is_ascii() {
+            return Err("Pairing code must be 24 characters from 2-9 and A-Z (excluding I and O).");
+        }
+        let upper = ch.to_ascii_uppercase() as u8;
+        if !PAIRING_CODE_ALPHABET.contains(&upper) {
+            return Err("Pairing code must be 24 characters from 2-9 and A-Z (excluding I and O).");
+        }
+        if normalized.len() >= PAIRING_CODE_LEN {
+            return Err("Pairing code must be exactly 24 characters.");
+        }
+        normalized.push(upper as char);
+    }
+    if normalized.len() != PAIRING_CODE_LEN {
+        return Err("Pairing code must be exactly 24 characters.");
+    }
+    Ok(normalized)
+}
+
+/// Format a normalized 24-character pairing code as six hyphen-separated 4-character groups.
+pub fn format_pairing_code(normalized: &str) -> String {
+    let mut out = String::with_capacity(PAIRING_CODE_LEN + 5);
+    for (idx, ch) in normalized.chars().enumerate() {
+        if idx > 0 && idx % 4 == 0 {
+            out.push('-');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Request sent to `POST /api/v1/pair` to exchange a one-time pairing code for a scoped bearer grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairRequest {
+    pub version: u16,
+    pub code: String,
+    pub expected_fingerprint: String,
+}
+
+impl PairRequest {
+    pub fn new(code: String, expected_fingerprint: String) -> Self {
+        Self { version: PROTOCOL_VERSION, code, expected_fingerprint }
+    }
+}
+
+/// Reply returned once from `POST /api/v1/pair` containing the freshly issued scoped bearer grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairReply {
+    pub version: u16,
+    pub grant_id: String,
+    pub label: String,
+    pub token: String,
+    pub host_fingerprint: String,
+    #[serde(default)]
+    pub machines: Vec<MachineId>,
+    #[serde(default)]
+    pub power: bool,
+    #[serde(default)]
+    pub preview: bool,
+    #[serde(default)]
+    pub input: bool,
+    pub expires_at: u64,
 }
 
 /// Verify an optional observed `X-BoxCraft-Host-Fingerprint` header value against an optional
@@ -519,6 +596,11 @@ impl ServerUrl {
         format!("{}{RPC_PATH}", self.base_url())
     }
 
+    /// Canonical one-time pairing endpoint URL (`<base>/api/v1/pair`).
+    pub fn pair_url(&self) -> String {
+        format!("{}{PAIR_PATH}", self.base_url())
+    }
+
     /// Whether the URL uses TLS (`https://`).
     pub const fn is_tls(&self) -> bool {
         self.tls
@@ -684,6 +766,7 @@ mod tests {
         let local = ServerUrl::parse("http://127.0.0.1:8698/").unwrap();
         assert_eq!(local.origin(), "http://127.0.0.1:8698");
         assert_eq!(local.rpc_url(), "http://127.0.0.1:8698/api/v1/rpc");
+        assert_eq!(local.pair_url(), "http://127.0.0.1:8698/api/v1/pair");
         assert_eq!(local.to_string(), "http://127.0.0.1:8698");
         assert!(local.is_loopback());
         assert!(!local.is_tls());
@@ -705,8 +788,41 @@ mod tests {
         assert_eq!(proxied.origin(), "https://vm.example.com");
         assert_eq!(proxied.base_url(), "https://vm.example.com/boxcraft");
         assert_eq!(proxied.rpc_url(), "https://vm.example.com/boxcraft/api/v1/rpc");
+        assert_eq!(proxied.pair_url(), "https://vm.example.com/boxcraft/api/v1/pair");
         assert!(proxied.is_tls());
         assert!(!proxied.is_loopback());
+
+        let normalized = normalize_pairing_code("  2345-6789-abcd-efgh-jklm-npqr  ").unwrap();
+        assert_eq!(normalized, "23456789ABCDEFGHJKLMNPQR");
+        assert_eq!(format_pairing_code(&normalized), "2345-6789-ABCD-EFGH-JKLM-NPQR");
+        for bad in [
+            "",
+            "2345",
+            "0345-6789-ABCD-EFGH-JKLM-NPQR",
+            "I345-6789-ABCD-EFGH-JKLM-NPQR",
+            "O345-6789-ABCD-EFGH-JKLM-NPQR",
+            "2345-6789-ABCD-EFGH-JKLM-NPQR-2222",
+        ] {
+            assert!(normalize_pairing_code(bad).is_err(), "{bad}");
+        }
+        let fp = format!("sha256:{}", "ab".repeat(32));
+        let req = PairRequest::new(format_pairing_code(&normalized), fp.clone());
+        let decoded_req: PairRequest = serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
+        assert_eq!(decoded_req, req);
+        let reply = PairReply {
+            version: PROTOCOL_VERSION,
+            grant_id: "gr_1234".into(),
+            label: "Laptop".into(),
+            token: "bcg_token".into(),
+            host_fingerprint: fp,
+            machines: vec![MachineId::new_v4()],
+            power: false,
+            preview: true,
+            input: true,
+            expires_at: 2_000,
+        };
+        let decoded_reply: PairReply = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert_eq!(decoded_reply, reply);
 
         assert_eq!(ServerUrl::parse_origin("https://app.example.com:443/").unwrap(), "https://app.example.com");
         assert!(ServerUrl::parse_origin("https://app.example.com/subpath").is_err());

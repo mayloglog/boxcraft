@@ -126,10 +126,12 @@ enum Pick {
     Installer(Option<MachineId>),
     /// A floppy image for the open settings, or for the drive of the running machine named here.
     Floppy(Option<MachineId>),
-    /// Where a file copied from a running guest through qemu-guest-agent is saved on the host.
-    FetchGuestFile {
+    /// Where a file or folder copied from a running guest through qemu-guest-agent is saved on the host.
+    FetchGuest {
         id: MachineId,
         guest_path: String,
+        suggested_name: String,
+        kind: console::TransferKind,
     },
     Appliance,
     /// A machine or disk made elsewhere, to review before it is imported.
@@ -1198,10 +1200,18 @@ impl ShellApp for Desktop {
                                     editor.floppy = Some((path, writable));
                                 }
                             }
-                            Pick::FetchGuestFile { id, guest_path } => {
+                            Pick::FetchGuest { id, guest_path, suggested_name, kind } => {
+                                let dest = match kind {
+                                    console::TransferKind::File => path,
+                                    console::TransferKind::Directory => path.join(&suggested_name),
+                                };
                                 match self.session.iter_mut().chain(&mut self.parked).find(|active| active.id == id) {
-                                    Some(active) => active.start_fetch_file(self.manager.path(), guest_path, path, ctx),
-                                    None => self.message = boxcraft_i18n::tr("The guest is no longer running.").into(),
+                                    Some(active) => {
+                                        active.start_fetch(self.manager.path(), guest_path, dest, kind, ctx)
+                                    }
+                                    None => {
+                                        self.message = boxcraft_i18n::tr("The guest is no longer running.").into()
+                                    }
                                 }
                             }
                             Pick::Appliance => self.preview_appliance(path),
@@ -1264,12 +1274,19 @@ impl ShellApp for Desktop {
             Some((id, false)) => self.swap_floppy(id, None),
             None => {}
         }
-        if let Some((id, (guest_path, suggested_name))) =
+        if let Some((id, req)) =
             self.session.as_mut().and_then(|active| Some((active.id, active.fetch_request.take()?)))
         {
+            let dialog = match req.kind {
+                console::TransferKind::File => FileDialog::save()
+                    .title(boxcraft_i18n::tr("Save file from guest"))
+                    .file_name(req.suggested_name.clone()),
+                console::TransferKind::Directory => FileDialog::folder()
+                    .title(boxcraft_i18n::tr("Choose parent folder for guest folder")),
+            };
             self.dialogs.ask(
-                FileDialog::save().title(boxcraft_i18n::tr("Save file from guest")).file_name(suggested_name),
-                Pick::FetchGuestFile { id, guest_path },
+                dialog,
+                Pick::FetchGuest { id, guest_path: req.guest_path, suggested_name: req.suggested_name, kind: req.kind },
             );
         }
         #[cfg(target_os = "macos")]
