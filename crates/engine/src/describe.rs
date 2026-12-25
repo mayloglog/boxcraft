@@ -183,7 +183,7 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
     let unused = match key {
         "config.processor.model" => !model,
         "config.processor.nested" => !nested,
-        "config.processor.sockets" => !sockets,
+        "config.processor.sockets" | "config.processor.threads" => !sockets,
         // The desktop starts marked machines on Linux only.
         "config.autostart" => true,
         "data_disks" => machine.data_disks.is_empty(),
@@ -290,12 +290,15 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
     };
     let emulated_x86 =
         runner == Runner::Qemu && crate::emulates(c) && c.architecture.resolved() == crate::Architecture::X86_64;
-    let sockets = match c.cpus.checked_div(c.processor.sockets) {
+    let per_socket = c.processor.sockets.checked_mul(c.processor.threads);
+    let sockets = match per_socket.and_then(|per| c.cpus.checked_div(per)) {
         Some(cores) if c.processor.sockets > 1 => {
-            boxcraft_i18n::tf!("{}, with {cores} cores each", "{}，每路 {cores} 核", c.processor.sockets, cores = cores)
+            boxcraft_i18n::tf!("{}, with {cores} cores each", "{}，每路 {cores} 核", c.processor.sockets)
         }
         _ => c.processor.sockets.to_string(),
     };
+    let cpu_affinity =
+        if c.cpu_affinity.is_empty() { "Automatic".into() } else { crate::format_cpu_affinity(&c.cpu_affinity) };
     vec![
         row(
             "config.name",
@@ -476,6 +479,30 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Sockets",
             sockets,
             "How many processors the virtual CPUs are split across evenly.",
+            System,
+            true,
+        ),
+        row(
+            "config.processor.threads",
+            "Threads per core",
+            c.processor.threads.to_string(),
+            "Hardware threads per virtual core (1 or 2). Sockets times threads must divide virtual CPUs evenly.",
+            System,
+            true,
+        ),
+        row(
+            "config.cpu_priority",
+            "CPU scheduling priority",
+            c.cpu_priority.label().into(),
+            "Unprivileged host scheduling priority for QEMU on Linux and macOS (Normal, Low, or Idle).",
+            System,
+            true,
+        ),
+        row(
+            "config.cpu_affinity",
+            "Host CPU affinity",
+            cpu_affinity,
+            "Host logical CPUs to pin QEMU and its vCPU threads to on Linux, or Automatic to let the kernel place them.",
             System,
             true,
         ),
@@ -806,9 +833,9 @@ mod tests {
     fn every_saved_setting_is_described_and_a_change_to_it_shows() {
         // Every optional member set away from its default, so each one is written out.
         let full = machine(json!({
-            "display": "virtio", "render_node": "/dev/dri/renderD129", "vram_mib": 512, "monitors": 2, "cpus": 2, "disk_controller": "ide", "clipboard": {"to_guest": true, "to_host": true, "automatic": true}, "serial": "log", "tpm": true,
+            "display": "virtio", "render_node": "/dev/dri/renderD129", "vram_mib": 512, "monitors": 2, "cpus": 4, "disk_controller": "ide", "clipboard": {"to_guest": true, "to_host": true, "automatic": true}, "serial": "log", "tpm": true,
             "firmware": "uefi", "architecture": "x86_64", "secure_boot": "capable", "auto_snapshots": 3,
-            "processor": {"sockets": 2, "nested": true, "model": "baseline"}, "sound": true, "balloon": true,
+            "processor": {"sockets": 2, "threads": 2, "nested": true, "model": "baseline"}, "cpu_priority": "low", "cpu_affinity": [0, 1], "sound": true, "balloon": true,
             "overcommit": true, "network_delay_ms": 20, "remote_display": {"port": 5901, "address": "0.0.0.0"},
             "notes": "n", "group": "g", "favorite": true, "autostart": true, "clock": "local",
             "keep_running_on_close": true, "network_card": "pcnet", "guest_agent": false, "network": "nat",

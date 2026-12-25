@@ -669,6 +669,7 @@ fn the_guest_agent_has_its_own_grant_and_stays_inside_the_roots_and_the_scope() 
             ("guest_exec", json!({"id":id,"command":["uname","-a"],"as_agent_user":true})),
             ("send_file", json!({"id":id,"file":path("in/notes.txt"),"guest_path":"/tmp/notes.txt"})),
             ("fetch_file", json!({"id":id,"guest_path":"/etc/hostname","file":path("out/hostname")})),
+            ("fetch_dir", json!({"id":id,"guest_path":"/tmp/logs","directory":path("out/logs")})),
         ]
     };
     // Every other grant together does not reach the agent.
@@ -696,6 +697,7 @@ fn the_guest_agent_has_its_own_grant_and_stays_inside_the_roots_and_the_scope() 
         }
     }
     assert!(!dir.path().join("out/hostname").exists());
+    assert!(!dir.path().join("out/logs").exists());
     (made.guest_agent, made.machine) = (Scope::Library, None);
     let mut server = Server::new(INFO, made);
     // A command needs the acknowledgement and at least a program.
@@ -715,6 +717,8 @@ fn the_guest_agent_has_its_own_grant_and_stays_inside_the_roots_and_the_scope() 
         ("send_file", json!({"id":id,"file":path("out/notes.txt"),"guest_path":"/tmp/x"}), "read"),
         ("fetch_file", json!({"id":id,"guest_path":"/etc/hostname","file":path("in/hostname")}), "write"),
         ("fetch_file", json!({"id":id,"guest_path":"/etc/hostname","file":path("out/../outside/hostname")}), "write"),
+        ("fetch_dir", json!({"id":id,"guest_path":"/tmp/logs","directory":path("in/logs")}), "write"),
+        ("fetch_dir", json!({"id":id,"guest_path":"/tmp/logs","directory":path("out/../outside/logs")}), "write"),
     ] {
         let refused = call(&mut server, name, args);
         assert!(refused.to_string().contains(&format!("outside the {kind} roots")), "{name}: {refused}");

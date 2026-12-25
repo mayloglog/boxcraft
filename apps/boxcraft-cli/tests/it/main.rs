@@ -771,6 +771,15 @@ fn cli_send_dir_fails_cleanly_on_a_stopped_machine() {
         .unwrap();
     assert!(!res.status.success());
     assert!(!String::from_utf8_lossy(&res.stderr).trim().is_empty());
+
+    let fetch_dest = dir.path().join("fetched");
+    let fetch_res = boxcraft()
+        .args(["--library", library.to_str().unwrap(), "fetch-dir", &id, "/tmp/drop", fetch_dest.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!fetch_res.status.success());
+    assert!(!String::from_utf8_lossy(&fetch_res.stderr).trim().is_empty());
+    assert!(!fetch_dest.exists());
 }
 
 #[test]

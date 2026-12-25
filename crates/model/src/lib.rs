@@ -85,6 +85,7 @@ choices!(Firmware, Auto, Auto => "Auto", Bios => "BIOS", Uefi => "UEFI");
 // Virgl gives the guest OpenGL through the host's GPU, and Venus adds Vulkan. Both are QEMU guests on Linux only.
 choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virtio => "VirtIO", Virgl => "VirtIO 3D (OpenGL)", Venus => "VirtIO 3D (OpenGL and Vulkan)");
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
+choices!(CpuPriority, Normal, Normal => "Normal", Low => "Low", Idle => "Idle");
 choices!(GuestReset, Restart, Restart => "Restart", Shutdown => "Power off" | "power-off");
 choices!(BootMenu, Default, Default => "Default", Show => "Show", Hide => "Hide");
 choices!(BootOrder, Default, Default => "Default", Optical => "Optical first");
@@ -137,6 +138,9 @@ pub struct Processor {
     /// Sockets the virtual CPUs are split across evenly. One socket is what QEMU gives a plain count.
     #[serde(skip_serializing_if = "is_one")]
     pub sockets: u16,
+    /// Hardware threads per virtual core (1 or 2). Left out while 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub threads: u16,
     /// Expose or hide the host's virtualization extension. Unset keeps what the CPU model gives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nested: Option<bool>,
@@ -146,6 +150,21 @@ pub struct Processor {
 
 fn is_one(value: &u16) -> bool {
     *value == 1
+}
+
+impl CpuPriority {
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    /// Unprivileged POSIX nice increment applied before launching QEMU on Linux and macOS.
+    pub fn nice_increment(self) -> Option<i32> {
+        match self {
+            Self::Normal => None,
+            Self::Low => Some(10),
+            Self::Idle => Some(19),
+        }
+    }
 }
 
 impl CpuModel {
@@ -164,7 +183,7 @@ impl CpuModel {
 
 impl Default for Processor {
     fn default() -> Self {
-        Self { sockets: 1, nested: None, model: CpuModel::Host }
+        Self { sockets: 1, threads: 1, nested: None, model: CpuModel::Host }
     }
 }
 
@@ -417,6 +436,12 @@ pub struct Definition {
     pub auto_snapshots: u8,
     #[serde(default, skip_serializing_if = "Processor::is_default")]
     pub processor: Processor,
+    /// Unprivileged host CPU scheduling priority for QEMU (Linux and macOS). Host-local, omitted while Normal.
+    #[serde(default, skip_serializing_if = "CpuPriority::is_normal")]
+    pub cpu_priority: CpuPriority,
+    /// Logical host CPU indices to pin QEMU and its vCPU threads to on Linux. Host-local, omitted while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpu_affinity: Vec<u16>,
     /// A playback-only sound card on a QEMU disk boot (Linux and macOS). The guest never gets a microphone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sound: bool,
@@ -479,6 +504,74 @@ pub struct Definition {
     pub gpu_partition: bool,
 }
 
+/// Parse a Linux-style host CPU list such as `0-3,6` into sorted, deduplicated logical CPU indices.
+/// Empty text, `auto`, or `none` clears CPU affinity.
+pub fn parse_cpu_affinity(spec: &str) -> Result<Vec<u16>, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut cpus = std::collections::BTreeSet::new();
+    for item in trimmed.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            return Err("CPU affinity has an empty entry. Use indices or ranges such as 0-3,6.".into());
+        }
+        if let Some((start, end)) = item.split_once('-') {
+            let start: u16 = start.trim().parse().map_err(|_| {
+                format!("Invalid host CPU index in range '{item}'. Use 0–{}.", Definition::MAX_HOST_CPU)
+            })?;
+            let end: u16 = end.trim().parse().map_err(|_| {
+                format!("Invalid host CPU index in range '{item}'. Use 0–{}.", Definition::MAX_HOST_CPU)
+            })?;
+            if start > end || end > Definition::MAX_HOST_CPU {
+                return Err(format!(
+                    "Invalid host CPU range '{item}'. Start must be at most end, within 0–{}.",
+                    Definition::MAX_HOST_CPU
+                ));
+            }
+            for cpu in start..=end {
+                if cpus.insert(cpu) && cpus.len() > Definition::MAX_CPU_AFFINITY {
+                    return Err(format!("Choose at most {} host CPUs for affinity.", Definition::MAX_CPU_AFFINITY));
+                }
+            }
+        } else {
+            let cpu: u16 = item
+                .parse()
+                .map_err(|_| format!("Invalid host CPU index '{item}'. Use 0–{}.", Definition::MAX_HOST_CPU))?;
+            if cpu > Definition::MAX_HOST_CPU {
+                return Err(format!("Host CPU index {cpu} exceeds the maximum of {}.", Definition::MAX_HOST_CPU));
+            }
+            if !cpus.contains(&cpu) && cpus.len() >= Definition::MAX_CPU_AFFINITY {
+                return Err(format!("Choose at most {} host CPUs for affinity.", Definition::MAX_CPU_AFFINITY));
+            }
+            cpus.insert(cpu);
+        }
+    }
+    Ok(cpus.into_iter().collect())
+}
+
+/// Format sorted host CPU indices concisely as comma-separated ranges, e.g. `0-3,6`.
+pub fn format_cpu_affinity(cpus: &[u16]) -> String {
+    if cpus.is_empty() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    let mut start = cpus[0];
+    let mut prev = cpus[0];
+    for &cpu in &cpus[1..] {
+        if cpu == prev.saturating_add(1) {
+            prev = cpu;
+        } else {
+            out.push(if start == prev { start.to_string() } else { format!("{start}-{prev}") });
+            start = cpu;
+            prev = cpu;
+        }
+    }
+    out.push(if start == prev { start.to_string() } else { format!("{start}-{prev}") });
+    out.join(",")
+}
+
 /// A render node path as the kernel names them: /dev/dri/renderD and a number.
 pub fn render_node_path(path: &str) -> bool {
     path.strip_prefix("/dev/dri/renderD")
@@ -527,6 +620,8 @@ impl Default for Definition {
             tpm: false,
             secure_boot: SecureBoot::Off,
             processor: Processor::default(),
+            cpu_priority: CpuPriority::Normal,
+            cpu_affinity: Vec::new(),
             serial: Serial::default(),
             sound: false,
             balloon: false,
@@ -577,8 +672,10 @@ pub enum Invalid {
     Notes,
     #[error("Choose 1–1024 virtual CPUs")]
     Cpus,
-    #[error("Choose a socket count that divides the virtual CPUs evenly")]
+    #[error("Choose sockets and threads per core (1 or 2) whose product divides the virtual CPUs evenly")]
     Topology,
+    #[error("Choose up to 256 host CPUs in ascending order (0–4095), such as 0-3,6")]
+    CpuAffinity,
     #[error("Choose 4–16777216 MiB of memory")]
     Memory,
     #[error("Choose 1–1048576 GiB of disk space")]
@@ -643,6 +740,10 @@ impl Definition {
     pub const VRAM_CHOICES_MIB: [u32; 9] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
     /// Largest VRAM setting accepted by QEMU's Standard VGA adapter (`vgamem_mb`).
     pub const MAX_VGA_VRAM_MIB: u32 = 256;
+    /// Maximum distinct host CPUs in one affinity list.
+    pub const MAX_CPU_AFFINITY: usize = 256;
+    /// Largest accepted logical host CPU index.
+    pub const MAX_HOST_CPU: u16 = 4095;
 
     pub fn validate(&self) -> Result<(), Invalid> {
         for (label, value) in [("Name", &self.name), ("Guest OS", &self.guest), ("Group", &self.group)] {
@@ -660,8 +761,21 @@ impl Definition {
         if !(1..=1024).contains(&self.cpus) {
             return Err(Invalid::Cpus);
         }
-        if self.processor.sockets == 0 || !self.cpus.is_multiple_of(self.processor.sockets) {
+        if self.processor.sockets == 0
+            || !matches!(self.processor.threads, 1 | 2)
+            || self
+                .processor
+                .sockets
+                .checked_mul(self.processor.threads)
+                .is_none_or(|per| !self.cpus.is_multiple_of(per))
+        {
             return Err(Invalid::Topology);
+        }
+        if self.cpu_affinity.len() > Self::MAX_CPU_AFFINITY
+            || self.cpu_affinity.iter().any(|&cpu| cpu > Self::MAX_HOST_CPU)
+            || self.cpu_affinity.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(Invalid::CpuAffinity);
         }
         if !(4..=16_777_216).contains(&self.memory_mib) {
             return Err(Invalid::Memory);
@@ -1187,32 +1301,69 @@ mod tests {
         let mut config = Definition { cpus: 4, ..Default::default() };
         let untouched = serde_json::to_string(&config).unwrap();
         assert!(!untouched.contains("processor"), "{untouched}");
+        assert!(!untouched.contains("cpu_priority") && !untouched.contains("cpu_affinity"), "{untouched}");
         assert_eq!(serde_json::from_str::<Definition>(&untouched).unwrap(), config);
-        config.processor = Processor { sockets: 2, nested: Some(false), model: CpuModel::Baseline };
+        config.processor = Processor { sockets: 2, threads: 2, nested: Some(false), model: CpuModel::Baseline };
+        config.cpu_priority = CpuPriority::Low;
+        config.cpu_affinity = vec![0, 1, 2, 3, 6];
         let saved = serde_json::to_string(&config).unwrap();
-        assert!(saved.contains(r#""processor":{"sockets":2,"nested":false,"model":"baseline"}"#), "{saved}");
+        assert!(
+            saved.contains(r#""processor":{"sockets":2,"threads":2,"nested":false,"model":"baseline"}"#),
+            "{saved}"
+        );
+        assert!(
+            saved.contains(r#""cpu_priority":"low""#) && saved.contains(r#""cpu_affinity":[0,1,2,3,6]"#),
+            "{saved}"
+        );
         assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
         config.processor = Processor { nested: Some(true), ..Default::default() };
         assert!(serde_json::to_string(&config).unwrap().contains(r#""processor":{"nested":true}"#));
-        let unknown = untouched.replacen('{', "{\"processor\":{\"threads\":2},", 1);
+        let unknown = untouched.replacen('{', "{\"processor\":{\"bogus\":2},", 1);
         assert!(serde_json::from_str::<Definition>(&unknown).is_err());
     }
 
     #[test]
     fn sockets_must_divide_the_cpu_count() {
-        let with = |cpus, sockets| {
+        let with = |cpus, sockets, threads| {
             Definition {
                 name: "a".into(),
                 cpus,
-                processor: Processor { sockets, ..Default::default() },
+                processor: Processor { sockets, threads, ..Default::default() },
                 ..Default::default()
             }
             .validate()
         };
-        assert!(with(4, 2).is_ok() && with(4, 4).is_ok() && with(1, 1).is_ok());
-        for (cpus, sockets) in [(4, 3), (2, 4), (4, 0)] {
-            assert!(matches!(with(cpus, sockets), Err(Invalid::Topology)), "{cpus} {sockets}");
+        assert!(with(4, 2, 1).is_ok() && with(4, 2, 2).is_ok() && with(4, 1, 2).is_ok() && with(1, 1, 1).is_ok());
+        for (cpus, sockets, threads) in [(4, 3, 1), (2, 4, 1), (4, 0, 1), (4, 1, 0), (4, 1, 3), (3, 1, 2)] {
+            assert!(matches!(with(cpus, sockets, threads), Err(Invalid::Topology)), "{cpus} {sockets} {threads}");
         }
+    }
+
+    #[test]
+    fn cpu_affinity_parsing_formatting_and_validation() {
+        assert_eq!(parse_cpu_affinity("").unwrap(), Vec::<u16>::new());
+        assert_eq!(parse_cpu_affinity("auto").unwrap(), Vec::<u16>::new());
+        assert_eq!(parse_cpu_affinity("NONE").unwrap(), Vec::<u16>::new());
+        assert_eq!(parse_cpu_affinity("6, 0-3, 2").unwrap(), vec![0, 1, 2, 3, 6]);
+        assert_eq!(format_cpu_affinity(&[0, 1, 2, 3, 6]), "0-3,6");
+        assert_eq!(format_cpu_affinity(&[2]), "2");
+        assert_eq!(format_cpu_affinity(&[]), "");
+        for bad in ["3-1", "0,,2", "abc", "0-5000", "4096", "0-300"] {
+            assert!(parse_cpu_affinity(bad).is_err(), "{bad}");
+        }
+        assert!(Definition { name: "a".into(), cpu_affinity: vec![0, 2, 3], ..Default::default() }.validate().is_ok());
+        for bad in [vec![2, 1], vec![1, 1], vec![4096], (0..=256).collect()] {
+            assert!(
+                matches!(
+                    Definition { name: "a".into(), cpu_affinity: bad.clone(), ..Default::default() }.validate(),
+                    Err(Invalid::CpuAffinity)
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(CpuPriority::Normal.nice_increment(), None);
+        assert_eq!(CpuPriority::Low.nice_increment(), Some(10));
+        assert_eq!(CpuPriority::Idle.nice_increment(), Some(19));
     }
 
     #[test]
@@ -1492,5 +1643,15 @@ mod tests {
         assert_eq!(Auto.resolved(X86_64), Virtio);
         assert_eq!(Vga.resolved(X86_64), Vga);
         assert_eq!(Virtio.resolved(X86), Virtio);
+    }
+
+    #[test]
+    fn cpu_affinity_limit_counts_distinct_cpus_after_deduplication() {
+        let with_leading_dup = parse_cpu_affinity("0,0-255").unwrap();
+        let with_trailing_dup = parse_cpu_affinity("0-255,0").unwrap();
+        assert_eq!(with_leading_dup.len(), Definition::MAX_CPU_AFFINITY);
+        assert_eq!(with_leading_dup, with_trailing_dup);
+        assert!(parse_cpu_affinity("0-256").is_err());
+        assert!(parse_cpu_affinity("0-255,256").is_err());
     }
 }

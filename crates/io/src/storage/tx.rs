@@ -745,6 +745,42 @@ mod tests {
             fs::remove_file(&link).unwrap();
         }
     }
+
+    #[test]
+    fn corrupted_or_truncated_journal_and_restored_meta_preserve_existing_disks() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            let _ = fs::remove_file(&path);
+            os::create_new(&path).unwrap().write_all(bytes).unwrap();
+        };
+
+        write("disk.qcow2", b"published-system-disk");
+        write("vars.fd", b"published-uefi-vars");
+
+        // Truncated, malformed, wrong-version, and oversized journals must fail recovery without deleting disks.
+        for bad_journal in [
+            &b""[..],
+            &b"{\"version\":1,\"replacements\":"[..],
+            &b"{\"version\":99,\"replacements\":[],\"deletions\":[],\"before_names\":[],\"after_names\":[],\"plan\":{}}"[..],
+            &vec![b' '; (MAX_JOURNAL_BYTES as usize) + 64][..],
+        ] {
+            write(SNAPSHOT_TX, bad_journal);
+            assert!(recover(dir).is_err());
+            assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), b"published-system-disk");
+            assert_eq!(fs::read(dir.join("vars.fd")).unwrap(), b"published-uefi-vars");
+        }
+        fs::remove_file(dir.join(SNAPSHOT_TX)).unwrap();
+
+        // Malformed or oversized restored-meta.json fails cleanly and preserves disks.
+        for bad_meta in [&b"{truncated"[..], &vec![b' '; (MAX_META_BYTES as usize) + 64][..]] {
+            write(RESTORED_META, bad_meta);
+            assert!(read_restored_meta(dir).is_err());
+            assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), b"published-system-disk");
+            assert_eq!(fs::read(dir.join("vars.fd")).unwrap(), b"published-uefi-vars");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

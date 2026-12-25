@@ -753,6 +753,7 @@ impl Desktop {
             self.preferences.cancel_language();
             if restored != current.ui.language {
                 boxcraft_i18n::init(restored.as_str());
+                self.host.refresh_diagnostics();
                 crate::install_host(ui.ctx());
                 ui.ctx().request_repaint();
             }

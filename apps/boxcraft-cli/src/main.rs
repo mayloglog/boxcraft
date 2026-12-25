@@ -590,6 +590,9 @@ enum Command {
     /// Copy one guest file of up to 64 MiB from a running disk guest to a new host path.
     /// The guest must run qemu-guest-agent.
     FetchFile { id: MachineId, guest_path: String, file: PathBuf },
+    /// Copy one POSIX guest directory (up to 64 MiB, 256 files, depth 16, rejecting symbolic links)
+    /// from a running disk guest to a new host directory through qemu-guest-agent.
+    FetchDir { id: MachineId, guest_path: String, directory: PathBuf },
     /// Ask qemu-guest-agent in a running disk guest for its OS, hostname and IP addresses.
     /// Fails within a few seconds when no agent answers.
     GuestInfo { id: MachineId },
@@ -835,6 +838,17 @@ impl std::str::FromStr for VramArg {
     }
 }
 
+#[derive(Clone, Debug)]
+struct CpuAffinityArg(Vec<u16>);
+
+impl std::str::FromStr for CpuAffinityArg {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        boxcraft_engine::parse_cpu_affinity(value).map(Self)
+    }
+}
+
 #[derive(Args)]
 struct Options {
     /// Guest OS label, such as Debian, Windows 11 or FreeDOS. A new machine takes it from --iso when the media
@@ -847,6 +861,15 @@ struct Options {
     /// Sockets the virtual CPUs are split across evenly, for QEMU guests on Linux. 1 is the default.
     #[arg(long)]
     sockets: Option<u16>,
+    /// Hardware threads per virtual core (1 or 2). Sockets times threads must divide virtual CPUs evenly.
+    #[arg(long)]
+    threads: Option<u16>,
+    /// Unprivileged host scheduling priority for QEMU on Linux and macOS: normal (default), low, or idle.
+    #[arg(long)]
+    cpu_priority: Option<boxcraft_engine::CpuPriority>,
+    /// Logical host CPU list to pin QEMU and its vCPU threads to on Linux (e.g. 0-3,6), or auto to clear.
+    #[arg(long, value_name = "CPUS")]
+    cpu_affinity: Option<CpuAffinityArg>,
     /// CPU model for QEMU: host (default) or baseline (Nehalem). Under x86-64 emulation, host means QEMU's maximum.
     #[arg(long)]
     cpu_model: Option<boxcraft_engine::CpuModel>,
@@ -1050,8 +1073,14 @@ impl Options {
             bridge: self.bridge.unwrap_or(current.bridge),
             processor: boxcraft_engine::Processor {
                 sockets: self.sockets.unwrap_or(current.processor.sockets),
+                threads: self.threads.unwrap_or(current.processor.threads),
                 nested: self.nested.or(current.processor.nested),
                 model: self.cpu_model.unwrap_or(current.processor.model),
+            },
+            cpu_priority: self.cpu_priority.unwrap_or(current.cpu_priority),
+            cpu_affinity: match self.cpu_affinity {
+                Some(CpuAffinityArg(cpus)) => cpus,
+                None => current.cpu_affinity,
             },
             serial: self.serial.unwrap_or(current.serial),
             sound: self.sound.unwrap_or(current.sound),
@@ -1843,6 +1872,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::FetchFile { id, guest_path, file } => {
             json!({"bytes": open()?.fetch_file(id, &guest_path, &file)?, "file": file})
+        }
+        Command::FetchDir { id, guest_path, directory } => {
+            let fetched = open()?.fetch_dir(id, &guest_path, &directory)?;
+            json!({"files": fetched.files, "directories": fetched.directories, "bytes": fetched.bytes, "directory": directory})
         }
         Command::GuestInfo { id } => json!(open()?.guest_info(id)?),
         Command::GuestExec { id, as_agent_user, command } => {

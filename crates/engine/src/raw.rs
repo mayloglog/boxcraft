@@ -45,6 +45,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::Notes => "config.notes",
         Invalid::Cpus => "config.cpus",
         Invalid::Topology => "config.processor.sockets",
+        Invalid::CpuAffinity => "config.cpu_affinity",
         Invalid::Memory => "config.memory_mib",
         Invalid::Disk => "config.disk_gib",
         Invalid::AutoSnapshots => "config.auto_snapshots",

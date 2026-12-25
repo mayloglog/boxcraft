@@ -1078,9 +1078,11 @@ pub(crate) fn processor_args(config: &Definition, extension: Option<&str>) -> (S
     if let (Some(on), Some(flag)) = (processor.nested, extension) {
         cpu.push_str(&format!(",{flag}={}", if on { "on" } else { "off" }));
     }
-    let smp = match processor.sockets {
-        1 => config.cpus.to_string(),
-        sockets => format!("{},sockets={sockets},cores={},threads=1", config.cpus, config.cpus / sockets),
+    let smp = match (processor.sockets, processor.threads) {
+        (1, 1) => config.cpus.to_string(),
+        (sockets, threads) => {
+            format!("{},sockets={sockets},cores={},threads={threads}", config.cpus, config.cpus / (sockets * threads))
+        }
     };
     (cpu, smp)
 }
@@ -1098,8 +1100,12 @@ fn processor_settings_pick_the_qemu_cpu_and_topology() {
         assert_eq!(args(x64, untouched, extension), ("host".into(), "4".into()));
         assert_eq!(args(x86, untouched, extension), ("host,-lm".into(), "4".into()));
     }
-    let split = Processor { sockets: 2, nested: Some(true), model: CpuModel::Baseline };
+    let split = Processor { sockets: 2, threads: 1, nested: Some(true), model: CpuModel::Baseline };
     assert_eq!(args(x64, split, Some("svm")), ("Nehalem,svm=on".into(), "4,sockets=2,cores=2,threads=1".into()));
+    let smt = Processor { sockets: 1, threads: 2, ..untouched };
+    assert_eq!(args(x64, smt, None).1, "4,sockets=1,cores=2,threads=2");
+    let both = Processor { sockets: 2, threads: 2, ..untouched };
+    assert_eq!(args(x64, both, None).1, "4,sockets=2,cores=1,threads=2");
     let hidden = Processor { nested: Some(false), ..untouched };
     assert_eq!(args(x86, hidden, Some("vmx")).0, "host,-lm,vmx=off");
     // Without a usable extension there is nothing to hide, and asking for it is refused before launch.

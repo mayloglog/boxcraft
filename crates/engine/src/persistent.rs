@@ -790,6 +790,27 @@ mod qemu {
         ) -> Result<u64, String> {
             self.instance(id)?.fetch_file_with_progress(guest_path, dest, progress)
         }
+        /// Copies one guest directory (up to 64 MiB, 256 files, depth 16, rejecting symbolic links)
+        /// from a running disk guest to a new host directory through qemu-guest-agent.
+        pub fn fetch_dir(
+            &self,
+            id: MachineId,
+            guest_dir: &str,
+            dest: &Path,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            self.instance(id)?.fetch_dir(guest_dir, dest)
+        }
+        /// Copies one guest directory to a new host directory with cumulative byte progress,
+        /// cancellation, durable host file sync, and full cleanup on failure or cancellation.
+        pub fn fetch_dir_with_progress(
+            &self,
+            id: MachineId,
+            guest_dir: &str,
+            dest: &Path,
+            progress: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            self.instance(id)?.fetch_dir_with_progress(guest_dir, dest, progress)
+        }
         /// Runs one command as the guest agent's user, usually root. Local callers only.
         pub fn guest_exec(&self, id: MachineId, command: &[String]) -> Result<crate::GuestExec, String> {
             self.instance(id)?.guest_exec(command)
@@ -1484,6 +1505,18 @@ mod unsupported {
         ) -> Result<u64, String> {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
+        pub fn fetch_dir(&self, _: MachineId, _: &str, _: &Path) -> Result<crate::DirectoryTransfer, String> {
+            Err("Guest agent operations require a Linux x86-64 host.".into())
+        }
+        pub fn fetch_dir_with_progress(
+            &self,
+            _: MachineId,
+            _: &str,
+            _: &Path,
+            _: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            Err("Guest agent operations require a Linux x86-64 host.".into())
+        }
         pub fn guest_exec(&self, _: MachineId, _: &[String]) -> Result<crate::GuestExec, String> {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
@@ -1906,5 +1939,7 @@ fn file_and_directory_transfer_progress_wrappers_fail_cleanly_when_machine_is_st
     assert!(manager.send_dir(id, &sample_dir, "/tmp/drop").is_err());
     assert!(manager.send_dir_with_progress(id, &sample_dir, "/tmp/drop", &mut |_, _| true).is_err());
     assert!(manager.fetch_file_with_progress(id, "/tmp/hi", &dest, &mut |_, _| true).is_err());
+    assert!(manager.fetch_dir(id, "/tmp/drop", &dir.path().join("fetched")).is_err());
+    assert!(manager.fetch_dir_with_progress(id, "/tmp/drop", &dir.path().join("fetched"), &mut |_, _| true).is_err());
     assert!(!dest.exists());
 }

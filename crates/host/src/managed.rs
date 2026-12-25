@@ -1025,6 +1025,26 @@ impl Instance {
         })?;
         Ok(data.len() as u64)
     }
+    /// Copies one guest directory (up to 64 MiB, 256 files, depth 16, rejecting symbolic links)
+    /// from a running disk guest to a new host directory through qemu-guest-agent.
+    pub fn fetch_dir(&self, guest_dir: &str, dest: &Path) -> Result<crate::DirectoryTransfer, String> {
+        self.fetch_dir_with_progress(guest_dir, dest, &mut |_, _| true)
+    }
+    /// Copies one guest directory to a new host directory with cumulative byte progress,
+    /// cancellation, durable host file sync, and full cleanup on failure or cancellation.
+    pub fn fetch_dir_with_progress(
+        &self,
+        guest_dir: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<crate::DirectoryTransfer, String> {
+        let base = guest_dir_path(guest_dir)?;
+        if dest.symlink_metadata().is_ok() {
+            return Err("That host path already exists. Choose a new name.".into());
+        }
+        let (_lock, mut stream) = self.agent_channel()?;
+        fetch_directory_with_progress(&mut stream, &base, dest, progress)
+    }
     /// Runs one command as the guest agent's user, usually root, and waits up to a minute for it.
     pub fn guest_exec(&self, command: &[String]) -> Result<crate::GuestExec, String> {
         let (_lock, mut stream) = self.agent_channel()?;
@@ -1378,6 +1398,15 @@ fn fetch_with_progress(
     guest: &str,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<Vec<u8>, String> {
+    fetch_with_progress_limit(stream, guest, SEND_FILE_LIMIT, progress)
+}
+
+fn fetch_with_progress_limit(
+    stream: &mut Monitor,
+    guest: &str,
+    limit: u64,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<Vec<u8>, String> {
     guest_path(guest)?;
     sync(stream)?;
     stream.get_ref().set_read_timeout(Some(Duration::from_secs(30))).map_err(text)?;
@@ -1390,7 +1419,7 @@ fn fetch_with_progress(
         };
         let Some(bytes) = part["buf-b64"].as_str().and_then(unbase64) else { break Err(UNREADABLE.to_owned()) };
         data.extend_from_slice(&bytes);
-        if data.len() as u64 > SEND_FILE_LIMIT {
+        if data.len() as u64 > limit {
             break Err(format!("Files over {} MiB cannot be copied", SEND_FILE_LIMIT >> 20));
         }
         if !progress(data.len() as u64, 0) {
@@ -1404,9 +1433,221 @@ fn fetch_with_progress(
     read.map(|()| data)
 }
 
+/// POSIX `sh` directory walker executed inside the guest with the target path passed as `$1`.
+/// Uses subshell recursion (`walk() ( ... )`) so variables stay local on dash, BusyBox ash,
+/// bash and FreeBSD sh without GNU extensions.
+const GUEST_DIR_WALK_SCRIPT: &str = r#"set -eu
+root=$1
+[ ! -L "$root" ] || { printf 'SYMLINK_ROOT\n' >&2; exit 2; }
+[ -d "$root" ] || { printf 'NOT_A_DIR\n' >&2; exit 3; }
+walk() (
+  dir=$1
+  rel=$2
+  depth=$3
+  [ "$depth" -le 16 ] || { printf 'TOO_DEEP\n' >&2; exit 4; }
+  [ -r "$dir" ] && [ -x "$dir" ] && ls -a -- "$dir" >/dev/null 2>&1 || { printf 'UNREADABLE_DIR\n' >&2; exit 5; }
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=${entry##*/}
+    if [ -n "$rel" ]; then r="$rel/$name"; else r="$name"; fi
+    if [ -L "$entry" ]; then
+      printf 'L\0%s\0' "$r"
+    elif [ -d "$entry" ]; then
+      printf 'D\0%s\0' "$r"
+      walk "$entry" "$r" $((depth + 1))
+    elif [ -f "$entry" ]; then
+      printf 'F\0%s\0' "$r"
+    else
+      printf 'S\0%s\0' "$r"
+    fi
+  done
+)
+walk "$root" "" 0
+"#;
+
+struct RawGuestExec {
+    exit_code: Option<i64>,
+    signal: Option<i64>,
+    stdout: Vec<u8>,
+    stderr: String,
+    truncated: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GuestDirectoryListing {
+    dirs: Vec<String>,
+    files: Vec<String>,
+}
+
+fn validate_guest_relative_path(rel: &str) -> Result<usize, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.ends_with('/') || rel.contains('\\') || rel.contains(':') {
+        return Err(format!("Refusing unsafe relative path {rel:?} returned by the guest."));
+    }
+    let mut depth = 0usize;
+    for part in rel.split('/') {
+        if part.is_empty() || matches!(part, "." | "..") || part.chars().any(char::is_control) {
+            return Err(format!("Refusing unsafe relative path {rel:?} returned by the guest."));
+        }
+        depth += 1;
+    }
+    Ok(depth)
+}
+
+fn parse_guest_directory_listing(outcome: &RawGuestExec) -> Result<GuestDirectoryListing, String> {
+    if outcome.truncated {
+        return Err("Guest directory listing exceeded the transfer limit.".into());
+    }
+    match outcome.exit_code {
+        Some(0) => {}
+        Some(2) => return Err("Choose a regular guest directory (not a symbolic link) to copy.".into()),
+        Some(3) => return Err("Choose an existing regular directory inside the guest.".into()),
+        Some(4) => return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}.")),
+        Some(5) => return Err("Cannot read a directory inside the guest (permission denied or unreadable).".into()),
+        _ => {
+            let detail = outcome.stderr.trim();
+            return Err(if detail.is_empty() {
+                "Could not read the target directory inside the guest.".to_owned()
+            } else {
+                format!("Could not read the target directory inside the guest: {detail}")
+            });
+        }
+    }
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if !outcome.stdout.is_empty() {
+        let Some(trimmed) = outcome.stdout.strip_suffix(b"\0") else {
+            return Err("The guest returned a malformed directory listing.".into());
+        };
+        let mut fields = trimmed.split(|&b| b == 0);
+        while let Some(kind_bytes) = fields.next() {
+            let Some(rel_bytes) = fields.next() else {
+                return Err("The guest returned a malformed directory listing.".into());
+            };
+            let rel = std::str::from_utf8(rel_bytes).map_err(|_| {
+                "The guest directory contains a non-UTF-8 file name, which cannot be copied.".to_owned()
+            })?;
+            let depth = validate_guest_relative_path(rel)?;
+            if !seen.insert(rel.to_owned()) {
+                return Err(format!("The guest returned a duplicate directory entry {rel:?}."));
+            }
+            match kind_bytes {
+                b"L" => return Err(format!("Refusing to copy symbolic link {rel:?} from the guest.")),
+                b"S" => return Err(format!("Refusing to copy special file {rel:?} from the guest.")),
+                b"D" => {
+                    if depth > DIR_MAX_DEPTH {
+                        return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}."));
+                    }
+                    if dirs.len() >= DIR_MAX_DIRS {
+                        return Err(format!("Directory exceeds the maximum of {DIR_MAX_DIRS} subdirectories."));
+                    }
+                    dirs.push(rel.to_owned());
+                }
+                b"F" => {
+                    if depth > DIR_MAX_DEPTH + 1 {
+                        return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}."));
+                    }
+                    if files.len() >= DIR_MAX_FILES {
+                        return Err(format!("Directory exceeds the maximum of {DIR_MAX_FILES} files."));
+                    }
+                    files.push(rel.to_owned());
+                }
+                _ => return Err("The guest returned an unknown directory entry type.".into()),
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let dir_set: std::collections::BTreeSet<&str> = dirs.iter().map(String::as_str).collect();
+    for rel in dirs.iter().chain(&files) {
+        if let Some((parent, _)) = rel.rsplit_once('/')
+            && !dir_set.contains(parent)
+        {
+            return Err(format!("The guest directory listing is missing parent folder {parent:?}."));
+        }
+    }
+    Ok(GuestDirectoryListing { dirs, files })
+}
+
+fn create_private_staging_dir(dest: &Path) -> Result<PathBuf, String> {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let stage =
+        parent.join(format!(".boxcraft-fetch-{}-{}", std::process::id(), boxcraft_model::MachineId::new_v4().simple()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&stage).map_err(text)?;
+    Ok(stage)
+}
+
+fn fetch_directory_with_progress(
+    stream: &mut Monitor,
+    guest_base: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<crate::DirectoryTransfer, String> {
+    if dest.symlink_metadata().is_ok() {
+        return Err("That host path already exists. Choose a new name.".into());
+    }
+    let cmd = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        GUEST_DIR_WALK_SCRIPT.to_owned(),
+        "boxcraft-fetch-dir".to_owned(),
+        guest_base.to_owned(),
+    ];
+    let outcome = exec_raw(stream, &cmd, Duration::from_secs(30))?;
+    let listing = parse_guest_directory_listing(&outcome)?;
+    let stage = create_private_staging_dir(dest)?;
+    let result = (|| -> Result<crate::DirectoryTransfer, String> {
+        for rel in &listing.dirs {
+            fs::create_dir(stage.join(rel)).map_err(text)?;
+        }
+        let mut transferred_bytes = 0u64;
+        for rel in &listing.files {
+            let remaining = SEND_FILE_LIMIT.saturating_sub(transferred_bytes);
+            let guest_file = format!("{guest_base}/{rel}");
+            let base_done = transferred_bytes;
+            let data =
+                fetch_with_progress_limit(stream, &guest_file, remaining, &mut |done, _| progress(base_done + done, 0))
+                    .map_err(|err| {
+                        if err.starts_with("Files over") {
+                            format!("Directory contents exceed the {} MiB transfer limit.", SEND_FILE_LIMIT >> 20)
+                        } else {
+                            err
+                        }
+                    })?;
+            let host_file = stage.join(rel);
+            let mut file = File::options().write(true).create_new(true).open(&host_file).map_err(text)?;
+            file.write_all(&data).and_then(|()| file.sync_all()).map_err(text)?;
+            transferred_bytes += data.len() as u64;
+        }
+        if listing.files.is_empty() && !progress(0, 0) {
+            return Err(TRANSFER_CANCELLED.to_owned());
+        }
+        if dest.symlink_metadata().is_ok() {
+            return Err("That host path already exists. Choose a new name.".into());
+        }
+        fs::rename(&stage, dest).map_err(text)?;
+        Ok(crate::DirectoryTransfer {
+            files: listing.files.len(),
+            directories: 1 + listing.dirs.len(),
+            bytes: transferred_bytes,
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 const EXEC_OUTPUT_LIMIT: usize = 1024 * 1024;
 
-fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crate::GuestExec, String> {
+fn exec_raw(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<RawGuestExec, String> {
     let [path, args @ ..] = command else { return Err("Enter the command to run in the guest".into()) };
     sync(stream)?;
     let started = agent(stream, "guest-exec", json!({"path":path,"arg":args,"capture-output":true}))?;
@@ -1417,16 +1658,17 @@ fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crat
         let status = agent_limited(stream, "guest-exec-status", json!({"pid":pid}), 48 * 1024 * 1024)?;
         if status["exited"] == true {
             let mut truncated = status["out-truncated"] == true || status["err-truncated"] == true;
-            let mut output = |key: &str| {
+            let mut take_bytes = |key: &str| {
                 let mut bytes = status[key].as_str().and_then(unbase64).unwrap_or_default();
                 if bytes.len() > EXEC_OUTPUT_LIMIT {
                     bytes.truncate(EXEC_OUTPUT_LIMIT);
                     truncated = true;
                 }
-                String::from_utf8_lossy(&bytes).into_owned()
+                bytes
             };
-            let (stdout, stderr) = (output("out-data"), output("err-data"));
-            return Ok(crate::GuestExec {
+            let stdout = take_bytes("out-data");
+            let stderr = String::from_utf8_lossy(&take_bytes("err-data")).into_owned();
+            return Ok(RawGuestExec {
                 exit_code: status["exitcode"].as_i64(),
                 signal: status["signal"].as_i64(),
                 stdout,
@@ -1442,6 +1684,17 @@ fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crat
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crate::GuestExec, String> {
+    let raw = exec_raw(stream, command, wait)?;
+    Ok(crate::GuestExec {
+        exit_code: raw.exit_code,
+        signal: raw.signal,
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: raw.stderr,
+        truncated: raw.truncated,
+    })
 }
 
 #[cfg(test)]
@@ -1837,6 +2090,14 @@ fn guest_paths_reject_traversal_and_directory_transfers_enforce_symlinks_progres
             .unwrap_err()
             .contains("not running")
     );
+    assert!(stopped.fetch_dir("/tmp/../bad", &dir.path().join("fetched")).unwrap_err().contains(".."));
+    assert!(stopped.fetch_dir("/tmp/ok", &root).unwrap_err().contains("already exists"));
+    assert!(
+        stopped
+            .fetch_dir_with_progress("/tmp/ok", &dir.path().join("fetched"), &mut |_, _| true)
+            .unwrap_err()
+            .contains("not running")
+    );
 
     // Cancellation stops transfer immediately and closes the open guest handle without flushing.
     let (host_sock, guest_sock) = UnixStream::pair().unwrap();
@@ -1873,6 +2134,240 @@ fn guest_paths_reject_traversal_and_directory_transfers_enforce_symlinks_progres
     let ops = fake_cancel.join().unwrap();
     assert!(ops.iter().filter(|op| op.as_str() == "guest-file-close").count() == 2, "{ops:?}");
     assert!(!ops.iter().any(|op| op == "guest-file-flush"), "{ops:?}");
+}
+
+#[test]
+fn fetch_directory_validates_guest_listings_walks_posix_trees_and_cleans_up_on_cancel() {
+    let ok = |stdout: &[u8]| RawGuestExec {
+        exit_code: Some(0),
+        signal: None,
+        stdout: stdout.to_vec(),
+        stderr: String::new(),
+        truncated: false,
+    };
+
+    // Valid nested listing parses cleanly.
+    let parsed = parse_guest_directory_listing(&ok(b"D\0sub\0F\0a.txt\0F\0sub/b.txt\0")).unwrap();
+    assert_eq!(
+        parsed,
+        GuestDirectoryListing { dirs: vec!["sub".into()], files: vec!["a.txt".into(), "sub/b.txt".into()] }
+    );
+    assert_eq!(parse_guest_directory_listing(&ok(b"")).unwrap(), GuestDirectoryListing { dirs: vec![], files: vec![] });
+
+    // Truncated, non-zero exit codes, non-UTF-8 names, malformed records, traversal, symlinks, special files, duplicates and missing parents are rejected.
+    assert!(
+        parse_guest_directory_listing(&RawGuestExec { truncated: true, ..ok(b"") })
+            .unwrap_err()
+            .contains("transfer limit")
+    );
+    for (code, stderr, expect) in [
+        (2, "SYMLINK_ROOT\n", "symbolic link"),
+        (3, "NOT_A_DIR\n", "existing regular directory"),
+        (4, "TOO_DEEP\n", "nesting depth"),
+        (5, "UNREADABLE_DIR\n", "permission denied"),
+        (1, "other error\n", "other error"),
+        (1, "", "Could not read"),
+    ] {
+        let err =
+            parse_guest_directory_listing(&RawGuestExec { exit_code: Some(code), stderr: stderr.into(), ..ok(b"") })
+                .unwrap_err();
+        assert!(err.contains(expect), "{code}: {err}");
+    }
+    for (bad, expect) in [
+        (&b"F\0no-trailing-nul"[..], "malformed"),
+        (&b"F\0"[..], "malformed"),
+        (&b"F\0bad\xff\0"[..], "non-UTF-8"),
+        (&b"X\0a.txt\0"[..], "unknown"),
+        (&b"L\0escape\0"[..], "symbolic link"),
+        (&b"S\0fifo\0"[..], "special file"),
+        (&b"F\0../escape\0"[..], "unsafe relative path"),
+        (&b"F\0/abs\0"[..], "unsafe relative path"),
+        (&b"F\0a\\b\0"[..], "unsafe relative path"),
+        (&b"F\0C:ads\0"[..], "unsafe relative path"),
+        (&b"F\0bad\nname\0"[..], "unsafe relative path"),
+        (&b"F\0a.txt\0F\0a.txt\0"[..], "duplicate"),
+        (&b"F\0missing/b.txt\0"[..], "missing parent"),
+    ] {
+        let err = parse_guest_directory_listing(&ok(bad)).unwrap_err();
+        assert!(err.contains(expect), "{bad:?}: {err}");
+    }
+    let mut too_many_files = Vec::new();
+    for i in 0..=DIR_MAX_FILES {
+        too_many_files.extend_from_slice(format!("F\0f{i}.txt\0").as_bytes());
+    }
+    assert!(parse_guest_directory_listing(&ok(&too_many_files)).unwrap_err().contains("files"));
+    let mut too_many_dirs = Vec::new();
+    for i in 0..=DIR_MAX_DIRS {
+        too_many_dirs.extend_from_slice(format!("D\0d{i}\0").as_bytes());
+    }
+    assert!(parse_guest_directory_listing(&ok(&too_many_dirs)).unwrap_err().contains("subdirectories"));
+
+    // Verify the actual POSIX `sh` walk script locally against a real temp tree (including dotfiles, unreadable dirs & symlinks).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        fs::write(src.join(".hidden"), b"dot").unwrap();
+        fs::write(src.join("nested/b.txt"), b"world").unwrap();
+        let out = Command::new("/bin/sh")
+            .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let listing = parse_guest_directory_listing(&RawGuestExec {
+            exit_code: out.status.code().map(i64::from),
+            signal: None,
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            truncated: false,
+        })
+        .unwrap();
+        assert_eq!(listing.dirs, ["nested"]);
+        assert_eq!(listing.files, [".hidden", "a.txt", "nested/b.txt"]);
+
+        // An unreadable subdirectory must fail loudly instead of silently looking empty.
+        let locked = src.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = fs::read_dir(&locked).is_err();
+        if enforced {
+            let out_locked = Command::new("/bin/sh")
+                .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+                .arg(&src)
+                .output()
+                .unwrap();
+            assert_eq!(out_locked.status.code(), Some(5));
+            let err = parse_guest_directory_listing(&RawGuestExec {
+                exit_code: out_locked.status.code().map(i64::from),
+                signal: None,
+                stdout: out_locked.stdout,
+                stderr: String::from_utf8_lossy(&out_locked.stderr).into_owned(),
+                truncated: false,
+            })
+            .unwrap_err();
+            assert!(err.contains("permission denied"), "{err}");
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir(&locked).unwrap();
+
+        std::os::unix::fs::symlink(src.join("a.txt"), src.join("link")).unwrap();
+        let out_sym = Command::new("/bin/sh")
+            .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(out_sym.status.success());
+        let err = parse_guest_directory_listing(&RawGuestExec {
+            exit_code: out_sym.status.code().map(i64::from),
+            signal: None,
+            stdout: out_sym.stdout,
+            stderr: String::from_utf8_lossy(&out_sym.stderr).into_owned(),
+            truncated: false,
+        })
+        .unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+    }
+
+    // Mock guest-agent end-to-end fetch-dir: stages privately before publishing, writes nested files
+    // durably, invokes progress for directory-only trees, and removes staging cleanly on cancel.
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("out");
+    let (host_sock, guest_sock) = UnixStream::pair().unwrap();
+    host_sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let (mut host, mut guest) = (BufReader::new(host_sock), BufReader::new(guest_sock));
+    let fake = std::thread::spawn(move || {
+        let mut opened = Vec::new();
+        let mut current = String::new();
+        let mut listing_call = 0usize;
+        while let Ok(call) = read_message(&mut guest) {
+            let (name, args) = (call["execute"].as_str().unwrap(), &call["arguments"]);
+            let answer = match name {
+                "guest-sync" => json!({"return": args["id"]}),
+                "guest-exec" => {
+                    listing_call += 1;
+                    json!({"return": {"pid": 42}})
+                }
+                "guest-exec-status" => {
+                    let payload: &[u8] =
+                        if listing_call == 3 { b"D\0empty-sub\0" } else { b"D\0sub\0F\0a.txt\0F\0sub/b.txt\0" };
+                    json!({
+                        "return": {
+                            "exited": true,
+                            "exitcode": 0,
+                            "out-data": base64(payload)
+                        }
+                    })
+                }
+                "guest-file-open" => {
+                    current = args["path"].as_str().unwrap().to_owned();
+                    opened.push(current.clone());
+                    json!({"return": 21})
+                }
+                "guest-file-read" => {
+                    let payload: &[u8] = if current.ends_with("a.txt") { b"hello" } else { b"world!" };
+                    json!({"return": {"count": payload.len(), "buf-b64": base64(payload), "eof": true}})
+                }
+                _ => json!({"return": {}}),
+            };
+            writeln!(guest.get_mut(), "{answer}").unwrap();
+        }
+        opened
+    });
+    let mut progress = Vec::new();
+    let summary = fetch_directory_with_progress(&mut host, "/var/data", &dest, &mut |done, total| {
+        progress.push((done, total));
+        true
+    })
+    .unwrap();
+    assert_eq!(summary, crate::DirectoryTransfer { files: 2, directories: 2, bytes: 11 });
+    assert_eq!(progress, [(5, 0), (11, 0)]);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"hello");
+    assert_eq!(fs::read(dest.join("sub/b.txt")).unwrap(), b"world!");
+
+    // Refuses to overwrite an existing destination directory.
+    assert!(
+        fetch_directory_with_progress(&mut host, "/var/data", &dest, &mut |_, _| true)
+            .unwrap_err()
+            .contains("already exists")
+    );
+
+    // Cancelling after the first file removes staging cleanly and never publishes the destination.
+    let cancelled_dest = temp.path().join("cancelled");
+    let mut chunks = 0usize;
+    let err = fetch_directory_with_progress(&mut host, "/var/data", &cancelled_dest, &mut |_, _| {
+        chunks += 1;
+        chunks < 2
+    })
+    .unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert!(!cancelled_dest.exists(), "partial directory must not be published on cancel");
+
+    // Cancelling a directory-only tree (no files) still invokes progress(0, 0) and cleans up staging.
+    let dir_only_dest = temp.path().join("dir-only-cancelled");
+    let mut dir_only_progress = Vec::new();
+    let err = fetch_directory_with_progress(&mut host, "/var/empty", &dir_only_dest, &mut |done, total| {
+        dir_only_progress.push((done, total));
+        false
+    })
+    .unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert_eq!(dir_only_progress, [(0, 0)]);
+    assert!(!dir_only_dest.exists());
+
+    // No `.boxcraft-fetch-*` staging directories remain behind.
+    let entries: Vec<_> = fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["out"]);
+    drop(host);
+    let opened = fake.join().unwrap();
+    assert_eq!(opened, ["/var/data/a.txt", "/var/data/sub/b.txt", "/var/data/a.txt", "/var/data/sub/b.txt"]);
 }
 
 #[test]
@@ -2017,6 +2512,9 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     }
     crate::secure_boot_available(cfg.secure_boot, cfg.architecture)?;
     super::live::nested_allowed(cfg)?;
+    if !guided {
+        check_cpu_placement(cfg)?;
+    }
     // Off Linux, `qemu_disk` has checked the accelerator. What the saved settings ask for that this host
     // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
     // by `unavailable_here`, which has the plan.
@@ -2420,6 +2918,337 @@ fn unsupported_sound(linux: bool, macos: bool, sound: bool) -> Option<(&'static 
     })
 }
 
+fn unsupported_priority(
+    linux: bool,
+    macos: bool,
+    priority: boxcraft_model::CpuPriority,
+) -> Option<(&'static str, String)> {
+    (!priority.is_normal() && !linux && !macos).then(|| {
+        (
+            "cpu_priority",
+            "CPU scheduling priority for a QEMU disk guest needs a Linux or macOS host so far. Set CPU scheduling priority to Normal in Settings → System."
+                .into(),
+        )
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn find_system_binary(name: &str) -> Option<PathBuf> {
+    for dir in ["/usr/bin", "/bin"] {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    std::env::var_os("PATH")
+        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()))
+}
+
+/// Parse a kernel CPU list such as `0-511` or `0-3,6,256-300` without the 256-CPU affinity cap.
+#[cfg(any(test, target_os = "linux"))]
+fn parse_host_cpu_list(text: &str) -> Option<Vec<u16>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut cpus = std::collections::BTreeSet::new();
+    for item in trimmed.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            return None;
+        }
+        if let Some((start, end)) = item.split_once('-') {
+            let start: u16 = start.trim().parse().ok()?;
+            let end: u16 = end.trim().parse().ok()?;
+            if start > end {
+                return None;
+            }
+            for cpu in start..=end {
+                cpus.insert(cpu);
+            }
+        } else {
+            let cpu: u16 = item.parse().ok()?;
+            cpus.insert(cpu);
+        }
+    }
+    (!cpus.is_empty()).then(|| cpus.into_iter().collect())
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn online_cpus_from(root: &Path) -> Option<Vec<u16>> {
+    fs::read_to_string(root.join("sys/devices/system/cpu/online")).ok().and_then(|text| parse_host_cpu_list(&text))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn parse_cpus_allowed_list(status: &str) -> Option<Vec<u16>> {
+    status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).and_then(parse_host_cpu_list)
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn allowed_cpus_from(root: &Path) -> Option<Vec<u16>> {
+    fs::read_to_string(root.join("proc/self/status")).ok().and_then(|text| parse_cpus_allowed_list(&text))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn check_affinity_against(affinity: &[u16], online: &[u16]) -> Result<(), String> {
+    if let Some(&missing) = affinity.iter().find(|cpu| !online.contains(cpu)) {
+        return Err(format!(
+            "Host CPU {missing} is not online on this computer (online CPUs: {}). Update Host CPU affinity in Settings → System.",
+            boxcraft_model::format_cpu_affinity(online)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn check_affinity_allowed(affinity: &[u16], allowed: &[u16]) -> Result<(), String> {
+    if let Some(&blocked) = affinity.iter().find(|cpu| !allowed.contains(cpu)) {
+        return Err(format!(
+            "Host CPU {blocked} is outside this process's allowed CPU set (allowed CPUs: {}). Update Host CPU affinity in Settings → System.",
+            boxcraft_model::format_cpu_affinity(allowed)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn check_cpu_placement_with(cfg: &Definition, root: &Path, has_bin: impl Fn(&str) -> bool) -> Result<(), String> {
+    #[cfg(any(test, target_os = "linux"))]
+    if cfg!(target_os = "linux") && !cfg.cpu_affinity.is_empty() {
+        if let Some(online) = online_cpus_from(root) {
+            check_affinity_against(&cfg.cpu_affinity, &online)?;
+        }
+        if let Some(allowed) = allowed_cpus_from(root) {
+            check_affinity_allowed(&cfg.cpu_affinity, &allowed)?;
+        }
+        if !has_bin("taskset") {
+            return Err(
+                "Host CPU affinity requires `taskset` (util-linux), which was not found on this host. Install util-linux or clear Host CPU affinity."
+                    .into(),
+            );
+        }
+    }
+    #[cfg(not(any(test, target_os = "linux")))]
+    let _ = root;
+    if !cfg.cpu_priority.is_normal() && !has_bin("nice") {
+        return Err(
+            "CPU scheduling priority requires `nice`, which was not found on this host. Set CPU scheduling priority to Normal."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Check host support for saved CPU affinity and scheduling priority before starting QEMU.
+pub fn check_cpu_placement(cfg: &Definition) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        check_cpu_placement_with(cfg, Path::new("/"), |name| find_system_binary(name).is_some())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = cfg;
+        Ok(())
+    }
+}
+
+/// Wrap `cmd` with unprivileged `nice` and/or `taskset` before `exec`, preserving working directory and env.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn build_cpu_placement_command(
+    cmd: Command,
+    nice_bin: Option<&Path>,
+    taskset_bin: Option<&Path>,
+    priority: boxcraft_model::CpuPriority,
+    affinity: &[u16],
+) -> Command {
+    let want_nice = priority.nice_increment().zip(nice_bin);
+    let want_taskset = (!affinity.is_empty()).then_some(taskset_bin).flatten();
+    if want_nice.is_none() && want_taskset.is_none() {
+        return cmd;
+    }
+    let mut wrapped = match (want_nice, want_taskset) {
+        (Some((inc, nice)), Some(taskset)) => {
+            let mut outer = Command::new(nice);
+            outer
+                .args(["-n", &inc.to_string()])
+                .arg(taskset)
+                .args(["-c", &boxcraft_model::format_cpu_affinity(affinity)])
+                .arg(cmd.get_program())
+                .args(cmd.get_args());
+            outer
+        }
+        (Some((inc, nice)), None) => {
+            let mut outer = Command::new(nice);
+            outer.args(["-n", &inc.to_string()]).arg(cmd.get_program()).args(cmd.get_args());
+            outer
+        }
+        (None, Some(taskset)) => {
+            let mut outer = Command::new(taskset);
+            outer
+                .args(["-c", &boxcraft_model::format_cpu_affinity(affinity)])
+                .arg(cmd.get_program())
+                .args(cmd.get_args());
+            outer
+        }
+        (None, None) => return cmd,
+    };
+    if let Some(dir) = cmd.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => {
+                wrapped.env(key, value);
+            }
+            None => {
+                wrapped.env_remove(key);
+            }
+        }
+    }
+    wrapped
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wrap_cpu_placement(cmd: Command, cfg: &Definition) -> Result<Command, String> {
+    let nice_bin = if !cfg.cpu_priority.is_normal() {
+        Some(find_system_binary("nice").ok_or_else(|| {
+            "CPU scheduling priority requires `nice`, which was not found on this host. Set CPU scheduling priority to Normal."
+                .to_owned()
+        })?)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let taskset_bin = if !cfg.cpu_affinity.is_empty() {
+        Some(find_system_binary("taskset").ok_or_else(|| {
+            "Host CPU affinity requires `taskset` (util-linux), which was not found on this host. Install util-linux or clear Host CPU affinity."
+                .to_owned()
+        })?)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let taskset_bin: Option<PathBuf> = None;
+    Ok(build_cpu_placement_command(
+        cmd,
+        nice_bin.as_deref(),
+        taskset_bin.as_deref(),
+        cfg.cpu_priority,
+        if cfg!(target_os = "linux") { &cfg.cpu_affinity } else { &[] },
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn cpu_placement_checks_online_cpus_and_wraps_commands_without_losing_env_or_cwd() {
+    use boxcraft_model::CpuPriority;
+
+    assert_eq!(parse_host_cpu_list("0-3,6\n"), Some(vec![0, 1, 2, 3, 6]));
+    assert_eq!(parse_host_cpu_list("0-511\n").unwrap().len(), 512);
+    assert_eq!(parse_host_cpu_list(""), None);
+    assert_eq!(parse_host_cpu_list("5-2"), None);
+    assert_eq!(parse_cpus_allowed_list("Name:\tboxcraft\nCpus_allowed_list:\t0-1,4\n"), Some(vec![0, 1, 4]));
+
+    let sysroot = tempfile::tempdir().unwrap();
+    let cpu_dir = sysroot.path().join("sys/devices/system/cpu");
+    fs::create_dir_all(&cpu_dir).unwrap();
+    fs::write(cpu_dir.join("online"), "0-3,6,256-300\n").unwrap();
+    let proc_dir = sysroot.path().join("proc/self");
+    fs::create_dir_all(&proc_dir).unwrap();
+    fs::write(proc_dir.join("status"), "Name:\tboxcraft\nCpus_allowed_list:\t0-2,300\n").unwrap();
+
+    let online = online_cpus_from(sysroot.path()).unwrap();
+    assert!(online.contains(&300));
+    assert_eq!(allowed_cpus_from(sysroot.path()), Some(vec![0, 1, 2, 300]));
+    assert!(check_affinity_against(&[0, 300], &online).is_ok());
+    let err = check_affinity_against(&[0, 7], &[0, 1, 2, 3]).unwrap_err();
+    assert!(err.contains("Host CPU 7") && err.contains("0-3"), "{err}");
+    let cpuset_err = check_affinity_allowed(&[0, 3], &[0, 1, 2, 300]).unwrap_err();
+    assert!(cpuset_err.contains("Host CPU 3") && cpuset_err.contains("allowed CPU set"), "{cpuset_err}");
+
+    assert!(unsupported_priority(false, false, CpuPriority::Low).is_some());
+    assert!(unsupported_priority(true, false, CpuPriority::Idle).is_none());
+    assert!(unsupported_priority(false, true, CpuPriority::Low).is_none());
+
+    let mut base = Command::new("/usr/bin/qemu-system-x86_64");
+    base.args(["-smp", "2"]).current_dir("/tmp").env("BOXCRAFT_TEST", "1").env_remove("BOXCRAFT_REMOVED");
+    let wrapped = build_cpu_placement_command(
+        base,
+        Some(Path::new("/usr/bin/nice")),
+        Some(Path::new("/usr/bin/taskset")),
+        CpuPriority::Low,
+        &[0, 1],
+    );
+    assert_eq!(wrapped.get_program(), "/usr/bin/nice");
+    let args: Vec<_> = wrapped.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(args, ["-n", "10", "/usr/bin/taskset", "-c", "0-1", "/usr/bin/qemu-system-x86_64", "-smp", "2"]);
+    assert_eq!(wrapped.get_current_dir(), Some(Path::new("/tmp")));
+    assert!(wrapped.get_envs().any(|(k, v)| k == "BOXCRAFT_TEST" && v == Some(std::ffi::OsStr::new("1"))));
+    assert!(wrapped.get_envs().any(|(k, v)| k == "BOXCRAFT_REMOVED" && v.is_none()));
+
+    // Nice-only and taskset-only wrapper arms.
+    let nice_only = build_cpu_placement_command(
+        Command::new("/usr/bin/qemu-system-x86_64"),
+        Some(Path::new("/usr/bin/nice")),
+        None,
+        CpuPriority::Idle,
+        &[],
+    );
+    assert_eq!(nice_only.get_program(), "/usr/bin/nice");
+    let nice_args: Vec<_> = nice_only.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(nice_args, ["-n", "19", "/usr/bin/qemu-system-x86_64"]);
+
+    let pin_only = build_cpu_placement_command(
+        Command::new("/usr/bin/qemu-system-x86_64"),
+        None,
+        Some(Path::new("/usr/bin/taskset")),
+        CpuPriority::Normal,
+        &[0, 2],
+    );
+    assert_eq!(pin_only.get_program(), "/usr/bin/taskset");
+    let pin_args: Vec<_> = pin_only.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(pin_args, ["-c", "0,2", "/usr/bin/qemu-system-x86_64"]);
+
+    let mut plain = Command::new("/usr/bin/qemu-system-x86_64");
+    plain.arg("-smp").arg("2");
+    let unchanged = build_cpu_placement_command(plain, None, None, CpuPriority::Normal, &[]);
+    assert_eq!(unchanged.get_program(), "/usr/bin/qemu-system-x86_64");
+
+    // Empty sysroot does not fabricate fake CPU IDs from cpu_count().
+    let empty_root = tempfile::tempdir().unwrap();
+    assert_eq!(online_cpus_from(empty_root.path()), None);
+    assert_eq!(allowed_cpus_from(empty_root.path()), None);
+
+    // Synthetic placement preflight checks (independent of test-host CPU count).
+    assert!(check_cpu_placement(&Definition::default()).is_ok());
+    let low_only = Definition { cpu_priority: CpuPriority::Low, ..Default::default() };
+    assert!(check_cpu_placement_with(&low_only, sysroot.path(), |_| false).unwrap_err().contains("`nice`"));
+    assert!(check_cpu_placement_with(&low_only, sysroot.path(), |b| b == "nice").is_ok());
+    #[cfg(target_os = "linux")]
+    {
+        assert!(find_system_binary("no-such-boxcraft-binary-xyz").is_none());
+        let offline = Definition { cpu_affinity: vec![7], ..Default::default() };
+        assert!(check_cpu_placement_with(&offline, sysroot.path(), |_| true).unwrap_err().contains("Host CPU 7"));
+        let outside_cpuset = Definition { cpu_affinity: vec![3], ..Default::default() };
+        assert!(
+            check_cpu_placement_with(&outside_cpuset, sysroot.path(), |_| true)
+                .unwrap_err()
+                .contains("allowed CPU set")
+        );
+        let valid_high = Definition { cpu_affinity: vec![300], ..Default::default() };
+        assert!(check_cpu_placement_with(&valid_high, sysroot.path(), |_| false).unwrap_err().contains("`taskset`"));
+        assert!(check_cpu_placement_with(&valid_high, sysroot.path(), |b| b == "taskset").is_ok());
+        let good_pin = Definition { cpu_priority: CpuPriority::Low, cpu_affinity: vec![0], ..Default::default() };
+        if find_system_binary("nice").is_some() && find_system_binary("taskset").is_some() {
+            let wrapped = wrap_cpu_placement(Command::new("/usr/bin/qemu-system-x86_64"), &good_pin).unwrap();
+            assert!(wrapped.get_program().to_string_lossy().ends_with("nice"));
+        }
+        let plain_wrapped =
+            wrap_cpu_placement(Command::new("/usr/bin/qemu-system-x86_64"), &Definition::default()).unwrap();
+        assert_eq!(plain_wrapped.get_program(), "/usr/bin/qemu-system-x86_64");
+    }
+}
+
 /// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
 /// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
 /// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
@@ -2437,12 +3266,16 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
     if cfg!(target_os = "linux") {
         return refused;
     }
-    // Sound has no checked backend on Windows QEMU yet.
+    // Sound and CPU scheduling priority have no checked backend on Windows QEMU yet.
     if let Some(entry) = unsupported_sound(false, cfg!(target_os = "macos"), cfg.sound) {
+        refused.push(entry);
+    }
+    if let Some(entry) = unsupported_priority(false, cfg!(target_os = "macos"), cfg.cpu_priority) {
         refused.push(entry);
     }
     let linux_only = [
         (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
+        (!cfg.cpu_affinity.is_empty(), "cpu_affinity", "Host CPU affinity"),
         // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
         (!cfg.clipboard.is_off() && !cfg!(target_os = "macos"), "clipboard", "Clipboard sharing"),
         (cfg.balloon, "balloon", "The memory balloon"),
@@ -2647,10 +3480,12 @@ pub enum LinuxOnly {
     NetworkDelay,
     Sound,
     SecureBoot,
+    CpuAffinity,
+    CpuPriority,
 }
 
 impl LinuxOnly {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::SecondMonitor,
         Self::Tpm,
         Self::Clipboard,
@@ -2661,6 +3496,8 @@ impl LinuxOnly {
         Self::NetworkDelay,
         Self::Sound,
         Self::SecureBoot,
+        Self::CpuAffinity,
+        Self::CpuPriority,
     ];
 
     /// Its name at the start of a refusal.
@@ -2676,6 +3513,8 @@ impl LinuxOnly {
             Self::NetworkDelay => "A network delay",
             Self::Sound => "Sound",
             Self::SecureBoot => "Secure Boot",
+            Self::CpuAffinity => "Host CPU affinity",
+            Self::CpuPriority => "CPU scheduling priority",
         }
     }
 
@@ -2692,6 +3531,8 @@ impl LinuxOnly {
             Self::NetworkDelay => "config.network_delay_ms",
             Self::Sound => "config.sound",
             Self::SecureBoot => "config.secure_boot",
+            Self::CpuAffinity => "config.cpu_affinity",
+            Self::CpuPriority => "config.cpu_priority",
         }
     }
 
@@ -2732,6 +3573,10 @@ impl LinuxOnly {
             Self::InternalNetwork => asking.network = Network::Internal,
             Self::NetworkDelay if asking.network_delay_ms == 0 => asking.network_delay_ms = 20,
             Self::Sound => asking.sound = true,
+            Self::CpuAffinity if asking.cpu_affinity.is_empty() => asking.cpu_affinity = vec![0],
+            Self::CpuPriority if asking.cpu_priority.is_normal() => {
+                asking.cpu_priority = boxcraft_model::CpuPriority::Low;
+            }
             _ => {}
         }
         asking
@@ -2750,6 +3595,8 @@ impl LinuxOnly {
             Self::NetworkDelay => cfg.network_delay_ms > 0,
             Self::Sound => cfg.sound,
             Self::SecureBoot => !cfg.secure_boot.is_off(),
+            Self::CpuAffinity => !cfg.cpu_affinity.is_empty(),
+            Self::CpuPriority => !cfg.cpu_priority.is_normal(),
         }
     }
 }
@@ -3180,10 +4027,12 @@ fn launch(
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     crate::vnc_probe::require(cmd.get_program())?;
     #[cfg(target_os = "linux")]
-    let mut cmd = match managed_fs_policy(&plan, &run, &cmd) {
+    let cmd = match managed_fs_policy(&plan, &run, &cmd) {
         Some(policy) => crate::sandbox::wrap_command(cmd, &policy, Some(plan.dir))?,
         None => cmd,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut cmd = if !run.guided { wrap_cpu_placement(cmd, cfg)? } else { cmd };
     let _guard = register(&run)?;
     let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {

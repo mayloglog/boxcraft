@@ -1923,24 +1923,43 @@ impl Desktop {
                 general.extend(started.as_deref().map(|time| (boxcraft_i18n::tr("Last started"), time)));
                 group(ui, boxcraft_i18n::tr("General"), "cube", &general);
                 let (memory, mut cpus) = (format!("{} MiB", cfg.memory_mib), cfg.cpus.to_string());
-                let sockets = cfg.processor.sockets;
+                let (sockets, threads) = (cfg.processor.sockets, cfg.processor.threads);
                 let cpu = boxcraft_i18n::tf!(
                     "{}, virtualization {}",
                     "{}，虚拟化{}",
                     boxcraft_i18n::tr(cfg.processor.model.label()),
                     if cfg.processor.exposes_virtualization(super::NESTED.is_ok()) { boxcraft_i18n::tr("exposed") } else { boxcraft_i18n::tr("hidden") }
                 );
-                if super::PERSISTENT_HOST && sockets > 1 {
-                    cpus = boxcraft_i18n::tf!("{cpus} ({sockets} sockets × {} cores)", "{cpus}（{sockets} 插槽 × {} 核心）", cfg.cpus / sockets);
+                if super::PERSISTENT_HOST && (sockets > 1 || threads > 1) {
+                    let per = sockets.saturating_mul(threads).max(1);
+                    let cores = cfg.cpus / per;
+                    cpus = if threads > 1 {
+                        boxcraft_i18n::tf!(
+                            "{cpus} ({sockets} sockets × {cores} cores × {threads} threads)",
+                            "{cpus}（{sockets} 插槽 × {cores} 核心 × {threads} 线程）"
+                        )
+                    } else {
+                        boxcraft_i18n::tf!(
+                            "{cpus} ({sockets} sockets × {cores} cores)",
+                            "{cpus}（{sockets} 插槽 × {cores} 核心）"
+                        )
+                    };
                 }
                 let vram_label = cfg.vram_mib.map(|mib| {
                     if mib >= 1024 { format!("{} GiB ({mib} MiB)", mib / 1024) } else { format!("{mib} MiB") }
                 });
+                let affinity_label = boxcraft_engine::format_cpu_affinity(&cfg.cpu_affinity);
                 let mut system = vec![
                     (boxcraft_i18n::tr("Memory"), memory.as_str()),
                     (boxcraft_i18n::tr("Processors"), &cpus),
                     (boxcraft_i18n::tr("Firmware"), fw),
                 ];
+                if !cfg.cpu_priority.is_normal() {
+                    system.push((boxcraft_i18n::tr("CPU priority"), boxcraft_i18n::tr(cfg.cpu_priority.label())));
+                }
+                if !affinity_label.is_empty() {
+                    system.push((boxcraft_i18n::tr("CPU affinity"), affinity_label.as_str()));
+                }
                 if macos {
                     system.push((boxcraft_i18n::tr("Engine"), boxcraft_engine::DiskEngine::Apple.label()));
                 } else if boxcraft_engine::emulates(&cfg) {

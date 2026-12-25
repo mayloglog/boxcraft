@@ -339,7 +339,7 @@ impl LibraryTools {
                 let log = open()?.serial_log(id)?;
                 json!({"id":id, "lines":log.lines().collect::<Vec<_>>()})
             }
-            "guest_info" | "guest_exec" | "send_file" | "fetch_file" if !self.allow_guest_agent() => {
+            "guest_info" | "guest_exec" | "send_file" | "fetch_file" | "fetch_dir" if !self.allow_guest_agent() => {
                 return Err("The guest agent is disabled".into());
             }
             "guest_info" => json!(open()?.guest_info(id()?)?),
@@ -368,6 +368,13 @@ impl LibraryTools {
                 let destination = file("file", Access::Write)?;
                 let guest_path = args["guest_path"].as_str().ok_or("Missing guest_path")?;
                 json!({"bytes":open()?.fetch_file(id, guest_path, &destination)?, "file":destination})
+            }
+            "fetch_dir" => {
+                let id = id()?;
+                let destination = file("directory", Access::Write)?;
+                let guest_path = args["guest_path"].as_str().ok_or("Missing guest_path")?;
+                let fetched = open()?.fetch_dir(id, guest_path, &destination)?;
+                json!({"files":fetched.files, "directories":fetched.directories, "bytes":fetched.bytes, "directory":destination})
             }
             "send_key" | "type_text" | "serial_send" | "click" | "drag" | "scroll" if !self.allow_input() => {
                 return Err("Guest input is disabled".into());
