@@ -1084,6 +1084,78 @@ fn cli_exports_inspects_and_imports_portable_archive_with_branched_snapshots_and
     assert_eq!(json(&dst_lib, &["list"]).as_array().unwrap().len(), 1);
 }
 
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn cli_exports_and_imports_archive_when_data_disk_was_added_after_earlier_snapshot() {
+    let required = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+    if !Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(!required, "Linux CI must install qemu-utils");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src_lib = dir.path().join("src.json");
+    let dst_lib = dir.path().join("dst.json");
+    let run = |lib: &std::path::Path, args: &[&str]| boxcraft().arg("--library").arg(lib).args(args).output().unwrap();
+    let json = |lib: &std::path::Path, args: &[&str]| -> Value {
+        let out = run(lib, args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // Case 1 (`snapshot-disk`): snapshot s1 before adding a data disk, then export and import.
+    let c1 = json(
+        &src_lib,
+        &["create", "SnapThenDisk", "--architecture", "x86_64", "--firmware", "bios", "--disk-gib", "1"],
+    );
+    let id1 = c1["id"].as_str().unwrap().to_owned();
+    let _ = json(&src_lib, &["disk", &id1, "--engine", "qemu"]);
+    let _ = json(&src_lib, &["snapshot", &id1, "create", "s1"]);
+    let _ = json(&src_lib, &["data-disk", &id1, "--add", "1"]);
+
+    let archive1 = dir.path().join("snap-disk.boxcraft");
+    let _ = json(&src_lib, &["export-archive", &id1, archive1.to_str().unwrap()]);
+    let imp1 = json(&dst_lib, &["import-archive", archive1.to_str().unwrap(), "--trust-source"]);
+    let dst_id1 = imp1["id"].as_str().unwrap().to_owned();
+    assert_eq!(imp1["machine"]["data_disks"].as_array().unwrap().len(), 1);
+    let list1 = json(&dst_lib, &["snapshot", &dst_id1, "list"]);
+    assert_eq!(list1["tree"].as_array().unwrap().len(), 1);
+    let bad_restore1 = run(&dst_lib, &["snapshot", &dst_id1, "restore", "s1", "--confirm"]);
+    assert!(!bad_restore1.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_restore1.stderr).contains("data disk"),
+        "{}",
+        String::from_utf8_lossy(&bad_restore1.stderr)
+    );
+
+    // Case 2 (`snapshot-disk-snapshot`): s1, add data disk, edit RAM, s2, then export and import.
+    let _ = json(&src_lib, &["edit", &id1, "--memory-mib", "768"]);
+    let _ = json(&src_lib, &["snapshot", &id1, "create", "s2"]);
+    let archive2 = dir.path().join("snap-disk-snap.boxcraft");
+    let _ = json(&src_lib, &["export-archive", &id1, archive2.to_str().unwrap()]);
+    let imp2 =
+        json(&dst_lib, &["import-archive", archive2.to_str().unwrap(), "--trust-source", "--name", "SnapDiskSnap"]);
+    let dst_id2 = imp2["id"].as_str().unwrap().to_owned();
+    assert_eq!(imp2["machine"]["data_disks"].as_array().unwrap().len(), 1);
+    let list2 = json(&dst_lib, &["snapshot", &dst_id2, "list"]);
+    let names2: Vec<&str> = list2["tree"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect();
+    assert_eq!(names2, vec!["s1", "s2"]);
+
+    // s2 covered the data disk so restoring s2 succeeds; s1 predates the data disk so restoring s1 refuses.
+    let _ = json(&dst_lib, &["edit", &dst_id2, "--memory-mib", "1024"]);
+    let _ = json(&dst_lib, &["snapshot", &dst_id2, "restore", "s2", "--confirm"]);
+    let after_s2 = json(&dst_lib, &["list"]);
+    let restored = after_s2.as_array().unwrap().iter().find(|m| m["id"] == dst_id2).unwrap();
+    assert_eq!(restored["config"]["memory_mib"], 768);
+
+    let bad_restore2 = run(&dst_lib, &["snapshot", &dst_id2, "restore", "s1", "--confirm"]);
+    assert!(!bad_restore2.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_restore2.stderr).contains("data disk"),
+        "{}",
+        String::from_utf8_lossy(&bad_restore2.stderr)
+    );
+}
+
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),

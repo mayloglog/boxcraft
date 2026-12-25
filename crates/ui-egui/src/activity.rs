@@ -5,6 +5,7 @@ use std::{collections::VecDeque, sync::mpsc, time::Instant};
 
 const INTERVAL: Duration = Duration::from_secs(3);
 const CPU_INTERVALS: usize = 10;
+const MEMORY_SAMPLES: usize = 10;
 
 pub(super) type Guest = Result<GuestInfo, String>;
 
@@ -22,6 +23,7 @@ pub(super) struct Meter {
     guest: Option<Guest>,
     cpu: CpuHistory,
     disk: DiskHistory,
+    memory: MemoryHistory,
 }
 
 impl Meter {
@@ -70,6 +72,10 @@ impl Meter {
         self.disk.rates()
     }
 
+    pub fn memory(&self) -> &VecDeque<u64> {
+        &self.memory.available
+    }
+
     fn receive(&mut self) {
         while let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -86,6 +92,7 @@ impl Meter {
                         })
                     }));
                     self.disk.sample(time, running);
+                    self.memory.observe(running);
                     if sample.as_ref().is_none_or(|sample| sample.state != "running") {
                         self.guest = None;
                     }
@@ -131,6 +138,30 @@ impl CpuHistory {
     }
 }
 
+#[derive(Default)]
+struct MemoryHistory {
+    session: Option<MachineId>,
+    available: VecDeque<u64>,
+}
+
+impl MemoryHistory {
+    fn observe(&mut self, running: Option<&Activity>) {
+        // The balloon is offered on QEMU disk guests. Use the same process identity as disk history,
+        // rather than the VM's ID, which survives a restart.
+        let reading = running.and_then(|sample| Some((sample.disk_session?, sample.guest_available_bytes?)));
+        if self.session != reading.map(|(session, _)| session) || reading.is_none() {
+            self.available.clear();
+        }
+        self.session = reading.map(|(session, _)| session);
+        if let Some((_, available)) = reading {
+            if self.available.len() == MEMORY_SAMPLES {
+                self.available.pop_front();
+            }
+            self.available.push_back(available);
+        }
+    }
+}
+
 pub(super) fn bytes(value: u64) -> String {
     if value < 1024 {
         return format!("{value} B");
@@ -145,7 +176,13 @@ pub(super) fn bytes(value: u64) -> String {
     format!("{:.1} TiB", amount / 1024.)
 }
 
-pub(super) fn show(ui: &mut Ui, sample: &Activity, cpu: &VecDeque<u8>, disk: &VecDeque<DiskRate>) {
+pub(super) fn show(
+    ui: &mut Ui,
+    sample: &Activity,
+    cpu: &VecDeque<u8>,
+    disk: &VecDeque<DiskRate>,
+    memory: &VecDeque<u64>,
+) {
     if let Some(current) = cpu.back() {
         section(ui, boxcraft_i18n::tr("Guest CPU activity"));
         Text::new(boxcraft_i18n::tf!("{}% of virtual CPU capacity", "虚拟 CPU 容量的 {}%", current)).show(ui);
@@ -181,13 +218,33 @@ pub(super) fn show(ui: &mut Ui, sample: &Activity, cpu: &VecDeque<u8>, disk: &Ve
     if let Some(guest) = guest_memory(sample) {
         section(ui, boxcraft_i18n::tr("Guest memory"));
         Text::new(guest).show(ui);
+        memory_series(ui, memory, sample.memory_bytes);
     }
 }
 
-fn disk_series(ui: &mut Ui, direction: &'static str, samples: impl Iterator<Item = u64>, peak: u64) {
+fn memory_series(ui: &mut Ui, samples: &VecDeque<u64>, configured: u64) {
+    if samples.len() < 2 {
+        return;
+    }
+    let peak = samples.iter().copied().max().unwrap_or(0).max(configured).max(1);
+    caption(ui, &boxcraft_i18n::tf!("Available in guest, 0 to {}", "来宾可用，0 至 {}", bytes(peak)));
+    graph(
+        ui,
+        samples.iter().map(|&available| available as f32 / peak as f32),
+        samples.len(),
+        &boxcraft_i18n::tf!("Available guest memory history, from 0 to {}", "来宾可用内存历史，从 0 至 {}", bytes(peak)),
+    );
+    let values = samples.iter().map(|&available| bytes(available)).collect::<Vec<_>>().join(" · ");
+    caption(
+        ui,
+        &boxcraft_i18n::tf!("Available memory samples, oldest first: {values}", "可用内存采样，按时间从早到晚：{values}"),
+    );
+}
+
+fn disk_series(ui: &mut Ui, direction: &str, samples: impl Iterator<Item = u64>, peak: u64) {
     let samples: Vec<_> = samples.collect();
     let Some(current) = samples.last() else { return };
-    let label = boxcraft_i18n::tr(direction);
+    let label = boxcraft_i18n::tr_str(direction);
     Text::new(boxcraft_i18n::tf!("{label}: {}/s", "{label}：{}/s", bytes(*current))).show(ui);
     if samples.len() > 1 {
         graph(
@@ -352,4 +409,51 @@ mod tests {
         assert!(tx.send(Sample::Activity(Instant::now(), None)).is_err());
         assert!(meter.last.is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn guest_memory_history_uses_only_available_readings_from_the_current_running_session() {
+    let session = MachineId::new_v4();
+    let mut sample = Activity {
+        state: "running".into(),
+        cpus: 2,
+        vcpu_time_ns: None,
+        vcpu_session: None,
+        disk_session: Some(session),
+        memory_bytes: 2 << 30,
+        host_rss_bytes: Some(512 << 20),
+        balloon_bytes: Some(1 << 30),
+        guest_available_bytes: None,
+        nat: true,
+        optical_media: false,
+        read_bytes: 0,
+        written_bytes: 0,
+        remote_display: None,
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut meter = Meter { pending: Some(rx), ..Default::default() };
+    let mut deliver = |sample: &Activity| {
+        tx.send(Sample::Activity(Instant::now(), Some(sample.clone()))).unwrap();
+        meter.receive();
+        meter.memory().iter().copied().collect::<Vec<_>>()
+    };
+
+    assert!(deliver(&sample).is_empty(), "host RSS and balloon target are not available guest RAM");
+    for value in 0..(MEMORY_SAMPLES as u64 + 3) {
+        sample.guest_available_bytes = Some(value << 20);
+        assert_eq!(deliver(&sample).last(), Some(&(value << 20)));
+    }
+    assert_eq!(deliver(&sample).len(), MEMORY_SAMPLES);
+    sample.guest_available_bytes = None;
+    assert!(deliver(&sample).is_empty(), "do not connect samples across a missing reading");
+    sample.guest_available_bytes = Some(0);
+    assert_eq!(deliver(&sample), [0], "an actual zero reading is valid");
+    sample.state = "paused".into();
+    assert!(deliver(&sample).is_empty());
+    sample.state = "running".into();
+    assert_eq!(deliver(&sample), [0]);
+    sample.disk_session = Some(MachineId::new_v4());
+    sample.guest_available_bytes = Some(610 << 20);
+    assert_eq!(deliver(&sample), [610 << 20]);
 }

@@ -240,7 +240,7 @@ enum Command {
     /// Grow a powered-off QEMU disk to a larger capacity. Never shrinks. Delete its snapshots first.
     Resize { id: MachineId, gib: u32 },
     /// List a machine's data disks. Add an empty one of a size in GiB, or delete one for good,
-    /// while the machine is powered off (Linux x86-64, or a QEMU disk on an Apple silicon Mac). Offline snapshots cover data disks; clones do not.
+    /// while the machine is powered off (Linux x86-64, or a QEMU disk on an Apple silicon Mac). Offline snapshots and clones cover attached data disks; appliance exports do not.
     DataDisk {
         id: MachineId,
         #[arg(long, value_name = "GIB")]

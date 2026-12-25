@@ -244,7 +244,7 @@ pub struct KeptDisk {
 
 impl KeptDisk {
     fn new(id: MachineId, path: PathBuf, engine: Option<storage::Engine>, partly_deleted: bool) -> Self {
-        let saved = kept_definition(&path, id);
+        let saved = kept_definition(&path, id).ok().flatten();
         let config = saved.as_ref().map(|machine| &machine.config);
         Self {
             id,
@@ -327,13 +327,70 @@ fn drop_partial(dir: &Path) {
     }
 }
 
-/// The definition saved in this machine folder, if there is a readable one for this ID.
-fn kept_definition(dir: &Path, id: MachineId) -> Option<super::Machine> {
+/// The definition saved in this machine folder, if one exists.
+///
+/// Returns `Ok(None)` only when `definition.json` is absent (as in folders kept by older builds).
+/// An existing `definition.json` that cannot be inspected or read, is not a regular file, is
+/// oversized, uses an unsupported format version, or belongs to a different machine ID returns
+/// `Err` so `restore_kept_disk` refuses instead of discarding it.
+fn kept_definition(dir: &Path, id: MachineId) -> Result<Option<super::Machine>, String> {
     let path = dir.join(KEPT_DEFINITION);
     // A regular file of a definition's size. A link is not followed.
-    std::fs::symlink_metadata(&path).ok().filter(|meta| meta.is_file() && meta.len() <= 1 << 20)?;
-    let saved: SavedDefinition = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    (saved.version == 1 && saved.machine.id == id).then_some(saved.machine)
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(boxcraft_i18n::tf!(
+                "Could not inspect saved {KEPT_DEFINITION}: {e}",
+                "无法检查已保存的 {KEPT_DEFINITION}：{e}",
+                KEPT_DEFINITION = KEPT_DEFINITION
+            ));
+        }
+    };
+    if !meta.is_file() {
+        return Err(boxcraft_i18n::tf!(
+            "The saved {KEPT_DEFINITION} in this kept folder is not a regular file. Check the folder before restoring it.",
+            "此保留文件夹中的 {KEPT_DEFINITION} 不是普通文件。请先检查该文件夹再恢复。",
+            KEPT_DEFINITION = KEPT_DEFINITION
+        ));
+    }
+    if meta.len() > 1 << 20 {
+        return Err(boxcraft_i18n::tf!(
+            "The saved {KEPT_DEFINITION} in this kept folder is larger than expected. Check the folder before restoring it.",
+            "此保留文件夹中的 {KEPT_DEFINITION} 超出预期大小。请先检查该文件夹再恢复。",
+            KEPT_DEFINITION = KEPT_DEFINITION
+        ));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| {
+        boxcraft_i18n::tf!(
+            "Could not read saved {KEPT_DEFINITION}: {e}",
+            "无法读取已保存的 {KEPT_DEFINITION}：{e}",
+            KEPT_DEFINITION = KEPT_DEFINITION
+        )
+    })?;
+    let saved: SavedDefinition = serde_json::from_slice(&bytes).map_err(|_| {
+        boxcraft_i18n::tf!(
+            "The saved {KEPT_DEFINITION} in this kept folder could not be read. Check or remove {KEPT_DEFINITION} before restoring it.",
+            "无法读取此保留文件夹中的 {KEPT_DEFINITION}。请先检查或移除 {KEPT_DEFINITION} 再恢复。",
+            KEPT_DEFINITION = KEPT_DEFINITION
+        )
+    })?;
+    if saved.version != 1 {
+        return Err(boxcraft_i18n::tf!(
+            "The saved {KEPT_DEFINITION} in this kept folder uses format version {}, which this version of BoxCraft cannot read.",
+            "此保留文件夹中的 {KEPT_DEFINITION} 使用了格式版本 {}，当前版本的 BoxCraft 无法读取。",
+            KEPT_DEFINITION = KEPT_DEFINITION,
+            saved.version
+        ));
+    }
+    if saved.machine.id != id {
+        return Err(boxcraft_i18n::tf!(
+            "The saved {KEPT_DEFINITION} in this kept folder belongs to a different machine. Check the folder before restoring it.",
+            "此保留文件夹中的 {KEPT_DEFINITION} 属于另一台虚拟机。请先检查该文件夹再恢复。",
+            KEPT_DEFINITION = KEPT_DEFINITION
+        ));
+    }
+    Ok(Some(saved.machine))
 }
 
 fn allocated(meta: &std::fs::Metadata) -> u64 {
@@ -404,7 +461,7 @@ impl Manager {
             .find(|folder| folder.id == id && !folder.deleting)
             .ok_or_else(|| format!("No kept machine folder with ID {id} is beside this library."))?;
         let (disk, secure_boot) = storage::folder_disk(&self.path, id).map_err(|e| e.to_string())?;
-        let saved = kept_definition(&folder.path, id);
+        let saved = kept_definition(&folder.path, id)?;
         let saved_definition = saved.is_some();
         let mut notes = vec![
             "The machine is powered off and disconnected from the network. Connect it in Settings or with edit \
@@ -468,8 +525,10 @@ impl Manager {
         let mut next = self.library.clone();
         next.machines.push(machine);
         self.commit(next).map_err(|e| e.to_string())?;
-        // The library holds the definition again. A file left by a failed removal is harmless.
-        let _ = std::fs::remove_file(folder.path.join(KEPT_DEFINITION));
+        // The library holds the definition again. Only remove definition.json when one was loaded.
+        if saved_definition {
+            let _ = std::fs::remove_file(folder.path.join(KEPT_DEFINITION));
+        }
         drop_partial(&folder.path);
         Ok(restored)
     }
@@ -602,7 +661,7 @@ impl Manager {
     }
 
     /// Create an empty data disk beside the system disk of a powered-off machine.
-    /// The guest partitions and formats it. Offline snapshots cover attached data disks; clones do not.
+    /// The guest partitions and formats it. Offline snapshots and clones cover attached data disks; appliance exports do not.
     pub fn add_data_disk(&mut self, id: MachineId, gib: u32) -> Result<DataDisk, String> {
         let mut next = self.library.clone();
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Missing(id).to_string())?;
@@ -1573,6 +1632,105 @@ mod tests {
         assert!(!restored.saved_definition);
         assert_eq!(manager.get(id).unwrap().disk, before.disk);
         assert_eq!(std::fs::read(&image).unwrap(), bytes);
+    }
+
+    #[test]
+    fn kept_definition_distinguishes_absent_from_corrupt_newer_or_mismatched() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = boxcraft_model::MachineId::new_v4();
+        let other_id = boxcraft_model::MachineId::new_v4();
+        let def_path = dir.path().join(super::KEPT_DEFINITION);
+
+        // Absent file -> Ok(None) (pre-definition kept folder).
+        assert_eq!(super::kept_definition(dir.path(), id), Ok(None));
+
+        // Valid v1 definition matching ID -> Ok(Some(machine)).
+        let machine = boxcraft_model::Machine {
+            id,
+            config: Definition { name: "Lab".into(), cpus: 2, ..Default::default() },
+            disk: None,
+            forwards: Vec::new(),
+            shares: Vec::new(),
+            data_disks: Vec::new(),
+            created: Some(0),
+        };
+        super::keep_definition(dir.path(), &machine).unwrap();
+        assert_eq!(super::kept_definition(dir.path(), id).unwrap().unwrap().config.name, "Lab");
+
+        // Mismatched machine ID -> Err.
+        assert!(super::kept_definition(dir.path(), other_id).unwrap_err().contains("different machine"));
+
+        // Newer schema version -> Err naming the version.
+        let raw = std::fs::read_to_string(&def_path).unwrap();
+        let v2 = raw.replacen("\"version\":1", "\"version\":2", 1).replacen("\"version\": 1", "\"version\": 2", 1);
+        assert_ne!(v2, raw);
+        std::fs::write(&def_path, &v2).unwrap();
+        assert!(super::kept_definition(dir.path(), id).unwrap_err().contains("version 2"));
+
+        // Corrupt JSON -> Err.
+        std::fs::write(&def_path, b"{not valid json").unwrap();
+        assert!(super::kept_definition(dir.path(), id).unwrap_err().contains("could not be read"));
+
+        // Oversized file -> Err.
+        std::fs::write(&def_path, vec![b' '; (1 << 20) + 1]).unwrap();
+        assert!(super::kept_definition(dir.path(), id).unwrap_err().contains("larger than expected"));
+
+        // Non-regular entry (directory) -> Err.
+        std::fs::remove_file(&def_path).unwrap();
+        std::fs::create_dir(&def_path).unwrap();
+        assert!(super::kept_definition(dir.path(), id).unwrap_err().contains("not a regular file"));
+    }
+
+    #[cfg(qemu_host)]
+    #[test]
+    fn restore_kept_disk_refuses_unreadable_definition_and_preserves_it() {
+        use crate::MachineId;
+
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("lab.json");
+        let mut manager = Manager::open(Some(library.clone())).unwrap();
+        let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
+        let folder = boxcraft_io::storage::directory(&library, id).unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut private = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.recursive(true).create(&folder).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(folder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let spec = format!(
+            r#"{{"version":1,"machine":"{id}","disk":{{"id":"{disk}","gib":1,"architecture":"x86_64","firmware":"bios"}},"code":null}}"#
+        );
+        for (name, bytes) in [("spec.json", spec.as_bytes()), ("disk.qcow2", &[0u8; 64][..])] {
+            std::fs::write(folder.join(name), bytes).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(folder.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+
+        let def_path = folder.join(super::KEPT_DEFINITION);
+        let newer_payload = format!(
+            r#"{{"version":2,"machine":{{"id":"{id}","config":{{"name":"Future","guest":"Other","cpus":2,"memory_mib":1024,"disk_gib":1,"network":"disconnected"}},"disk":null,"created":0}}}}"#
+        );
+        for (payload, expected) in
+            [(b"{corrupt".as_slice(), "could not be read"), (newer_payload.as_bytes(), "version 2")]
+        {
+            std::fs::write(&def_path, payload).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&def_path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+
+            // Listing still works cleanly (metadata simply absent).
+            let listed = manager.kept_disks().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, id);
+            assert_eq!(listed[0].name, None);
+
+            // Restoring refuses even when a fallback name is supplied, and preserves definition.json intact.
+            let err = manager.restore_kept_disk(id, Some("Fallback".into())).unwrap_err();
+            assert!(err.contains(expected), "{err}");
+            assert!(manager.get(id).is_err());
+            assert_eq!(std::fs::read(&def_path).unwrap(), payload);
+        }
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

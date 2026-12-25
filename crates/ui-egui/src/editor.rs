@@ -1887,7 +1887,7 @@ impl Editor {
         caption(
             ui,
             boxcraft_i18n::tr(
-                "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots cover attached data disks; clones and appliance exports do not.",
+                "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots and clones cover attached data disks; appliance exports do not.",
             ),
         );
     }

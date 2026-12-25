@@ -799,6 +799,44 @@ pub(super) fn import_archive(
             return Err(Error::Appliance("Archive is missing one or more files listed in its manifest"));
         }
 
+        // Parse and validate per-snapshot metadata before checking individual data disks so
+        // snapshots taken before a data disk was added do not require that snapshot on the disk.
+        let mut parsed_meta: Vec<(String, tx::SnapshotMeta)> = Vec::with_capacity(manifest.snapshot_meta.len());
+        let mut data_disk_count_by_snap: HashMap<String, usize> = HashMap::with_capacity(manifest.snapshot_meta.len());
+        let mut source_data_ids: Vec<Option<MachineId>> = vec![None; new_data_disks.len()];
+        for entry in &manifest.snapshot_meta {
+            let extracted_meta = extract_dir.join(&entry.file.path);
+            let raw = fs::read(&extracted_meta)?;
+            fs::remove_file(&extracted_meta)?;
+            let meta: tx::SnapshotMeta = serde_json::from_slice(&raw)
+                .map_err(|err| Error::Disk(format!("Invalid snapshot metadata in archive: {err}")))?;
+            if meta.disk.gib != new_system_disk.gib
+                || meta.disk.architecture != new_system_disk.architecture
+                || meta.disk.firmware != new_system_disk.firmware
+            {
+                return Err(Error::Appliance(
+                    "Archived snapshot metadata system disk geometry disagrees with manifest",
+                ));
+            }
+            if meta.data_disks.len() > new_data_disks.len() {
+                return Err(Error::Appliance("Archived snapshot metadata disk count disagrees with manifest"));
+            }
+            for (slot, saved_disk) in meta.data_disks.iter().enumerate() {
+                if saved_disk.gib != new_data_disks[slot].gib {
+                    return Err(Error::Appliance("Archived snapshot metadata disk geometry disagrees with manifest"));
+                }
+                match source_data_ids[slot] {
+                    Some(expected_id) if expected_id != saved_disk.id => {
+                        return Err(Error::Appliance("Archived snapshot metadata disagrees on data disk identity"));
+                    }
+                    None => source_data_ids[slot] = Some(saved_disk.id),
+                    _ => {}
+                }
+            }
+            data_disk_count_by_snap.insert(entry.name.clone(), meta.data_disks.len());
+            parsed_meta.push((entry.name.clone(), meta));
+        }
+
         // Validate and place system disk and every data disk.
         let system_dst = stage.path().join(platform::IMAGE);
         fs::rename(extract_dir.join(SYSTEM_DISK_NAME), &system_dst)?;
@@ -810,7 +848,8 @@ pub(super) fn import_archive(
             let dst = data_image(stage.path(), data_disk.id);
             fs::rename(src, &dst)?;
             let identity = Disk { id: data_disk.id, gib: data_disk.gib, ..new_system_disk.clone() };
-            validate_extracted_qcow2(&dst, &identity, &manifest.snapshots)?;
+            let expected_snaps = expected_data_disk_snapshots(&manifest.snapshots, &data_disk_count_by_snap, idx);
+            validate_extracted_qcow2(&dst, &identity, &expected_snaps)?;
             os::restrict(&dst)?;
         }
 
@@ -821,22 +860,16 @@ pub(super) fn import_archive(
             os::restrict(&dst)?;
         }
 
-        // Remap per-snapshot metadata (`snapshot-meta/<hex>.json`) to new machine/disk UUIDs.
-        if !manifest.snapshot_meta.is_empty() {
+        // Remap per-snapshot metadata (`snapshot-meta/<hex>.json`) to new machine/disk UUIDs,
+        // preserving each snapshot's historical data-disk count.
+        if !parsed_meta.is_empty() {
             tx::ensure_private_subdir(stage.path(), tx::SNAPSHOT_META, true)?;
-            for entry in &manifest.snapshot_meta {
-                let extracted_meta = extract_dir.join(&entry.file.path);
-                let raw = fs::read(&extracted_meta)?;
-                fs::remove_file(&extracted_meta)?;
-                let mut meta: tx::SnapshotMeta = serde_json::from_slice(&raw)
-                    .map_err(|err| Error::Disk(format!("Invalid snapshot metadata in archive: {err}")))?;
-                if meta.data_disks.len() != new_data_disks.len() {
-                    return Err(Error::Appliance("Archived snapshot metadata disk count disagrees with manifest"));
-                }
+            for (name, mut meta) in parsed_meta {
+                let count = meta.data_disks.len();
                 meta.disk = new_system_disk.clone();
-                meta.data_disks = new_data_disks.clone();
+                meta.data_disks = new_data_disks[..count].to_vec();
                 meta.secure_boot = secure_boot;
-                let mut file = os::create_new(&tx::saved_meta_path(stage.path(), &entry.name))?;
+                let mut file = os::create_new(&tx::saved_meta_path(stage.path(), &name))?;
                 file.write_all(&serde_json::to_vec_pretty(&meta)?)?;
                 file.sync_all()?;
             }
@@ -907,6 +940,21 @@ pub(super) fn import_archive(
 
     let _ = platform::clear_pending(&dir);
     Ok((next, new_machine_id, summary))
+}
+
+/// Snapshots expected on `data-{disk_index}.qcow2`: every snapshot whose saved metadata included
+/// that disk slot, plus any snapshot lacking saved metadata (fail closed if metadata is omitted).
+#[cfg(any(test, qcow_store))]
+fn expected_data_disk_snapshots(
+    manifest_snapshots: &[String],
+    data_disk_count_by_snap: &HashMap<String, usize>,
+    disk_index: usize,
+) -> Vec<String> {
+    manifest_snapshots
+        .iter()
+        .filter(|name| data_disk_count_by_snap.get(name.as_str()).is_none_or(|&count| disk_index < count))
+        .cloned()
+        .collect()
 }
 
 #[cfg(qcow_store)]
@@ -1075,5 +1123,174 @@ mod tests {
         tpm_on.machine.tpm = true;
         let tpm_bytes = serde_json::to_vec(&tpm_on).unwrap();
         assert!(read_manifest_from(&mut Cursor::new(&make_archive(&[(MANIFEST_NAME, &tpm_bytes)]))).is_err());
+    }
+
+    #[test]
+    fn expected_data_disk_snapshots_handles_disks_added_after_earlier_snapshots_and_fails_closed() {
+        let snaps = vec!["s1".to_owned(), "s2".to_owned(), "s3".to_owned()];
+        // s1 had 0 data disks, s2 had 1 data disk, s3 had 2 data disks.
+        let counts = HashMap::from([("s1".to_owned(), 0), ("s2".to_owned(), 1), ("s3".to_owned(), 2)]);
+        assert_eq!(expected_data_disk_snapshots(&snaps, &counts, 0), vec!["s2", "s3"]);
+        assert_eq!(expected_data_disk_snapshots(&snaps, &counts, 1), vec!["s3"]);
+        assert!(expected_data_disk_snapshots(&snaps, &counts, 2).is_empty());
+
+        // snapshot-disk order (data disk added after s1, no later snapshot): disk 0 expects no snapshots.
+        let only_s1 = vec!["s1".to_owned()];
+        let counts_s1 = HashMap::from([("s1".to_owned(), 0)]);
+        assert!(expected_data_disk_snapshots(&only_s1, &counts_s1, 0).is_empty());
+
+        // Missing snapshot metadata fails closed: disk 0 still expects that snapshot.
+        let missing_s2_meta = HashMap::from([("s1".to_owned(), 0)]);
+        assert_eq!(expected_data_disk_snapshots(&snaps, &missing_s2_meta, 0), vec!["s2", "s3"]);
+    }
+
+    #[cfg(qcow_store)]
+    #[test]
+    fn import_archive_accepts_earlier_snapshot_before_data_disk_and_rejects_missing_covered_snapshot() {
+        if !std::process::Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("sys.qcow2");
+        let data = dir.path().join("data.qcow2");
+        for path in [&sys, &data] {
+            assert!(
+                std::process::Command::new("qemu-img")
+                    .args(["create", "-f", "qcow2"])
+                    .arg(path)
+                    .arg("1G")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        for (path, snap) in [(&sys, "s1"), (&sys, "s2"), (&data, "s2")] {
+            assert!(
+                std::process::Command::new("qemu-img")
+                    .args(["snapshot", "-c", snap])
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let sys_id = MachineId::new_v4();
+        let data_id = MachineId::new_v4();
+        let sys_disk = Disk { id: sys_id, gib: 1, architecture: Architecture::X86_64, firmware: Firmware::Bios };
+        let hw = boxcraft_model::SnapshotHardware::from_definition(&Definition {
+            name: "ArchiveLab".into(),
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+            ..Default::default()
+        });
+        let meta_s1 = serde_json::to_vec(&tx::SnapshotMeta {
+            version: 1,
+            disk: sys_disk.clone(),
+            data_disks: Vec::new(),
+            secure_boot: SecureBoot::Off,
+            hardware: hw.clone(),
+        })
+        .unwrap();
+        let meta_s2 = serde_json::to_vec(&tx::SnapshotMeta {
+            version: 1,
+            disk: sys_disk,
+            data_disks: vec![DataDisk { id: data_id, gib: 1 }],
+            secure_boot: SecureBoot::Off,
+            hardware: hw,
+        })
+        .unwrap();
+
+        let pack = |data_path: &Path, archive_path: &Path| {
+            let sys_bytes = fs::read(&sys).unwrap();
+            let data_bytes = fs::read(data_path).unwrap();
+            let sha = |b: &[u8]| encode_hex(&Sha256::digest(b));
+            let mut manifest = sample_manifest();
+            manifest.tpm_excluded = false;
+            manifest.machine.tpm = false;
+            manifest.machine.network = Network::Disconnected;
+            manifest.machine.clipboard = Clipboard::default();
+            manifest.machine.bridge.clear();
+            manifest.machine.render_node = None;
+            manifest.machine.remote_display = None;
+            manifest.machine.autostart = false;
+            manifest.machine.overcommit = false;
+            manifest.disks = vec![
+                ArchiveDiskEntry {
+                    role: "system".into(),
+                    index: None,
+                    gib: 1,
+                    file: ArchiveFileRef {
+                        path: SYSTEM_DISK_NAME.into(),
+                        bytes: sys_bytes.len() as u64,
+                        sha256: sha(&sys_bytes),
+                    },
+                },
+                ArchiveDiskEntry {
+                    role: "data".into(),
+                    index: Some(0),
+                    gib: 1,
+                    file: ArchiveFileRef {
+                        path: "data-0.qcow2".into(),
+                        bytes: data_bytes.len() as u64,
+                        sha256: sha(&data_bytes),
+                    },
+                },
+            ];
+            manifest.snapshots = vec!["s1".into(), "s2".into()];
+            manifest.snapshot_meta = vec![
+                ArchiveSnapshotRef {
+                    name: "s1".into(),
+                    file: ArchiveFileRef {
+                        path: "meta-000.json".into(),
+                        bytes: meta_s1.len() as u64,
+                        sha256: sha(&meta_s1),
+                    },
+                },
+                ArchiveSnapshotRef {
+                    name: "s2".into(),
+                    file: ArchiveFileRef {
+                        path: "meta-001.json".into(),
+                        bytes: meta_s2.len() as u64,
+                        sha256: sha(&meta_s2),
+                    },
+                },
+            ];
+            let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+            let bytes = make_archive(&[
+                (MANIFEST_NAME, &manifest_bytes),
+                (SYSTEM_DISK_NAME, &sys_bytes),
+                ("data-0.qcow2", &data_bytes),
+                ("meta-000.json", &meta_s1),
+                ("meta-001.json", &meta_s2),
+            ]);
+            fs::write(archive_path, bytes).unwrap();
+        };
+
+        // Valid archive (data-0 holds s2, not s1): imports cleanly.
+        let lib_path = dir.path().join("lab.json");
+        let empty = Library::default();
+        crate::save(&lib_path, &empty, &empty).unwrap();
+        let good_archive = dir.path().join("good.boxcraft");
+        pack(&data, &good_archive);
+        let (next, imported_id, _) = import_archive(&lib_path, &empty, &good_archive, None).unwrap();
+        assert_eq!(next.machines.len(), 1);
+        assert_eq!(next.machines[0].id, imported_id);
+
+        // Control: delete covered snapshot s2 from data-0.qcow2, update manifest size & SHA-256, repack.
+        // Import MUST still refuse because s2's metadata includes data-0!
+        assert!(
+            std::process::Command::new("qemu-img")
+                .args(["snapshot", "-d", "s2"])
+                .arg(&data)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let missing_snap_archive = dir.path().join("missing-s2.boxcraft");
+        pack(&data, &missing_snap_archive);
+        let err = import_archive(&lib_path, &next, &missing_snap_archive, Some("Tampered".into())).unwrap_err();
+        assert!(err.to_string().contains("snapshot list does not match manifest"), "{err}");
     }
 }

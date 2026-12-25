@@ -1,7 +1,7 @@
 use super::*;
 use crate::commands::{self, Command, Options};
 use crate::viewer::{self, Choice, View};
-use boxcraft_engine::{Control, Frame, LiveSession, Notice};
+use boxcraft_engine::{Control, Frame, LiveSession, Notice, SurfaceUpdate};
 use craft_ui::display::Elide;
 use egui::{Color32, Event as Input, Key, TextureHandle, TextureOptions, ViewportCommand};
 use std::collections::BTreeSet;
@@ -751,7 +751,7 @@ impl Running {
         // because it is the guest clipboard's current text.
         const NOTICE_LIMIT: usize = 256;
         let (events, picture) =
-            self.session.console().map_or_else(Default::default, |c| c.display_snapshot(NOTICE_LIMIT));
+            self.session.console().map_or_else(Default::default, |c| c.display_update(NOTICE_LIMIT));
         if events.len() == NOTICE_LIMIT {
             ctx.request_repaint();
         }
@@ -971,14 +971,8 @@ impl Running {
             }
             ctx.request_repaint_after(Duration::from_millis(20));
         }
-        if let Some(frame) = picture {
-            let image = egui::ColorImage::from_rgba_premultiplied([frame.width, frame.height], &frame.pixels);
-            if let Some(handle) = &mut self.texture {
-                handle.set(image, TextureOptions::LINEAR)
-            } else {
-                self.texture = Some(ctx.load_texture("guest", image, TextureOptions::LINEAR));
-            }
-            self.frame = Some(frame);
+        if let Some(update) = picture {
+            apply_surface_update(ctx, &mut self.texture, &mut self.frame, update);
         }
         if let Some(started) = self.stopping
             && started.elapsed() > Duration::from_secs(2)
@@ -1668,7 +1662,13 @@ impl Running {
                         } else {
                             keys.to_string()
                         };
-                        Text::new(description).shade(Shade::Muted).elide(Elide::End).show(ui);
+                        let mut status_line = Text::new(description).shade(Shade::Muted).elide(Elide::End);
+                        if let Some(metrics) =
+                            self.session.console().map(|console| console.metrics()).filter(|m| m.total_frames() > 0)
+                        {
+                            status_line = status_line.tooltip(metrics.summary());
+                        }
+                        status_line.show(ui);
                     }
                 });
                 // What just happened or went wrong, in the normal text colour: it is the answer to a command.
@@ -3675,4 +3675,88 @@ fn boot_keys() {
     assert_eq!(keysym(Key::F12), Some(0xffc9));
     assert_eq!(keysym(Key::A), Some(97));
     assert_eq!(keysym(Key::Enter), Some(0xff0d));
+}
+
+fn apply_surface_update(
+    ctx: &Context,
+    texture: &mut Option<TextureHandle>,
+    current: &mut Option<Frame>,
+    update: SurfaceUpdate,
+) -> bool {
+    match update {
+        SurfaceUpdate::Full(frame) => {
+            let image = egui::ColorImage::from_rgba_premultiplied([frame.width, frame.height], &frame.pixels);
+            if let Some(handle) = texture {
+                handle.set(image, TextureOptions::LINEAR);
+            } else {
+                *texture = Some(ctx.load_texture("guest", image, TextureOptions::LINEAR));
+            }
+            *current = Some(frame);
+            true
+        }
+        SurfaceUpdate::Partial(patch) => {
+            let Some(handle) = texture.as_mut() else {
+                return false;
+            };
+            if handle.size() != [patch.frame_width, patch.frame_height] {
+                return false;
+            }
+            let Some(frame) = current.as_mut() else {
+                return false;
+            };
+            if !frame.apply_patch(&patch) {
+                return false;
+            }
+            let sub = egui::ColorImage::from_rgba_premultiplied([patch.rect.width, patch.rect.height], &patch.pixels);
+            handle.set_partial([patch.rect.x, patch.rect.y], sub, TextureOptions::LINEAR);
+            true
+        }
+    }
+}
+
+#[test]
+fn surface_updates_apply_full_and_partial_dirty_rectangles_to_texture_and_screenshot_frame() {
+    use boxcraft_engine::{DirtyRect, FramePatch};
+
+    let ctx = Context::default();
+    let mut texture = None;
+    let mut frame = None;
+
+    // A partial patch before any base frame is ignored safely.
+    let early = FramePatch {
+        frame_width: 4,
+        frame_height: 4,
+        rect: DirtyRect { x: 1, y: 1, width: 2, height: 2 },
+        pixels: vec![99; 16],
+    };
+    assert!(!apply_surface_update(&ctx, &mut texture, &mut frame, SurfaceUpdate::Partial(early.clone())));
+    assert!(texture.is_none() && frame.is_none());
+
+    // Initial full frame allocates the GPU texture and records the backing screenshot frame.
+    let base = Frame { width: 4, height: 4, pixels: [10, 20, 30, 255].repeat(16) };
+    assert!(apply_surface_update(&ctx, &mut texture, &mut frame, SurfaceUpdate::Full(base)));
+    assert_eq!(texture.as_ref().unwrap().size(), [4, 4]);
+
+    // Partial patch updates only the dirty sub-rectangle via set_partial while keeping screenshots exact.
+    let patch = FramePatch {
+        frame_width: 4,
+        frame_height: 4,
+        rect: DirtyRect { x: 1, y: 2, width: 2, height: 1 },
+        pixels: vec![250, 120, 40, 255, 251, 121, 41, 255],
+    };
+    assert!(apply_surface_update(&ctx, &mut texture, &mut frame, SurfaceUpdate::Partial(patch)));
+    let stored = frame.as_ref().unwrap();
+    let p0 = (2 * 4 + 1) * 4;
+    let p1 = (2 * 4 + 2) * 4;
+    assert_eq!(&stored.pixels[p0..p0 + 4], &[250, 120, 40, 255]);
+    assert_eq!(&stored.pixels[p1..p1 + 4], &[251, 121, 41, 255]);
+    assert_eq!(&stored.pixels[0..4], &[10, 20, 30, 255]);
+
+    // A dimension-mismatched partial patch is rejected; a full resize replaces the texture cleanly.
+    let wrong_size = FramePatch { frame_width: 8, ..early };
+    assert!(!apply_surface_update(&ctx, &mut texture, &mut frame, SurfaceUpdate::Partial(wrong_size)));
+    let resized = Frame { width: 6, height: 3, pixels: [7, 8, 9, 255].repeat(18) };
+    assert!(apply_surface_update(&ctx, &mut texture, &mut frame, SurfaceUpdate::Full(resized)));
+    assert_eq!(texture.as_ref().unwrap().size(), [6, 3]);
+    assert_eq!((frame.as_ref().unwrap().width, frame.as_ref().unwrap().height), (6, 3));
 }

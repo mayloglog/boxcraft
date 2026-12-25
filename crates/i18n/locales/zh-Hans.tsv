@@ -246,7 +246,7 @@
 	An appliance needs a disk with BIOS or UEFI firmware	设备需要带有 BIOS 或 UEFI 固件的磁盘
 	An appliance needs a disk with a known architecture	设备需要带有已知架构的磁盘
 	An earlier disk creation was interrupted. Recover the existing disk to reattach it without starting the machine.	之前的磁盘创建被中断了。恢复现有磁盘以在不启动机器的情况下重新挂载它。
-	An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots cover attached data disks; clones and appliance exports do not.	空磁盘由客户机自行分区格式化，增删在关机时立即生效；删除会永久删除文件，且需先删除包含该磁盘的快照。64 位机器支持 3 个数据盘，32 位或 IDE 控制器仅 1 个；离线快照包含已附加的数据盘，克隆和设备导出不包含。
+	An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots and clones cover attached data disks; appliance exports do not.	空磁盘由客户机自行分区格式化，增删在关机时立即生效；删除会永久删除文件，且需先删除包含该磁盘的快照。64 位机器支持 3 个数据盘，32 位或 IDE 控制器仅 1 个；离线快照和克隆包含已附加的数据盘，设备导出不包含。
 	An encrypted disk cannot be cloned yet	暂不支持克隆已加密的磁盘
 	An integer between {low} and {high} is required. Closest value inserted.	需要一个介于 {low} 和 {high} 之间的整数。已插入最接近的值。
 	An opening brace needs a closing brace	需要一个闭合的大括号

@@ -1261,13 +1261,14 @@ impl Desktop {
         } else {
             self.session.as_mut().filter(|s| s.id == id && s.session.persistent() && !s.visible).map(|s| &mut s.meter)
         };
-        let (sample, agent, cpu, disk) = meter
+        let (sample, agent, cpu, disk, memory) = meter
             .map(|meter| {
                 (
                     meter.sample(ui.ctx(), &self.manager, id).cloned(),
                     meter.guest().cloned(),
                     meter.cpu().clone(),
                     meter.disk().clone(),
+                    meter.memory().clone(),
                 )
             })
             .unwrap_or_default();
@@ -1715,13 +1716,14 @@ impl Desktop {
                             choice = Some(Choice::Run(Command::Install));
                         }
                     }
-                    if snapshots && offer(ui, "Snapshots", "camera", Variant::SECONDARY, state.manage, off) {
+                    if snapshots
+                        && offer(ui, boxcraft_i18n::tr("Snapshots"), "camera", Variant::SECONDARY, state.manage, off)
+                    {
                         choice = Some(Choice::Run(Command::Snapshots));
                     }
-                    // A clone copies one disk, so a machine with data disks has no Clone button.
+                    // Clone copies the system disk and any attached data disks (not offered for Apple Virtualization disks).
                     if clone_supported(engine)
                         && attached
-                        && data_disks.is_empty()
                         && offer(ui, boxcraft_i18n::tr("Clone…"), "cube", Variant::SECONDARY, state.manage, off)
                     {
                         choice = Some(Choice::Run(Command::Clone));
@@ -2121,7 +2123,7 @@ impl Desktop {
                     ui.add_space(10.);
                     if attached && (APPLE_MANAGED_HOST || running.is_none_or(|r| r.session.has_disk())) {
                         if let Some(sample) = &sample {
-                            activity::show(ui, sample, &cpu, &disk);
+                            activity::show(ui, sample, &cpu, &disk, &memory);
                         } else {
                             section(ui, boxcraft_i18n::tr("Persistent storage"));
                             if background && BACKGROUND_HOST {
@@ -2162,7 +2164,7 @@ impl Desktop {
             if width < 570.
                 && let Some(sample) = &sample
             {
-                activity::show(ui, sample, &cpu, &disk);
+                activity::show(ui, sample, &cpu, &disk, &memory);
             }
             return;
         }
