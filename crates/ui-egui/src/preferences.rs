@@ -37,11 +37,9 @@ pub(super) struct Panel {
     category: Category,
     /// The hardware numbers as typed. A number that is refused stays here and is not saved.
     typed: [String; 3],
-    /// Why what the page holds now is not saved: a number out of range, until it is typed again.
+    /// Why what the page holds now is not saved: a number out of range or a failed disk write.
+    /// This is independent of a pending display-language choice.
     problem: String,
-    /// Whether `problem` is a failed disk write rather than a refused draft. An unsaved choice
-    /// stays visible in the combo box until it is saved or cancelled.
-    save_failed: bool,
     /// The hardware field `problem` is about, shown under that field rather than at the top of the page.
     field: Option<usize>,
     /// Why the last library choice was not taken. It stays until another change is made.
@@ -52,6 +50,9 @@ pub(super) struct Panel {
     /// A language picked by the user that has not been confirmed written. Kept after a failed
     /// save so the choice stays visible and can be retried or cancelled explicitly.
     pending_language: Option<LanguageChoice>,
+    /// Failure of that language's own write, shown with Retry/Cancel until the language is saved
+    /// or cancelled. Unrelated preference saves and validation refusals never clear it.
+    language_problem: String,
     /// Retry the pending language on this pass after the user asked for it.
     retry_language: bool,
 }
@@ -82,12 +83,12 @@ impl Panel {
             category: Category::default(),
             typed: Default::default(),
             problem: String::new(),
-            save_failed: false,
             field: None,
             refused: String::new(),
             confirm_restore: false,
             language_text: String::new(),
             pending_language: None,
+            language_problem: String::new(),
             retry_language: false,
         };
         panel.retype();
@@ -108,51 +109,70 @@ impl Panel {
         self.open = true;
         self.confirm_restore = false;
         self.problem.clear();
-        self.save_failed = false;
         self.field = None;
         self.refused.clear();
+        self.clear_language();
         self.language_text = language_label(self.store.get().ui.language).to_owned();
-        self.pending_language = None;
-        self.retry_language = false;
         self.retype();
     }
 
-    /// Discard an unsaved language choice and clear its failed-save warning.
-    fn cancel_language(&mut self) {
-        let saved = language_label(self.store.get().ui.language);
-        self.language_text = saved.to_owned();
+    /// Clear the state of a pending display-language choice, leaving other preference errors alone.
+    fn clear_language(&mut self) {
         self.pending_language = None;
+        self.language_problem.clear();
         self.retry_language = false;
-        self.problem.clear();
-        self.save_failed = false;
+    }
+
+    /// Discard an unsaved language choice and its warning, restoring the saved label.
+    fn cancel_language(&mut self) {
+        self.clear_language();
+        self.language_text = language_label(self.store.get().ui.language).to_owned();
+    }
+
+    /// Attempt to save a display language on its own path, independent of every other preference.
+    /// Returns `true` only when the value is confirmed written. A failed write keeps the choice,
+    /// its label and its own error so only Retry or Cancel can resolve it.
+    fn try_language(&mut self, language: LanguageChoice) -> bool {
+        if language == self.store.get().ui.language {
+            self.clear_language();
+            return false;
+        }
+        let mut next = self.store.get().clone();
+        next.ui.language = language;
+        match self.store.replace(next) {
+            Ok(()) => {
+                self.clear_language();
+                self.language_text = language_label(language).to_owned();
+                true
+            }
+            Err(problem) => {
+                self.pending_language = Some(language);
+                self.language_problem = problem;
+                self.language_text = language_label(language).to_owned();
+                false
+            }
+        }
     }
 
     /// Save `next` when it differs. Returns `true` only when the value is confirmed written.
     /// A refusal or a failed write is shown on the page and changes no saved preference.
     fn apply(&mut self, next: Result<Preferences, String>) -> bool {
         // Nothing is written, and no file is made, until a value differs.
-        let mut write_failed = false;
         let saved = next.and_then(|next| {
             if next == *self.store.get() {
                 return Ok(false);
             }
-            self.store.replace(next).map(|()| true).inspect_err(|_| write_failed = true)
+            self.store.replace(next).map(|()| true)
         });
         match saved {
             Ok(changed) => {
-                // An unchanged draft is not a resolution of a failed save: another category
-                // builds its draft from the saved values while a language choice stays pending.
-                if changed || self.pending_language.is_none() {
-                    self.problem.clear();
-                    self.save_failed = false;
-                }
+                self.problem.clear();
                 if changed {
                     self.refused.clear();
                 }
                 changed
             }
             Err(problem) => {
-                self.save_failed = write_failed;
                 self.problem = problem;
                 false
             }
@@ -370,22 +390,26 @@ impl Desktop {
         }
         // A refused hardware number is shown under its own field.
         let general = if self.preferences.field.is_none() { self.preferences.problem.as_str() } else { "" };
-        let mut cancel_language = false;
-        for (index, problem) in [general, self.preferences.refused.as_str()].into_iter().enumerate() {
+        for problem in [general, self.preferences.refused.as_str()] {
             if !problem.is_empty() {
-                let mut notice =
-                    Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
-                        .announce(Politeness::Assertive);
-                if index == 0 && self.preferences.save_failed && self.preferences.pending_language.is_some() {
-                    notice = notice
-                        .action(NoticeAction::new(boxcraft_i18n::tr("Retry")))
-                        .action(NoticeAction::new(boxcraft_i18n::tr("Cancel")));
-                }
-                if let Some(action) = notice.show(ui).action {
-                    match action {
-                        0 => self.preferences.retry_language = true,
-                        _ => cancel_language = true,
-                    }
+                Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
+                    .announce(Politeness::Assertive)
+                    .show(ui);
+            }
+        }
+        // A pending language has its own recovery notice so an unrelated save or validation
+        // refusal never hides its warning or attaches Retry/Cancel to the wrong edit.
+        let mut cancel_language = false;
+        if !self.preferences.language_problem.is_empty() {
+            let problem = self.preferences.language_problem.as_str();
+            let notice = Notice::new(Tone::Bad, boxcraft_i18n::tf!("Not changed. {problem}", "未更改。{problem}"))
+                .announce(Politeness::Assertive)
+                .action(NoticeAction::new(boxcraft_i18n::tr("Retry")))
+                .action(NoticeAction::new(boxcraft_i18n::tr("Cancel")));
+            if let Some(action) = notice.show(ui).action {
+                match action {
+                    0 => self.preferences.retry_language = true,
+                    _ => cancel_language = true,
                 }
             }
         }
@@ -394,6 +418,7 @@ impl Desktop {
         }
         let current = self.preferences.get().clone();
         let mut draft = current.clone();
+        let mut picked_language = None;
         let (mut back, mut restore, mut reveal, mut pick) = (false, false, false, None);
         ui.horizontal_wrapped(|ui| {
             back = action(ui, boxcraft_i18n::tr("Back"), "arrow_left_fixed", Variant::SECONDARY);
@@ -453,16 +478,12 @@ impl Desktop {
                         .id_salt(boxcraft_i18n::tr("Display language"))
                         .sizing(Sizing::Fill)
                         .show(ui);
-                        // Only a fresh user edit is handed to the draft. Keeping an unsaved
-                        // choice on screen after a failed write must not retry it every frame.
+                        // Only a fresh user edit is acted on. Keeping an unsaved choice on screen
+                        // after a failed write must not retry it every frame.
                         if !output.edit.events.is_empty() {
-                            let picked = LanguageChoice::ALL
+                            picked_language = LanguageChoice::ALL
                                 .into_iter()
                                 .find(|choice| language_label(*choice) == self.preferences.language_text);
-                            self.preferences.pending_language = picked.filter(|choice| *choice != current.ui.language);
-                            if let Some(language) = picked {
-                                draft.ui.language = language;
-                            }
                         }
                     });
                 ui.add_space(gaps(ui).section);
@@ -674,13 +695,6 @@ impl Desktop {
                 );
             }
         }
-        // A failed write is retried only when the user asks for it, from any category.
-        if self.preferences.retry_language {
-            self.preferences.retry_language = false;
-            if let Some(language) = self.preferences.pending_language {
-                draft.ui.language = language;
-            }
-        }
         // The typed numbers join the draft only when all three read as numbers, so one bad field names itself.
         let typed = self.preferences.typed.clone();
         let saved = [
@@ -707,23 +721,25 @@ impl Desktop {
         let before = self.preferences.problem.clone();
         let confirmed_save = self.preferences.apply(next);
         if confirmed_save && restore {
+            // Restoring defaults writes the saved language too, so a pending choice is resolved.
+            self.preferences.cancel_language();
             self.message = boxcraft_i18n::tr("Every preference is back at its default.").into();
         }
-        // A rejected draft or a restore must not replay a stale completed language selection
-        // on the next frame. A failed write keeps the unsaved choice visible so it can be retried;
-        // an incomplete filter text is always left alone.
-        if restore || (!self.preferences.problem.is_empty() && !self.preferences.save_failed) {
-            let saved_label = language_label(self.preferences.get().ui.language);
-            if LanguageChoice::ALL.into_iter().any(|choice| language_label(choice) == self.preferences.language_text) {
-                self.preferences.language_text = saved_label.to_owned();
-                self.preferences.pending_language = None;
-            }
-        }
-        // Only adopt a language that was confirmed written, so the UI never diverges from the file.
-        if confirmed_save && self.preferences.get().ui.language != current.ui.language {
-            self.preferences.pending_language = None;
-            boxcraft_i18n::init(self.preferences.get().ui.language.as_str());
-            self.preferences.language_text = language_label(self.preferences.get().ui.language).to_owned();
+        // Display-language writes go through their own path after the general draft. An unrelated
+        // save or a refused hardware number can neither carry nor clear a pending choice; only a
+        // fresh edit or an explicit Retry attempts the write.
+        let attempt = if confirmed_save && restore {
+            None
+        } else if self.preferences.retry_language {
+            self.preferences.retry_language = false;
+            self.preferences.pending_language
+        } else {
+            picked_language
+        };
+        if let Some(language) = attempt
+            && self.preferences.try_language(language)
+        {
+            boxcraft_i18n::init(language.as_str());
             crate::install_host(ui.ctx());
             ui.ctx().request_repaint();
         }
@@ -909,7 +925,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_unchanged_draft_does_not_clear_a_failed_language_save_and_cancel_does() {
+    fn a_failed_language_save_survives_unrelated_saves_and_refusals_until_retried_or_cancelled() {
         use std::os::unix::fs::PermissionsExt;
 
         let folder = tempfile::tempdir().unwrap();
@@ -917,25 +933,101 @@ mod tests {
         std::fs::create_dir_all(&preferences).unwrap();
         let mut panel = Panel::new(PreferenceStore::open_at(&preferences));
         let saved = panel.get().clone();
-        let mut next = saved.clone();
-        next.ui.language = LanguageChoice::ZhHans;
-        panel.language_text = language_label(LanguageChoice::ZhHans).to_owned();
-        panel.pending_language = Some(LanguageChoice::ZhHans);
         std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert!(!panel.apply(Ok(next)));
-        assert!(panel.save_failed && !panel.problem.is_empty());
+        assert!(!panel.try_language(LanguageChoice::ZhHans));
+        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
+        assert!(!panel.language_problem.is_empty());
+        assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
         assert_eq!(*panel.get(), saved);
 
-        // Another category builds an unchanged draft from the saved values; the pending choice is still unsaved.
-        assert!(!panel.apply(Ok(saved.clone())));
-        assert!(panel.save_failed && !panel.problem.is_empty());
-        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
-
-        panel.cancel_language();
-        assert!(!panel.save_failed && panel.problem.is_empty());
-        assert_eq!(panel.pending_language, None);
-        assert_eq!(panel.language_text, language_label(saved.ui.language));
+        // Storage recovers and an unrelated preference is saved: the language warning stays.
         std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut other = saved.clone();
+        other.confirmations.power_off = false;
+        assert!(panel.apply(Ok(other)));
+        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
+        assert!(!panel.language_problem.is_empty());
+        assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
+        assert!(!panel.get().confirmations.power_off);
+
+        // A refused hardware draft does not discard the pending choice either.
+        assert!(!panel.apply(Err("Type a whole number.".into())));
+        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
+        assert!(!panel.language_problem.is_empty());
+        assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
+
+        // A failed unrelated write does not merge into the language notice, and cancelling the
+        // language leaves the unrelated problem intact for its own edit.
+        assert!(!panel.apply(Err("Preferences were not saved. disk full".into())));
+        assert!(panel.problem.contains("disk full"));
+        panel.cancel_language();
+        assert_eq!(panel.pending_language, None);
+        assert!(panel.language_problem.is_empty());
+        assert_eq!(panel.language_text, language_label(saved.ui.language));
+        assert!(panel.problem.contains("disk full"));
+
+        // Only an explicit retry resolves the pending language.
+        assert!(panel.try_language(LanguageChoice::ZhHans));
+        assert_eq!(panel.pending_language, None);
+        assert!(panel.language_problem.is_empty());
+        assert_eq!(panel.get().ui.language, LanguageChoice::ZhHans);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pending_language_notice_stays_actionable_through_unrelated_edits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (folder, app, mut fixture) = desktop("");
+        let preferences = folder.path().join("preferences");
+        let with = |app: &Rc<RefCell<Late>>, act: &dyn Fn(&mut Desktop)| act(app.borrow_mut().0.as_mut().unwrap());
+        fixture.chord(Chord::new(Mods::CMD, Key::Comma));
+        fixture.settle();
+
+        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o555)).unwrap();
+        with(&app, &|desktop| {
+            assert!(!desktop.preferences.try_language(LanguageChoice::ZhHans));
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Retry").is_some());
+        assert!(fixture.by_label("Cancel").is_some());
+
+        // A refused hardware value also blanks the general notice; the language notice remains.
+        click(&mut fixture, "New machines");
+        with(&app, &|desktop| desktop.preferences.typed[0] = "0".into());
+        fixture.settle();
+        assert!(fixture.by_label("Retry").is_some());
+        assert!(fixture.by_label("Cancel").is_some());
+        with(&app, &|desktop| {
+            assert_eq!(desktop.preferences.field, Some(0));
+            assert_eq!(desktop.preferences.pending_language, Some(LanguageChoice::ZhHans));
+            assert!(!desktop.preferences.language_problem.is_empty());
+        });
+
+        // Restore write access and save an unrelated setting: the recovery actions stay with
+        // the pending language rather than disappearing with the general notice.
+        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
+        with(&app, &|desktop| desktop.preferences.typed[0] = "1".into());
+        fixture.settle();
+        click(&mut fixture, "Running guests");
+        click(&mut fixture, "Ask before cutting a guest's power");
+        with(&app, &|desktop| {
+            assert!(!desktop.preferences.get().confirmations.power_off);
+            assert_eq!(desktop.preferences.pending_language, Some(LanguageChoice::ZhHans));
+            assert!(!desktop.preferences.language_problem.is_empty());
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Retry").is_some());
+        assert!(fixture.by_label("Cancel").is_some());
+
+        click(&mut fixture, "Cancel");
+        with(&app, &|desktop| {
+            assert_eq!(desktop.preferences.pending_language, None);
+            assert!(desktop.preferences.language_problem.is_empty());
+            assert_eq!(desktop.preferences.language_text, language_label(LanguageChoice::System));
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Retry").is_none());
     }
 
     #[test]
