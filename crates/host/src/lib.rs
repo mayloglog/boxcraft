@@ -24,6 +24,8 @@ pub use devices::{
     Device, Gpu, GpuReadiness, GroupMember, HostSetup, NOT_CHECKED_ON_HARDWARE, Passthrough, SetupStep, devices,
     gpu_readiness,
 };
+#[cfg(any(test, qemu_host))]
+pub use emulation::arm_display;
 pub use emulation::{NO_QEMU, boot_emulated, emulates, find_qemu, find_qemu_for, hypervisor_qemu, live_compatibility};
 pub use gl::{GlArgs, QemuGl, Readiness3d, RenderNode, readiness_3d, renderer};
 pub use keys::{GuestKey, TYPE_LIMIT, typed_keys, typed_qcodes};
@@ -68,6 +70,9 @@ pub struct Activity {
     #[serde(skip)]
     pub vcpu_session: Option<boxcraft_model::MachineId>,
     pub memory_bytes: u64,
+    /// Resident host memory of the QEMU process, in bytes. Reported separately from guest memory when readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_rss_bytes: Option<u64>,
     /// What the balloon currently leaves the guest of `memory_bytes`. Absent in a session without a balloon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balloon_bytes: Option<u64>,
@@ -78,6 +83,9 @@ pub struct Activity {
     pub optical_media: bool,
     pub read_bytes: u64,
     pub written_bytes: u64,
+    /// Compare disk counters only while this same QEMU process has a system disk.
+    #[serde(skip)]
+    pub disk_session: Option<boxcraft_model::MachineId>,
     /// The address and port where other VNC clients can reach this guest. Absent while the remote display is closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_display: Option<String>,
@@ -86,6 +94,24 @@ pub struct Activity {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vnc_probe;
 
+/// Capabilities advertised as enabled by a responding QEMU guest agent (`guest-info`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GuestAgentCapabilities {
+    pub file_transfer: bool,
+    pub exec: bool,
+    pub time_sync: bool,
+    pub shutdown: bool,
+}
+
+/// Path-free, hostname-free guest agent version and capability status returned by `guest-info`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GuestAgentStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<GuestAgentCapabilities>,
+}
+
 /// What the QEMU guest agent or Hyper-V's key-value daemon in a running guest reports. The guest writes every field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct GuestInfo {
@@ -93,6 +119,12 @@ pub struct GuestInfo {
     pub hostname: String,
     /// Without loopback and link-local addresses.
     pub addresses: Vec<String>,
+    /// Version string reported by `qemu-guest-agent`'s `guest-info`, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// Enabled capabilities reported by `qemu-guest-agent`'s `guest-info`, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_capabilities: Option<GuestAgentCapabilities>,
 }
 
 /// One finished guest command. Each output stream holds at most 1 MiB.

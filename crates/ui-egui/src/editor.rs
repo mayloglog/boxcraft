@@ -1,8 +1,8 @@
 use super::{action, caption, heading};
 use boxcraft_engine::{
-    Architecture, BootMenu, Clipboard, Clock, CpuModel, DataDisk, Definition, DiskController, DisplayAdapter, Firmware,
-    GuestReset, Machine, MachineId, Network, NetworkCard, Place, Processor, SecureBoot, Serial, Setting, SetupPlan,
-    Status, agent_by_default, describe, live_compatibility,
+    Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, DataDisk, Definition, DiskController,
+    DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Network, NetworkCard, Place, Processor, SecureBoot,
+    Serial, Setting, SetupPlan, Status, agent_by_default, describe, live_compatibility,
 };
 use craft_behavior::{IconId, Selection, keyed};
 use craft_theme::Variant;
@@ -309,6 +309,8 @@ pub struct Editor {
     display: DisplayAdapter,
     /// The host render node a 3D display draws with. None lets BoxCraft pick at start.
     render_node: Option<String>,
+    /// Per-VM VRAM / VirtIO GPU host-memory budget in MiB. None keeps QEMU's adapter default.
+    vram_mib: Option<u32>,
     /// Whether a 3D display can start here, read when the Display page first needs it.
     readiness_3d: Option<boxcraft_engine::Readiness3d>,
     monitors: u8,
@@ -349,6 +351,7 @@ pub struct Editor {
     guest_reset: GuestReset,
     watchdog: bool,
     boot_menu: BootMenu,
+    boot_order: BootOrder,
     network_card: NetworkCard,
     disk_controller: DiskController,
     /// None follows the guest label, as the saved definition does.
@@ -450,6 +453,7 @@ impl Editor {
             firmware: config.firmware,
             display: config.display,
             render_node: config.render_node,
+            vram_mib: config.vram_mib,
             readiness_3d: None,
             monitors: config.monitors,
             auto_snapshots: config.auto_snapshots,
@@ -493,6 +497,7 @@ impl Editor {
             guest_reset: config.guest_reset,
             watchdog: config.watchdog,
             boot_menu: config.boot_menu,
+            boot_order: config.boot_order,
         }
     }
 
@@ -547,6 +552,7 @@ impl Editor {
         self.memory = config.memory_mib.to_string();
         self.network = config.network;
         self.display = config.display;
+        self.vram_mib = config.vram_mib;
         self.monitors = config.monitors;
         self.sockets = config.processor.sockets.to_string();
         self.processor = config.processor;
@@ -558,6 +564,7 @@ impl Editor {
         self.guest_reset = config.guest_reset;
         self.watchdog = config.watchdog;
         self.boot_menu = config.boot_menu;
+        self.boot_order = config.boot_order;
         self.network_card = config.network_card;
         self.disk_controller = config.disk_controller;
         self.guest_agent = config.guest_agent;
@@ -696,6 +703,7 @@ impl Editor {
             firmware: self.firmware,
             display: self.display,
             render_node: self.render_node.clone(),
+            vram_mib: self.vram_mib,
             monitors: self.monitors,
             clipboard: self.clipboard,
             auto_snapshots: self.auto_snapshots,
@@ -726,6 +734,7 @@ impl Editor {
             guest_reset: self.guest_reset,
             watchdog: self.watchdog,
             boot_menu: self.boot_menu,
+            boot_order: self.boot_order,
             network_card: self.network_card,
             disk_controller: self.disk_controller,
             // A choice that matches the label's default is not saved, so it follows a later change of label.
@@ -1184,6 +1193,19 @@ impl Editor {
                 if self.runs_on_qemu && self.architecture.resolved() != Architecture::Aarch64 {
                     choices(ui, "Firmware boot menu", &mut self.boot_menu, BootMenu::ALL, BootMenu::label);
                     caption(ui, "Default keeps the menu available. This does not change the boot device order.");
+                    choices(
+                        ui,
+                        boxcraft_i18n::tr("Boot order"),
+                        &mut self.boot_order,
+                        BootOrder::ALL,
+                        BootOrder::label,
+                    );
+                    caption(
+                        ui,
+                        boxcraft_i18n::tr(
+                            "Optical first tries the attached ISO before the system disk. With no ISO, the disk starts as usual. Floppy and installer starts are unchanged.",
+                        ),
+                    );
                 }
             });
         }
@@ -1349,6 +1371,44 @@ impl Editor {
                 ),
             );
             ui.add_space(14.);
+            let vga_only = self.display.resolved(self.architecture) == DisplayAdapter::Vga;
+            ui.horizontal_wrapped(|ui| {
+                field_label(ui, "Video memory");
+                let auto = self.vram_mib.is_none();
+                if Button::new(boxcraft_i18n::tr("Automatic"))
+                    .variant(if auto { Variant::PRIMARY } else { Variant::SECONDARY })
+                    .selected(auto)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.vram_mib = None;
+                }
+                for mib in Definition::VRAM_CHOICES_MIB {
+                    let selected = self.vram_mib == Some(mib);
+                    let label = if mib >= 1024 { format!("{} GiB", mib / 1024) } else { format!("{mib} MiB") };
+                    let allowed = !vga_only || mib <= Definition::MAX_VGA_VRAM_MIB;
+                    let mut button = Button::new(label)
+                        .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
+                        .selected(selected);
+                    if !allowed {
+                        button = button.enabled(false).tooltip(
+                            TooltipSpec::new(boxcraft_i18n::tr("Video memory")).disabled_text(boxcraft_i18n::tr(
+                                "Standard VGA supports at most 256 MiB. Choose VirtIO for more.",
+                            )),
+                        );
+                    }
+                    if button.show(ui).clicked() {
+                        self.vram_mib = Some(mib);
+                    }
+                }
+            });
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Sets per-VM display memory (`vgamem_mb` on Standard VGA; `max_hostmem` on VirtIO 2D; `max_hostmem` and blob `hostmem` on VirtIO 3D with blob support). Automatic keeps QEMU's adapter default.",
+                ),
+            );
+            ui.add_space(super::gaps(ui).section);
             choices(
                 ui,
                 boxcraft_i18n::tr("Monitors"),
@@ -1433,12 +1493,9 @@ impl Editor {
                     let mut button = Button::new(label)
                         .variant(if chosen { Variant::PRIMARY } else { Variant::SECONDARY })
                         .selected(chosen);
-                    if !node.accessible {
-                        button = button.enabled(false).tooltip(TooltipSpec::new(node.path.clone()).disabled_text(
-                            boxcraft_i18n::tr(
-                                "BoxCraft cannot open this node. Join the group that owns it, usually render.",
-                            ),
-                        ));
+                    if let Some(reason) = render_node_disabled_reason(node) {
+                        button =
+                            button.enabled(false).tooltip(TooltipSpec::new(node.path.clone()).disabled_text(reason));
                     }
                     if button.show(ui).clicked() {
                         self.render_node = Some(node.path.clone());
@@ -1446,7 +1503,10 @@ impl Editor {
                 }
             });
             if self.render_node.is_none() {
-                let default = ready.default_node.as_deref().unwrap_or(boxcraft_i18n::tr("none that BoxCraft can open"));
+                let default = ready
+                    .default_node
+                    .as_deref()
+                    .unwrap_or(boxcraft_i18n::tr("none ready for 3D"));
                 caption(
                     ui,
                     &boxcraft_i18n::tf!(
@@ -1463,6 +1523,7 @@ impl Editor {
                 display: self.display,
                 architecture: self.architecture,
                 render_node: self.render_node.clone(),
+                vram_mib: self.vram_mib,
                 memory_mib: self.memory.trim().parse().unwrap_or(2048),
                 ..Default::default()
             };
@@ -2668,9 +2729,34 @@ fn refusal(ui: &mut Ui, message: &str) {
     Notice::new(Tone::Bad, boxcraft_i18n::tr_str(message).to_owned()).announce(Politeness::Assertive).show(ui);
 }
 
+/// Why a render node button in Settings → Display is disabled, or `None` when selectable.
+fn render_node_disabled_reason(node: &boxcraft_engine::RenderNode) -> Option<String> {
+    if !node.accessible {
+        Some(boxcraft_i18n::tr(
+            "BoxCraft cannot open this node. Join the group that owns it, usually render.",
+        ).to_owned())
+    } else if node.software_driver {
+        let drv = node.driver.as_deref().unwrap_or(boxcraft_i18n::tr("software"));
+        Some(boxcraft_i18n::tf!(
+            "Software or non-3D driver ({drv}) cannot provide hardware 3D acceleration.",
+            "软件或非 3D 驱动（{drv}）无法提供硬件 3D 加速。",
+            drv
+        ))
+    } else if node.egl_ready == Some(false) {
+        let why = boxcraft_i18n::tr_str(node.egl_error.as_deref().unwrap_or("EGL initialization failed"));
+        Some(boxcraft_i18n::tf!(
+            "QEMU egl-headless failed on this node: {why}",
+            "QEMU egl-headless 在此节点上失败：{why}",
+            why
+        ))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Definition, Editor, Network, SetupPlan};
+    use super::{Definition, Editor, Network, SetupPlan, render_node_disabled_reason};
 
     fn plan(guest: &str, cpus: u16) -> SetupPlan {
         SetupPlan {
@@ -3221,6 +3307,66 @@ mod tests {
         // Advertise only the firmware the current configuration does not use.
         editor.iso_boot_modes = Some((firmware != Firmware::Bios, firmware != Firmware::Uefi));
         assert!(editor.boot_offer(&Status::NativeReady, false).unwrap_err().contains(firmware.label()));
+    }
+
+    #[test]
+    fn render_node_disabled_reason_reports_permission_software_and_egl_failures() {
+        use boxcraft_engine::RenderNode;
+        let base = RenderNode {
+            path: "/dev/dri/renderD128".into(),
+            pci: Some("0000:00:02.0".into()),
+            driver: Some("i915".into()),
+            name: Some("Intel GPU".into()),
+            boot_display: true,
+            accessible: true,
+            software_driver: false,
+            egl_ready: Some(true),
+            egl_error: None,
+        };
+        assert_eq!(render_node_disabled_reason(&base), None);
+        assert!(
+            render_node_disabled_reason(&RenderNode { accessible: false, ..base.clone() })
+                .unwrap()
+                .contains("cannot open this node")
+        );
+        assert!(
+            render_node_disabled_reason(&RenderNode {
+                driver: Some("vkms".into()),
+                software_driver: true,
+                ..base.clone()
+            })
+            .unwrap()
+            .contains("vkms")
+        );
+        assert!(
+            render_node_disabled_reason(&RenderNode {
+                egl_ready: Some(false),
+                egl_error: Some("EGL_NOT_INITIALIZED".into()),
+                ..base
+            })
+            .unwrap()
+            .contains("EGL_NOT_INITIALIZED")
+        );
+    }
+
+    #[test]
+    fn display_settings_preserve_and_reload_vram_budget() {
+        use super::{MachineId, Place};
+        use craft_ui::testing::Fixture;
+
+        let initial = Definition { name: "Lab".into(), vram_mib: Some(512), ..Default::default() };
+        let mut editor = Editor::new(Some(MachineId::new_v4()), initial.clone());
+        assert_eq!(editor.definition().unwrap().vram_mib, Some(512));
+        editor.reload_hardware(&Definition { vram_mib: Some(256), ..initial });
+        assert_eq!(editor.definition().unwrap().vram_mib, Some(256));
+        editor.open_on(Place::Display);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = editor.show(ui);
+        });
+        fixture.room(egui::vec2(960., 720.)).settle();
+        if super::super::PERSISTENT_HOST {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Video memory")), "{:?}", fixture.texts());
+        }
     }
 
     #[test]

@@ -87,6 +87,7 @@ choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virti
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
 choices!(GuestReset, Restart, Restart => "Restart", Shutdown => "Power off" | "power-off");
 choices!(BootMenu, Default, Default => "Default", Show => "Show", Hide => "Hide");
+choices!(BootOrder, Default, Default => "Default", Optical => "Optical first");
 choices!(Serial, Off, Off => "Off", Log => "Log file", Socket => "Socket");
 // Capable: a Secure Boot firmware build with no keys enrolled, which checks no signatures.
 // Enforcing: the same with the keys the host's variables template has enrolled.
@@ -393,6 +394,10 @@ pub struct Definition {
     /// BoxCraft pick one when the guest starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_node: Option<String>,
+    /// Per-VM video memory / GPU host-memory budget in MiB (powers of two: 16–256 for Standard VGA, 16–4096
+    /// for VirtIO 2D/3D). Left out to keep QEMU's adapter default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_mib: Option<u32>,
     /// Guest monitors on a QEMU disk boot on Linux: 1 or 2. Left out while 1.
     #[serde(default = "one_monitor", skip_serializing_if = "is_one_monitor")]
     pub monitors: u8,
@@ -453,6 +458,9 @@ pub struct Definition {
     /// Firmware menu on QEMU PC disk boots. Default leaves the current start behavior alone.
     #[serde(default, skip_serializing_if = "is_default")]
     pub boot_menu: BootMenu,
+    /// Prefer an attached ISO at the next ordinary x86 QEMU disk start.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub boot_order: BootOrder,
     /// The network card of a QEMU guest. Left out while e1000.
     #[serde(default, skip_serializing_if = "is_default")]
     pub network_card: NetworkCard,
@@ -512,6 +520,7 @@ impl Default for Definition {
             firmware: Firmware::default(),
             display: DisplayAdapter::default(),
             render_node: None,
+            vram_mib: None,
             monitors: 1,
             clipboard: Clipboard::default(),
             auto_snapshots: 0,
@@ -533,6 +542,7 @@ impl Default for Definition {
             guest_reset: GuestReset::Restart,
             watchdog: false,
             boot_menu: BootMenu::Default,
+            boot_order: BootOrder::Default,
             network_card: NetworkCard::default(),
             disk_controller: DiskController::default(),
             guest_agent: None,
@@ -594,6 +604,8 @@ pub enum Invalid {
     #[error("Choose a render node such as /dev/dri/renderD128, or none to pick one at start")]
     RenderNode,
     #[error("{0}")]
+    Vram(&'static str),
+    #[error("{0}")]
     Firmware(&'static str),
     #[error("A machine with this name already exists")]
     Duplicate,
@@ -627,6 +639,10 @@ impl Definition {
     pub const MAX_NETWORK_DELAY_MS: u16 = 1000;
     /// Hyper-V switch names are free text. Linux interface names are at most 15 bytes.
     pub const MAX_BRIDGE_CHARS: usize = 100;
+    /// Power-of-two VRAM / GPU host-memory budget choices in MiB.
+    pub const VRAM_CHOICES_MIB: [u32; 9] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+    /// Largest VRAM setting accepted by QEMU's Standard VGA adapter (`vgamem_mb`).
+    pub const MAX_VGA_VRAM_MIB: u32 = 256;
 
     pub fn validate(&self) -> Result<(), Invalid> {
         for (label, value) in [("Name", &self.name), ("Guest OS", &self.guest), ("Group", &self.group)] {
@@ -690,6 +706,21 @@ impl Definition {
         {
             return Err(Invalid::RenderNode);
         }
+        if let Some(mib) = self.vram_mib {
+            if !Self::VRAM_CHOICES_MIB.contains(&mib) {
+                return Err(Invalid::Vram(
+                    "Choose VRAM as a power of two from 16 to 4096 MiB (16, 32, 64, 128, 256, 512, 1024, 2048 or 4096).",
+                ));
+            }
+            if (self.display == DisplayAdapter::Vga
+                || (self.display == DisplayAdapter::Auto && self.architecture == Architecture::X86))
+                && mib > Self::MAX_VGA_VRAM_MIB
+            {
+                return Err(Invalid::Vram(
+                    "Standard VGA supports 16–256 MiB of VRAM. Choose VirtIO in Settings → Display for a larger GPU memory budget.",
+                ));
+            }
+        }
         match self.monitors {
             1 => {}
             2 if self.architecture.resolved() == Architecture::X86 => {
@@ -727,6 +758,8 @@ pub struct SnapshotHardware {
     pub network: Network,
     #[serde(default, skip_serializing_if = "DisplayAdapter::is_auto")]
     pub display: DisplayAdapter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_mib: Option<u32>,
     #[serde(default = "one_monitor", skip_serializing_if = "is_one_monitor")]
     pub monitors: u8,
     #[serde(default, skip_serializing_if = "Serial::is_off")]
@@ -748,6 +781,8 @@ pub struct SnapshotHardware {
     pub watchdog: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub boot_menu: BootMenu,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub boot_order: BootOrder,
     #[serde(default, skip_serializing_if = "is_default")]
     pub network_card: NetworkCard,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -781,6 +816,7 @@ impl SnapshotHardware {
             memory_mib: config.memory_mib,
             network: config.network,
             display: config.display,
+            vram_mib: config.vram_mib,
             monitors: config.monitors,
             serial: config.serial,
             processor: config.processor,
@@ -791,6 +827,7 @@ impl SnapshotHardware {
             guest_reset: config.guest_reset,
             watchdog: config.watchdog,
             boot_menu: config.boot_menu,
+            boot_order: config.boot_order,
             network_card: config.network_card,
             disk_controller: config.disk_controller,
             guest_agent: config.guest_agent,
@@ -804,6 +841,7 @@ impl SnapshotHardware {
         config.memory_mib = self.memory_mib;
         config.network = self.network;
         config.display = self.display;
+        config.vram_mib = self.vram_mib;
         config.monitors = self.monitors;
         config.serial = self.serial;
         config.processor = self.processor;
@@ -814,6 +852,7 @@ impl SnapshotHardware {
         config.guest_reset = self.guest_reset;
         config.watchdog = self.watchdog;
         config.boot_menu = self.boot_menu;
+        config.boot_order = self.boot_order;
         config.network_card = self.network_card;
         config.disk_controller = self.disk_controller;
         config.guest_agent = self.guest_agent;
@@ -1059,6 +1098,39 @@ mod tests {
         let unknown = untouched.replacen('{', "{\"display\":\"cirrus\",", 1);
         assert!(serde_json::from_str::<Definition>(&unknown).is_err());
         assert_eq!("VirtIO".parse(), Ok(DisplayAdapter::Virtio));
+    }
+
+    #[test]
+    fn vram_budget_is_absent_when_default_bounded_by_adapter_and_preserved_in_snapshots() {
+        let mut config = Definition { name: "Lab".into(), ..Default::default() };
+        let untouched = serde_json::to_string(&config).unwrap();
+        assert!(!untouched.contains("vram_mib"), "{untouched}");
+        config.vram_mib = Some(512);
+        assert!(config.validate().is_ok());
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains("\"vram_mib\":512"), "{saved}");
+        assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
+
+        let snap = SnapshotHardware::from_definition(&config);
+        let mut restored = Definition::default();
+        snap.apply_to(&mut restored);
+        assert_eq!(restored.vram_mib, Some(512));
+
+        // Non-powers of two and out-of-range budgets fail validation.
+        for bad in [0, 8, 48, 300, 8192] {
+            let invalid = Definition { vram_mib: Some(bad), ..config.clone() };
+            assert!(matches!(invalid.validate(), Err(Invalid::Vram(_))), "{bad}");
+        }
+        // Standard VGA and 32-bit Auto cap VRAM at 256 MiB.
+        assert!(Definition { display: DisplayAdapter::Vga, vram_mib: Some(256), ..config.clone() }.validate().is_ok());
+        assert!(matches!(
+            Definition { display: DisplayAdapter::Vga, vram_mib: Some(512), ..config.clone() }.validate(),
+            Err(Invalid::Vram(_))
+        ));
+        assert!(matches!(
+            Definition { architecture: Architecture::X86, vram_mib: Some(512), ..config }.validate(),
+            Err(Invalid::Vram(_))
+        ));
     }
 
     #[test]

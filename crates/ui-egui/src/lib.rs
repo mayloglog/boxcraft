@@ -126,6 +126,11 @@ enum Pick {
     Installer(Option<MachineId>),
     /// A floppy image for the open settings, or for the drive of the running machine named here.
     Floppy(Option<MachineId>),
+    /// Where a file copied from a running guest through qemu-guest-agent is saved on the host.
+    FetchGuestFile {
+        id: MachineId,
+        guest_path: String,
+    },
     Appliance,
     /// A machine or disk made elsewhere, to review before it is imported.
     Existing,
@@ -1192,6 +1197,12 @@ impl ShellApp for Desktop {
                                     editor.floppy = Some((path, writable));
                                 }
                             }
+                            Pick::FetchGuestFile { id, guest_path } => {
+                                match self.session.iter_mut().chain(&mut self.parked).find(|active| active.id == id) {
+                                    Some(active) => active.start_fetch_file(self.manager.path(), guest_path, path, ctx),
+                                    None => self.message = boxcraft_i18n::tr("The guest is no longer running.").into(),
+                                }
+                            }
                             Pick::Appliance => self.preview_appliance(path),
                             Pick::Existing => self.review_existing(path),
                             Pick::Export => {
@@ -1251,6 +1262,14 @@ impl ShellApp for Desktop {
             Some((id, true)) => self.choose_floppy(Some(id)),
             Some((id, false)) => self.swap_floppy(id, None),
             None => {}
+        }
+        if let Some((id, (guest_path, suggested_name))) =
+            self.session.as_mut().and_then(|active| Some((active.id, active.fetch_request.take()?)))
+        {
+            self.dialogs.ask(
+                FileDialog::save().title(boxcraft_i18n::tr("Save file from guest")).file_name(suggested_name),
+                Pick::FetchGuestFile { id, guest_path },
+            );
         }
         #[cfg(target_os = "macos")]
         self.poll_native_menu(ctx);
@@ -1375,7 +1394,8 @@ impl Desktop {
                 let socket = self.manager.get(running.id).is_ok_and(|m| m.config.serial == Serial::Socket);
                 running.serial_socket = Some(socket && self.manager.serial_port(running.id).is_ok());
             }
-            running.show(ui, self.manager.path(), view);
+            running.show(ui, self.manager.path(), view, self.preferences.get().console.scaling);
+            self.dialogs.show_pending::<eframe::Frame>(None);
             return;
         }
         let mut toolbar_frame = egui::Frame::side_top_panel(ui.style());

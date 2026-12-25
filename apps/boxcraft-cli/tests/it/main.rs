@@ -424,6 +424,37 @@ fn firmware_boot_menu_can_be_saved_and_reset_without_baking_in_the_default() {
     assert!(json(&["edit", id, "--boot-menu", "default"])["config"].get("boot_menu").is_none());
 }
 
+#[test]
+fn optical_first_can_be_saved_and_reset_to_an_omitted_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let json = |args: &[&str]| -> Value {
+        let output = boxcraft().arg("--library").arg(&path).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let saved = json(&[
+        "create",
+        "Optical first test",
+        "--memory-mib",
+        "512",
+        "--architecture",
+        "x86-64",
+        "--boot-order",
+        "optical",
+    ]);
+    let id = saved["id"].as_str().unwrap();
+    assert_eq!(saved["config"]["boot_order"], "optical");
+    assert!(
+        json(&["config", id, "--explain"])["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["setting"] == "config.boot_order" && row["value"] == "Optical first")
+    );
+    assert!(json(&["edit", id, "--boot-order", "default"])["config"].get("boot_order").is_none());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
@@ -833,4 +864,297 @@ fn guest_tools_reports_rollback_guidance_and_creates_explicit_non_automatic_chec
         let restored = json(&["snapshot", id, "restore", "Before virtio 0.1.302", "--confirm"]);
         assert_eq!(restored["current"]["parent"], "Before virtio 0.1.302");
     }
+}
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64"),
+    target_os = "windows"
+))]
+#[test]
+fn cli_inspects_and_imports_standalone_qcow2_disk_and_refuses_backed_images() {
+    let required = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+    if !Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(!required, "Linux CI must install qemu-utils");
+        return;
+    }
+    let qemu_img = "qemu-img";
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("disk.raw");
+    let mut bytes = vec![0u8; 256 * 1024];
+    bytes[0..512].fill(0x55);
+    bytes[131072..131584].fill(0xA5);
+    std::fs::write(&raw, &bytes).unwrap();
+
+    let source = dir.path().join("guest.qcow2");
+    let conv = Command::new(qemu_img)
+        .args(["convert", "-c", "-f", "raw", "-O", "qcow2"])
+        .arg(&raw)
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(conv.success());
+    let before = std::fs::read(&source).unwrap();
+
+    // Read-only inspection reports the virtual size without creating any files.
+    let inspected = boxcraft().args(["inspect", source.to_str().unwrap()]).output().unwrap();
+    assert!(inspected.status.success(), "{}", String::from_utf8_lossy(&inspected.stderr));
+    let info: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(info["kind"], "disk");
+    assert_eq!(info["disk_bytes"], 256 * 1024);
+
+    // Import copies sectors into a new standalone managed QCOW2 while leaving the source unchanged.
+    let library = dir.path().join("lab.json");
+    let imported = boxcraft()
+        .args([
+            "--library",
+            library.to_str().unwrap(),
+            "import-disk",
+            source.to_str().unwrap(),
+            "--name",
+            "ImportedQcow2",
+            "--architecture",
+            "x86_64",
+            "--firmware",
+            "bios",
+        ])
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{}", String::from_utf8_lossy(&imported.stderr));
+    let created: Value = serde_json::from_slice(&imported.stdout).unwrap();
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["machine"]["config"]["name"], "ImportedQcow2");
+    assert_eq!(std::fs::read(&source).unwrap(), before, "source qcow2 must remain unchanged");
+
+    // Verify guest-visible sectors match in the first 256 KiB (managed disk rounds up to 1 GiB).
+    let mut machines_root = library.into_os_string();
+    machines_root.push(".machines");
+    let managed = std::path::PathBuf::from(machines_root).join(id).join("disk.qcow2");
+    assert!(managed.is_file(), "managed disk missing at {}", managed.display());
+    let dumped = dir.path().join("dumped.raw");
+    let dump = Command::new(qemu_img)
+        .args(["dd", "-f", "qcow2", "-O", "raw", "bs=65536", "count=4"])
+        .arg(format!("if={}", managed.display()))
+        .arg(format!("of={}", dumped.display()))
+        .status()
+        .unwrap();
+    assert!(dump.success());
+    assert_eq!(std::fs::read(&dumped).unwrap(), bytes);
+
+    // A backed QCOW2 image is refused cleanly by inspect.
+    let backed = dir.path().join("backed.qcow2");
+    assert!(
+        Command::new(qemu_img)
+            .args(["create", "-f", "qcow2", "-b"])
+            .arg(&source)
+            .args(["-F", "qcow2"])
+            .arg(&backed)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let refused = boxcraft().args(["inspect", backed.to_str().unwrap()]).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("backing file"));
+}
+
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn cli_exports_inspects_and_imports_portable_archive_with_branched_snapshots_and_data_disks() {
+    let required = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+    if !Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(!required, "Linux CI must install qemu-utils");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src_lib = dir.path().join("src.json");
+    let dst_lib = dir.path().join("dst.json");
+    let run = |lib: &std::path::Path, args: &[&str]| boxcraft().arg("--library").arg(lib).args(args).output().unwrap();
+    let json = |lib: &std::path::Path, args: &[&str]| -> Value {
+        let out = run(lib, args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // Create a multi-disk BIOS machine with NAT and a branched snapshot tree carrying historical RAM and descriptions.
+    let created = json(
+        &src_lib,
+        &[
+            "create",
+            "PortableLab",
+            "--guest",
+            "Alpine Linux",
+            "--architecture",
+            "x86_64",
+            "--firmware",
+            "bios",
+            "--memory-mib",
+            "512",
+            "--disk-gib",
+            "1",
+            "--network",
+            "nat",
+        ],
+    );
+    let src_id = created["id"].as_str().unwrap().to_owned();
+    let _ = json(&src_lib, &["disk", &src_id, "--engine", "qemu"]);
+    let _ = json(&src_lib, &["data-disk", &src_id, "--add", "1"]);
+
+    // Base snapshot A (512 MiB), child B (1024 MiB), then restore A and branch C (768 MiB).
+    let _ = json(&src_lib, &["snapshot", &src_id, "create", "BaseA"]);
+    let _ = json(&src_lib, &["snapshot", &src_id, "describe", "BaseA", "--description", "Clean base"]);
+    let _ = json(&src_lib, &["edit", &src_id, "--memory-mib", "1024"]);
+    let _ = json(&src_lib, &["snapshot", &src_id, "create", "BranchB"]);
+    let _ = json(&src_lib, &["snapshot", &src_id, "restore", "BaseA", "--confirm"]);
+    let _ = json(&src_lib, &["edit", &src_id, "--memory-mib", "768"]);
+    let _ = json(&src_lib, &["snapshot", &src_id, "create", "BranchC"]);
+    let _ = json(&src_lib, &["snapshot", &src_id, "describe", "BranchC", "--description", "Second branch"]);
+
+    // Export portable native archive; BIOS rejects --include-uefi-vars cleanly.
+    let archive_path = dir.path().join("portable-lab.boxcraft");
+    let bad_uefi = run(&src_lib, &["export-archive", &src_id, archive_path.to_str().unwrap(), "--include-uefi-vars"]);
+    assert!(!bad_uefi.status.success());
+    assert!(!archive_path.exists());
+
+    let exported = json(&src_lib, &["export-archive", &src_id, archive_path.to_str().unwrap()]);
+    assert_eq!(exported["format"], "boxcraft");
+    assert!(archive_path.is_file());
+
+    // Read-only inspect reports portable metadata, data disks, and full snapshot list without mutating libraries.
+    let inspected = boxcraft().args(["inspect", archive_path.to_str().unwrap()]).output().unwrap();
+    assert!(inspected.status.success(), "{}", String::from_utf8_lossy(&inspected.stderr));
+    let info: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(info["kind"], "boxcraft_archive");
+    assert_eq!(info["name"], "PortableLab");
+    assert_eq!(info["disk_gib"], 1);
+    assert_eq!(info["data_disk_gib"], serde_json::json!([1]));
+    assert_eq!(info["snapshots"].as_array().unwrap().len(), 3);
+    assert_eq!(info["uefi_variables_included"], false);
+    assert_eq!(info["tpm_excluded"], false);
+
+    // Import into a brand-new library with fresh IDs and disconnected network.
+    let imported = json(&dst_lib, &["import-archive", archive_path.to_str().unwrap(), "--trust-source"]);
+    let dst_id = imported["id"].as_str().unwrap().to_owned();
+    assert_ne!(dst_id, src_id);
+    assert_eq!(imported["machine"]["config"]["name"], "PortableLab");
+    assert_eq!(imported["machine"]["config"]["network"], "disconnected");
+    assert_eq!(imported["machine"]["config"]["memory_mib"], 768);
+    assert_eq!(imported["machine"]["data_disks"].as_array().unwrap().len(), 1);
+
+    // Branched snapshot tree, descriptions, and historical RAM survive import across both branches!
+    let listed = json(&dst_lib, &["snapshot", &dst_id, "list"]);
+    let tree = listed["tree"].as_array().unwrap();
+    assert_eq!(tree.len(), 3);
+    assert_eq!(listed["current"]["parent"], "BranchC");
+    let node_b = tree.iter().find(|n| n["name"] == "BranchB").unwrap();
+    let node_c = tree.iter().find(|n| n["name"] == "BranchC").unwrap();
+    assert_eq!(node_b["parent"], "BaseA");
+    assert_eq!(node_c["parent"], "BaseA");
+    assert_eq!(node_c["description"], "Second branch");
+
+    let _ = json(&dst_lib, &["snapshot", &dst_id, "restore", "BranchB", "--confirm"]);
+    let after_b = json(&dst_lib, &["list"]);
+    assert_eq!(after_b[0]["config"]["memory_mib"], 1024);
+
+    let _ = json(&dst_lib, &["snapshot", &dst_id, "restore", "BaseA", "--confirm"]);
+    let after_a = json(&dst_lib, &["list"]);
+    assert_eq!(after_a[0]["config"]["memory_mib"], 512);
+
+    // Tampering with a single byte inside the archived disk payload must fail SHA-256 verification
+    // without polluting the destination library.
+    let mut tampered = std::fs::read(&archive_path).unwrap();
+    let flip_index = tampered.len() - 1536;
+    tampered[flip_index] ^= 0xFF;
+    let bad_archive = dir.path().join("tampered.boxcraft");
+    std::fs::write(&bad_archive, tampered).unwrap();
+    let failed_import =
+        run(&dst_lib, &["import-archive", bad_archive.to_str().unwrap(), "--trust-source", "--name", "TamperedCopy"]);
+    assert!(!failed_import.status.success());
+    let stderr = String::from_utf8_lossy(&failed_import.stderr);
+    assert!(stderr.contains("SHA-256") || stderr.contains("integrity"), "{stderr}");
+    assert_eq!(json(&dst_lib, &["list"]).as_array().unwrap().len(), 1);
+}
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64"),
+    target_os = "windows"
+))]
+#[test]
+fn cli_inspects_and_imports_cold_libvirt_domain_xml_with_extensionless_qcow2_disk() {
+    let required = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+    if !Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(!required, "Linux CI must install qemu-utils");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("src.raw");
+    let mut bytes = vec![0u8; 128 * 1024];
+    bytes[0..512].fill(0x3C);
+    bytes[65536..66048].fill(0x7E);
+    std::fs::write(&raw, &bytes).unwrap();
+
+    // GNOME Boxes stores QCOW2 disks without a .qcow2 extension, relying on <driver type='qcow2'/>.
+    let disk_path = dir.path().join("boxes-fedora");
+    assert!(
+        Command::new("qemu-img")
+            .args(["convert", "-f", "raw", "-O", "qcow2"])
+            .arg(&raw)
+            .arg(&disk_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let before = std::fs::read(&disk_path).unwrap();
+
+    let xml_path = dir.path().join("fedora.xml");
+    let xml = format!(
+        "<domain type='kvm'>\
+         <name>boxes-fedora</name>\
+         <title>GNOME Boxes Fedora</title>\
+         <memory unit='MiB'>1024</memory>\
+         <vcpu>2</vcpu>\
+         <os><type arch='x86_64'>hvm</type></os>\
+         <devices>\
+           <disk type='file' device='disk'>\
+             <driver name='qemu' type='qcow2'/>\
+             <source file='{}'/>\
+             <target dev='vda' bus='virtio'/>\
+           </disk>\
+           <disk type='file' device='cdrom'>\
+             <driver name='qemu' type='raw'/>\
+             <source file='/nonexistent/installer.iso'/>\
+             <readonly/>\
+           </disk>\
+         </devices>\
+         </domain>",
+        disk_path.display()
+    );
+    std::fs::write(&xml_path, &xml).unwrap();
+
+    // Read-only inspect reports domain settings and virtual disk size.
+    let inspected = boxcraft().args(["inspect", xml_path.to_str().unwrap()]).output().unwrap();
+    assert!(inspected.status.success(), "{}", String::from_utf8_lossy(&inspected.stderr));
+    let info: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(info["kind"], "libvirt");
+    assert_eq!(info["name"], "GNOME Boxes Fedora");
+    assert_eq!(info["cpus"], 2);
+    assert_eq!(info["memory_mib"], 1024);
+    assert_eq!(info["firmware"], "bios");
+    assert_eq!(info["architecture"], "x86_64");
+    assert_eq!(info["disk_bytes"], 128 * 1024);
+
+    // Import copies sectors into a standalone powered-off disconnected machine and leaves source untouched.
+    let library = dir.path().join("lab.json");
+    let imported = boxcraft()
+        .args(["--library", library.to_str().unwrap(), "import-libvirt", xml_path.to_str().unwrap(), "--trust-source"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{}", String::from_utf8_lossy(&imported.stderr));
+    let created: Value = serde_json::from_slice(&imported.stdout).unwrap();
+    assert_eq!(created["machine"]["config"]["name"], "GNOME Boxes Fedora");
+    assert_eq!(created["machine"]["config"]["cpus"], 2);
+    assert_eq!(created["machine"]["config"]["memory_mib"], 1024);
+    assert_eq!(created["machine"]["config"]["network"], "disconnected");
+    assert_eq!(std::fs::read(&disk_path).unwrap(), before, "source disk must stay unchanged");
 }

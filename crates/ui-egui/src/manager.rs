@@ -1253,9 +1253,14 @@ impl Desktop {
         } else {
             self.session.as_mut().filter(|s| s.id == id && s.session.persistent() && !s.visible).map(|s| &mut s.meter)
         };
-        let (sample, agent, cpu) = meter
+        let (sample, agent, cpu, disk) = meter
             .map(|meter| {
-                (meter.sample(ui.ctx(), &self.manager, id).cloned(), meter.guest().cloned(), meter.cpu().clone())
+                (
+                    meter.sample(ui.ctx(), &self.manager, id).cloned(),
+                    meter.guest().cloned(),
+                    meter.cpu().clone(),
+                    meter.disk().clone(),
+                )
             })
             .unwrap_or_default();
         let paused = background && self.paused(id);
@@ -1928,7 +1933,14 @@ impl Desktop {
                 if super::PERSISTENT_HOST && sockets > 1 {
                     cpus = boxcraft_i18n::tf!("{cpus} ({sockets} sockets × {} cores)", "{cpus}（{sockets} 插槽 × {} 核心）", cfg.cpus / sockets);
                 }
-                let mut system = vec![(boxcraft_i18n::tr("Memory"), memory.as_str()), (boxcraft_i18n::tr("Processors"), &cpus), (boxcraft_i18n::tr("Firmware"), fw)];
+                let vram_label = cfg.vram_mib.map(|mib| {
+                    if mib >= 1024 { format!("{} GiB ({mib} MiB)", mib / 1024) } else { format!("{mib} MiB") }
+                });
+                let mut system = vec![
+                    (boxcraft_i18n::tr("Memory"), memory.as_str()),
+                    (boxcraft_i18n::tr("Processors"), &cpus),
+                    (boxcraft_i18n::tr("Firmware"), fw),
+                ];
                 if macos {
                     system.push((boxcraft_i18n::tr("Engine"), boxcraft_engine::DiskEngine::Apple.label()));
                 } else if boxcraft_engine::emulates(&cfg) {
@@ -1948,7 +1960,13 @@ impl Desktop {
                 // Only QEMU reads the processor model and display adapter settings.
                 if super::PERSISTENT_HOST {
                     system.insert(2, (boxcraft_i18n::tr("CPU"), &cpu));
-                    system.push((boxcraft_i18n::tr("Display"), boxcraft_i18n::tr(cfg.display.resolved(cfg.architecture).label())));
+                    system.push((
+                        boxcraft_i18n::tr("Display"),
+                        boxcraft_i18n::tr(cfg.display.resolved(cfg.architecture).label()),
+                    ));
+                    if let Some(vram) = &vram_label {
+                        system.push((boxcraft_i18n::tr("Video memory"), vram));
+                    }
                     if let Some(renderer) = &renderer {
                         system.push((boxcraft_i18n::tr("Renderer"), renderer));
                     }
@@ -2076,7 +2094,7 @@ impl Desktop {
                     ui.add_space(10.);
                     if attached && (APPLE_MANAGED_HOST || running.is_none_or(|r| r.session.has_disk())) {
                         if let Some(sample) = &sample {
-                            activity::show(ui, sample, &cpu);
+                            activity::show(ui, sample, &cpu, &disk);
                         } else {
                             section(ui, boxcraft_i18n::tr("Persistent storage"));
                             if background && BACKGROUND_HOST {
@@ -2117,7 +2135,7 @@ impl Desktop {
             if width < 570.
                 && let Some(sample) = &sample
             {
-                activity::show(ui, sample, &cpu);
+                activity::show(ui, sample, &cpu, &disk);
             }
             return;
         }
@@ -2196,7 +2214,11 @@ impl Desktop {
         let options = running.options();
         let menus = match self.views.get(&running.id) {
             Some(view) => view.entries(options),
-            None => crate::viewer::View::default().entries(options),
+            None => {
+                let mut view = crate::viewer::View::default();
+                view.apply_scaling(self.preferences.get().console.scaling, options.fullscreen);
+                view.entries(options)
+            }
         };
         let leave = !blocked && crate::commands::Command::Manager.enabled(options);
         (ToolbarState { nightly: self.nightly.is_some(), available: leave, ..Default::default() }, Some(menus))

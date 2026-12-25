@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-pub const HOST_FINGERPRINT_HEADER: &str = "X-BoxCraft-Host-Fingerprint";
+pub use boxcraft_remote::HOST_FINGERPRINT_HEADER;
 pub const DEFAULT_TTL_SECONDS: u64 = 3600;
 pub const MIN_TTL_SECONDS: u64 = 60;
 pub const MAX_TTL_SECONDS: u64 = 30 * 24 * 3600;

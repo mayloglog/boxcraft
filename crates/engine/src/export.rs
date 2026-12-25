@@ -1,5 +1,7 @@
 use super::{Architecture, Definition, Firmware, MachineId, Manager};
-pub use boxcraft_io::storage::ApplianceExport;
+pub use boxcraft_io::storage::{
+    ApplianceExport, ArchiveExportOptions, ArchiveSummary, inspect_archive, is_archive_path,
+};
 use std::path::{Path, PathBuf};
 
 /// What the person asking for an export has agreed to leave behind.
@@ -131,6 +133,92 @@ impl Manager {
         Ok(Exported { path, format, carried, not_carried })
     }
 
+    /// Export a powered-off QEMU machine as a portable native `.boxcraft` archive carrying all
+    /// disks, offline snapshot DAG, sanitized portable hardware settings, and optional UEFI variables.
+    /// TPM secrets, credentials, and host-local settings are never exported.
+    #[cfg(qemu_host)]
+    pub fn export_archive(
+        &self,
+        id: MachineId,
+        destination: &Path,
+        options: ArchiveExportOptions,
+    ) -> Result<Exported, String> {
+        let tpm_left_out =
+            self.export_tpm(id, "A portable archive export", ExportOptions { without_tpm: options.without_tpm })?;
+        self.without_encryption(id, "A portable archive export")?;
+        self.stopped(id, "Shut down the machine before exporting its portable archive")?;
+        let lease = self.lease(id)?;
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        let (path, manifest) =
+            lease.export_archive(&machine.config, destination, options).map_err(|e| e.to_string())?;
+
+        let mut carried = vec![format!(
+            "System disk ({} GiB){} with {} offline snapshot{} and sanitized portable hardware settings.",
+            lease.disk.gib,
+            if machine.data_disks.is_empty() {
+                String::new()
+            } else {
+                format!(" and {} data disk(s)", machine.data_disks.len())
+            },
+            manifest.snapshots.len(),
+            if manifest.snapshots.len() == 1 { "" } else { "s" }
+        )];
+        if options.include_uefi_vars {
+            carried.push("UEFI variables (vars.fd and per-snapshot firmware variables).".into());
+        }
+        let mut not_carried = manifest.exclusions;
+        if tpm_left_out && !not_carried.iter().any(|item| item.contains("TPM")) {
+            not_carried.push(format!("TPM state. {TPM_LOSS}"));
+        }
+        Ok(Exported { path, format: "boxcraft", carried, not_carried })
+    }
+
+    #[cfg(not(qemu_host))]
+    pub fn export_archive(&self, _: MachineId, _: &Path, _: ArchiveExportOptions) -> Result<Exported, String> {
+        Err("Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+    }
+
+    /// Import a verified `.boxcraft` portable archive into a new powered-off, disconnected machine
+    /// with fresh machine and disk identities and its offline snapshot DAG intact.
+    #[cfg(qemu_host)]
+    pub fn import_archive(&mut self, path: &Path, name: Option<String>) -> Result<(MachineId, ArchiveSummary), String> {
+        let summary = inspect_archive(path).map_err(|e| e.to_string())?;
+        let target_name = name.clone().unwrap_or_else(|| summary.name.clone());
+        if self.has_name(&target_name) {
+            return Err(super::name_taken(target_name.trim(), &self.free_name(&target_name)));
+        }
+        if !summary.data_disk_gib.is_empty()
+            && !cfg!(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))
+        {
+            return Err("Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac".into());
+        }
+        super::storage::import_profile(summary.architecture, summary.firmware)?;
+        let probe = Definition {
+            name: target_name,
+            guest: summary.guest.clone(),
+            architecture: summary.architecture,
+            firmware: summary.firmware,
+            secure_boot: summary.secure_boot,
+            cpus: summary.cpus,
+            memory_mib: summary.memory_mib,
+            disk_gib: summary.disk_gib,
+            ..Definition::default()
+        };
+        super::storage::qemu_import(&probe)?;
+        let (next, id, imported_summary) =
+            boxcraft_io::storage::import_archive(&self.path, &self.library, path, name).map_err(|e| e.to_string())?;
+        self.library = next;
+        Ok((id, imported_summary))
+    }
+
+    #[cfg(not(qemu_host))]
+    pub fn import_archive(&mut self, _: &Path, _: Option<String>) -> Result<(MachineId, ArchiveSummary), String> {
+        Err("Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64".into())
+    }
+
     #[cfg(not(qemu_host))]
     pub fn export_appliance(
         &self,
@@ -174,6 +262,7 @@ mod tests {
         for refusal in [
             manager.export_appliance(id, &out, ApplianceExport::Ova, ExportOptions::default()).unwrap_err(),
             manager.export_disk(id, &dir.path().join("out.vmdk"), ExportOptions::default()).unwrap_err(),
+            manager.export_archive(id, &dir.path().join("out.boxcraft"), ArchiveExportOptions::default()).unwrap_err(),
         ] {
             assert!(refusal.contains("--without-tpm") && refusal.contains("BitLocker"), "{refusal}");
         }
@@ -182,6 +271,15 @@ mod tests {
         let next = manager.export_appliance(id, &out, ApplianceExport::Ova, agreed).unwrap_err();
         assert!(!next.contains("TPM"), "{next}");
         assert!(!out.exists());
+        let next_archive = manager
+            .export_archive(
+                id,
+                &dir.path().join("out.boxcraft"),
+                ArchiveExportOptions { without_tpm: true, include_uefi_vars: false },
+            )
+            .unwrap_err();
+        assert!(!next_archive.contains("TPM"), "{next_archive}");
+        assert!(!dir.path().join("out.boxcraft").exists());
     }
 
     #[test]

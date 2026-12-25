@@ -11,11 +11,16 @@ mod export;
 mod guest_tools;
 pub mod install;
 pub use existing::{Existing, ExistingKind, import_check, import_notes, inspect_existing};
-pub use export::{ApplianceExport, ExportOptions, Exported, TPM_LOSS, export_notes, uefi_variables_note};
+pub use export::{
+    ApplianceExport, ArchiveExportOptions, ArchiveSummary, ExportOptions, Exported, TPM_LOSS, export_notes,
+    inspect_archive, is_archive_path, uefi_variables_note,
+};
 pub use guest_tools::{
     DEFAULT_DRIVER_CHECKPOINT_NOTE, DRIVER_CHECKPOINT_POLICY, DriverCheckpoint, DriverRollbackGuidance, GuestTools,
     NetworkDriver, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOOLS_SCOPE, guest_tools, network_driver,
 };
+mod activity_history;
+pub use activity_history::{DiskHistory, DiskRate};
 mod autosnap;
 pub mod credits;
 mod describe;
@@ -36,8 +41,9 @@ pub(crate) use organize::now;
 mod persistent;
 mod preferences;
 pub use preferences::{
-    Closing, Confirmations, ConsoleInput, LanguageChoice, LibraryChoice, NewMachines, OnClose, PREFERENCES_DIR_ENV,
-    PreferenceStore, Preferences, UiPreferences, Updates as UpdatePreferences, default_library, library_choice,
+    Closing, Confirmations, ConsoleInput, ConsoleScaling, LanguageChoice, LibraryChoice, NewMachines, OnClose,
+    PREFERENCES_DIR_ENV, PreferenceStore, Preferences, UiPreferences, Updates as UpdatePreferences, default_library,
+    library_choice,
 };
 mod raw;
 pub use raw::{Refusal, rule_setting};
@@ -47,7 +53,7 @@ mod setup;
 mod shares;
 pub use shares::shares_host;
 mod snaptree;
-pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapshot_listing};
+pub use snaptree::{CurrentState, SnapshotNode, SnapshotPreview, SnapshotRow, SnapshotTree, snapshot_listing};
 mod startable;
 mod storage;
 mod support;
@@ -94,12 +100,13 @@ use thiserror::Error;
 pub use boxcraft_host::bridge::{Bridging, Uplink, UplinkKind, bridging};
 pub use boxcraft_host::gpu_partition;
 pub use boxcraft_host::{
-    Activity, Console, Control, Device, DirectoryTransfer, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host,
-    LiveSession, NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Paste, Readiness3d, RenderNode,
-    SetupStep, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, clipboard_text_limit,
-    clipboard_text_too_large, compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu,
-    live_compatibility, nested_virtualization, open_hypervisor_setup, readiness_3d, renderer, secure_boot_available,
-    secure_boot_microsoft, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
+    Activity, Console, Control, Device, DirectoryTransfer, Frame, GpuReadiness, GuestAgentCapabilities,
+    GuestAgentStatus, GuestExec, GuestInfo, GuestKey, Host, LiveSession, NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE,
+    Notice, Passthrough, Paste, Readiness3d, RenderNode, SetupStep, Status, boot_desktop, boot_emulated,
+    boot_with_devices, check_vm_creation, clipboard_text_limit, clipboard_text_too_large, compatibility, devices,
+    emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility, nested_virtualization,
+    open_hypervisor_setup, readiness_3d, renderer, secure_boot_available, secure_boot_microsoft, swtpm, tpm_available,
+    tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};
@@ -111,9 +118,9 @@ pub use boxcraft_io::osinfo;
 pub use boxcraft_io::{Appliance, Declared, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{
-    Architecture, BootMenu, Clipboard, Clock, CpuModel, Definition, DiskController, DisplayAdapter, Firmware,
-    GuestReset, Machine, MachineId, Network, NetworkCard, Processor, SecureBoot, Serial, SnapshotHardware, Sort,
-    agent_by_default, balloon_floor_mib, time_label, utc_label,
+    Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, Definition, DiskController, DisplayAdapter,
+    Firmware, GuestReset, Machine, MachineId, Network, NetworkCard, Processor, SecureBoot, Serial, SnapshotHardware,
+    Sort, agent_by_default, balloon_floor_mib, time_label, utc_label,
 };
 pub use network::SummarizedCapture;
 
@@ -266,7 +273,12 @@ impl Manager {
         // goes through the disk's own lease, so run before the removal hold below takes the same lock.
         self.finish_disposable(id);
         // Not a lease: removing needs neither the firmware nor the image, only that nothing uses the disk.
-        let _held = self.removal_guard(id)?;
+        let held = self.removal_guard(id)?;
+        // A crash right after registering a clone can leave clone.pending.json behind; retire it before
+        // forgetting the definition so `recover_disk` cannot resurrect the removed machine.
+        if let Some(held) = &held {
+            held.retire_pending().map_err(|e| Error::ManagedDisk(e.to_string()))?;
+        }
         // An interrupted CLI can leave the files of a stopped live session behind.
         self.end_live(id);
         // Before the definition goes, so the folder that stays says what it was and can become it again.

@@ -574,7 +574,7 @@ impl Desktop {
             Some(Page::Install(review)) => review.show(ui, m, self.manager.path(), self.manager.disk_engine(id)),
             Some(Page::InstallMacos(review)) => review.show(ui, m, &self.manager),
             Some(Page::Captures(captures)) => captures.show(ui, &m.config.name),
-            Some(Page::Snapshots(view)) => view.show(ui, m),
+            Some(Page::Snapshots(view)) => view.show(ui, m, &self.manager),
             Some(Page::Clone { name, with_snapshots }) => clone_view(ui, name, with_snapshots, m, &self.manager),
             Some(Page::Encryption(form)) => form.show(ui, m, &mut self.message),
             Some(Page::Log(log)) => {
@@ -935,10 +935,11 @@ pub(super) struct Snapshots {
     proposal: String,
     confirm: Option<(SnapshotAction, String)>,
     rename: Option<(String, String)>,
+    preview: Option<(String, Option<egui::TextureHandle>)>,
 }
 
 impl Snapshots {
-    fn show(&mut self, ui: &mut Ui, machine: &Machine) -> Response {
+    fn show(&mut self, ui: &mut Ui, machine: &Machine, manager: &Manager) -> Response {
         let keep = machine.config.auto_snapshots;
         heading(ui, &boxcraft_i18n::tf!("{}   ·   Snapshots", "{} · 快照", machine.config.name));
         caption(
@@ -1172,6 +1173,28 @@ impl Snapshots {
             && !node.description.is_empty()
         {
             Text::new(format!("Description: {}", node.description)).show(ui);
+        }
+        if let Some(node) = chosen.as_deref().and_then(|name| tree.node(name)) {
+            if self.preview.as_ref().is_none_or(|(name, _)| name != &node.name) {
+                let texture = manager.snapshot_preview(machine.id, node).map(|picture| {
+                    let size = [picture.width as usize, picture.height as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
+                    ui.ctx().load_texture("Snapshot preview", image, egui::TextureOptions::LINEAR)
+                });
+                self.preview = Some((node.name.clone(), texture));
+            }
+            if let Some((_, Some(texture))) = &self.preview {
+                let label = boxcraft_i18n::tf!("Guest display before the snapshot {}", "快照 {} 之前的客户机显示", node.name);
+                let size = texture.size_vec2();
+                let fit = (ui.available_width() / size.x).clamp(0., 1.);
+                ui.add(egui::Image::new((texture.id(), size * fit)).alt_text(label));
+            } else if !node.memory {
+                caption(ui, boxcraft_i18n::tr("No guest display preview for this snapshot."));
+            } else {
+                caption(ui, boxcraft_i18n::tr("No screenshot was saved with this snapshot."));
+            }
+        } else {
+            self.preview = None;
         }
         caption(
             ui,

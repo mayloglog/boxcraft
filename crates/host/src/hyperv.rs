@@ -188,7 +188,7 @@ pub(crate) fn guest(line: &str) -> crate::GuestInfo {
         .take(16)
         .map(|ip| ip.to_string())
         .collect();
-    crate::GuestInfo { os, hostname, addresses }
+    crate::GuestInfo { os, hostname, addresses, ..Default::default() }
 }
 
 #[test]

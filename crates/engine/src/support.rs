@@ -244,6 +244,21 @@ impl Manager {
         }
     }
 
+    /// Read path-free, hostname-free guest agent version and capability status only when the QEMU
+    /// guest is already confirmed running, so stopped machines stay untouched and hostnames/IPs are
+    /// never read for support bundles.
+    fn bundle_guest_agent(&self, id: MachineId) -> Option<crate::GuestAgentStatus> {
+        #[cfg(qemu_host)]
+        {
+            self.instance(id).ok()?.peek_guest_agent()
+        }
+        #[cfg(not(qemu_host))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
     fn support_bundle_for(&self, only: Option<MachineId>, home: Option<&str>) -> Result<SupportBundle, String> {
         let machines = match only {
             Some(id) => vec![self.get(id).map_err(|e| e.to_string())?],
@@ -294,11 +309,14 @@ impl Manager {
                 share["path"] = json!("<shared folder>");
             }
             let log = self.launch_log_read_only(machine.id);
+            let activity = self.bundle_activity(machine.id);
+            let guest_agent = activity.as_ref().and_then(|_| self.bundle_guest_agent(machine.id));
             let mut entry = json!({
                 "definition": definition,
                 "disk_engine": self.disk_engine(machine.id).map(boxcraft_io::storage::Engine::label),
                 "render_backend": render_backend(&machine.config),
-                "activity": self.bundle_activity(machine.id),
+                "activity": activity,
+                "guest_agent": guest_agent,
                 "folder": match self.disk_dir(machine.id) {
                     Ok(dir) => folder(&dir),
                     Err(error) => json!(error),

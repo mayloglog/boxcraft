@@ -731,7 +731,7 @@ impl Manager {
         self.register_import(vec![raw], name, architecture, firmware, Some(resources), guest)
     }
 
-    /// Copy a standalone raw, VDI, VHD or VMDK disk into a new powered-off managed machine. A disk file
+    /// Copy a standalone raw, QCOW2, VDI, VHD or VMDK disk into a new powered-off managed machine. A disk file
     /// records no settings, so `guest` is the only way to say which devices its system expects.
     pub fn import_standalone_disk(
         &mut self,
@@ -803,6 +803,36 @@ impl Manager {
             settings.firmware,
             Some((settings.cpus, settings.memory_mib)),
             None,
+        )
+    }
+
+    /// Copy the validated local disk(s) and settings of a trusted powered-off libvirt/QEMU domain XML.
+    pub fn import_libvirt(
+        &mut self,
+        path: &Path,
+        name: Option<String>,
+        architecture: Option<super::Architecture>,
+    ) -> Result<MachineId, String> {
+        let (disks, settings) = storage::open_libvirt(path).map_err(|err| err.to_string())?;
+        let architecture = match (settings.architecture, architecture) {
+            (Some(known), Some(chosen)) if known != chosen => {
+                return Err("Choose the architecture recorded by the libvirt domain XML".into());
+            }
+            (Some(known), _) => known,
+            (None, Some(chosen)) => chosen,
+            (None, None) => {
+                return Err(
+                    "The libvirt domain XML does not name an architecture. Pass --architecture explicitly.".into()
+                );
+            }
+        };
+        self.register_import(
+            disks,
+            name.or(Some(settings.name)),
+            architecture,
+            settings.firmware,
+            Some((settings.cpus, settings.memory_mib)),
+            settings.guest,
         )
     }
 
@@ -899,6 +929,7 @@ impl Manager {
         if let Some(held) = &held {
             drop_partial(&held.dir);
             held.deletable().map_err(|e| e.to_string())?;
+            held.retire_pending().map_err(|e| e.to_string())?;
         }
         self.end_live(id);
         // Saved first: a deletion that stops after the definition is gone leaves a kept disk with its name.
@@ -1515,7 +1546,7 @@ mod tests {
         use crate::EngineChoice;
         let dir = tempfile::tempdir().unwrap();
         let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
-        let config = Definition { name: "Lab".into(), cpus: 3, disk_gib: 1, ..Default::default() };
+        let config = Definition { name: "Lab".into(), cpus: 2, disk_gib: 1, ..Default::default() };
         let id = manager.create(config).unwrap();
         manager.allocate_disk_on(id, EngineChoice::Qemu).unwrap();
         let before = manager.get(id).unwrap().clone();
@@ -1524,10 +1555,10 @@ mod tests {
 
         manager.remove(id).unwrap();
         let kept = manager.kept_disks().unwrap();
-        assert_eq!((kept[0].name.as_deref(), kept[0].cpus), (Some("Lab"), Some(3)));
+        assert_eq!((kept[0].name.as_deref(), kept[0].cpus), (Some("Lab"), Some(2)));
         let restored = manager.restore_kept_disk(id, None).unwrap();
         let machine = manager.get(id).unwrap();
-        assert_eq!((restored.name.as_str(), machine.config.cpus, &machine.disk), ("Lab", 3, &before.disk));
+        assert_eq!((restored.name.as_str(), machine.config.cpus, &machine.disk), ("Lab", 2, &before.disk));
         assert_eq!(machine.config.network, boxcraft_model::Network::Disconnected);
         assert_eq!(std::fs::read(&image).unwrap(), bytes, "the disk is not changed");
         assert!(manager.kept_disks().unwrap().is_empty());

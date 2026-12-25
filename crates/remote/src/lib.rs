@@ -16,6 +16,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_REQUEST: usize = 4096;
 pub const MAX_REPLY: usize = 1024 * 1024;
 pub const RPC_PATH: &str = "/api/v1/rpc";
+pub const HOST_FINGERPRINT_HEADER: &str = "X-BoxCraft-Host-Fingerprint";
 pub const MAX_REMOTE_KEY_LEN: usize = 64;
 pub const MAX_REMOTE_TEXT_LEN: usize = 256;
 pub const MAX_REMOTE_CLICK_COUNT: u8 = 3;
@@ -67,6 +68,50 @@ pub const fn validate_remote_scroll(notches: i8) -> Result<(), &'static str> {
     } else {
         Err("Remote scroll notches must be between -10 and 10 and non-zero.")
     }
+}
+
+/// Validate a remote pointer drag between two distinct source framebuffer pixels.
+pub const fn validate_remote_drag(from_x: u16, from_y: u16, to_x: u16, to_y: u16) -> Result<(), &'static str> {
+    if from_x == to_x && from_y == to_y { Err("Remote drag start and end points must differ.") } else { Ok(()) }
+}
+
+/// Validate and normalize a BoxCraft remote host identity fingerprint (`sha256:<64 hex digits>`).
+pub fn normalize_host_fingerprint(input: &str) -> Result<String, &'static str> {
+    let trimmed = input.trim();
+    let Some((prefix, hex)) = trimmed.split_once(':') else {
+        return Err("Host fingerprint must be sha256:<64 hex characters>.");
+    };
+    if !prefix.eq_ignore_ascii_case("sha256") || hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Host fingerprint must be sha256:<64 hex characters>.");
+    }
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
+}
+
+/// Verify an optional observed `X-BoxCraft-Host-Fingerprint` header value against an optional
+/// expected fingerprint. Returns the normalized observed fingerprint when valid.
+pub fn verify_host_fingerprint(expected: Option<&str>, observed: Option<&str>) -> Result<Option<String>, String> {
+    let observed_norm = observed
+        .map(normalize_host_fingerprint)
+        .transpose()
+        .map_err(|_| "Server returned a malformed X-BoxCraft-Host-Fingerprint header.".to_owned())?;
+    let Some(expected_raw) = expected else {
+        return Ok(observed_norm);
+    };
+    let expected_norm = normalize_host_fingerprint(expected_raw).map_err(str::to_owned)?;
+    let Some(actual) = observed_norm else {
+        return Err(
+            "Server did not report X-BoxCraft-Host-Fingerprint. Refusing pinned connection; verify server version and CORS headers."
+                .into(),
+        );
+    };
+    let mut diff = 0u8;
+    for (a, b) in expected_norm.as_bytes().iter().zip(actual.as_bytes().iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(format!("Host fingerprint mismatch: expected {expected_norm}, server reported {actual}."));
+    }
+    Ok(Some(actual))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +170,8 @@ pub enum Operation {
     TypeText { id: MachineId, text: String },
     /// Click at source guest framebuffer pixel coordinates. Requires --allow-input.
     Click { id: MachineId, x: u16, y: u16, button: RemotePointerButton, count: u8 },
+    /// Drag the primary pointer button between two source guest framebuffer pixels. Requires --allow-input.
+    Drag { id: MachineId, from_x: u16, from_y: u16, to_x: u16, to_y: u16 },
     /// Scroll the pointer wheel at source guest framebuffer coordinates. Requires --allow-input.
     Scroll {
         id: MachineId,
@@ -572,6 +619,7 @@ mod tests {
             Operation::Key { id, key: "ctrl+alt+backspace".into(), confirm: false },
             Operation::TypeText { id, text: "hello\n".into() },
             Operation::Click { id, x: 100, y: 200, button: RemotePointerButton::Left, count: 2 },
+            Operation::Drag { id, from_x: 10, from_y: 20, to_x: 110, to_y: 120 },
             Operation::Scroll { id, x: 100, y: 200, notches: -3 },
             Operation::ReleaseKeys { id },
         ] {
@@ -604,6 +652,10 @@ mod tests {
         assert!(validate_remote_scroll(0).is_err());
         assert!(validate_remote_scroll(11).is_err());
         assert!(validate_remote_scroll(-11).is_err());
+
+        assert!(validate_remote_drag(10, 20, 30, 20).is_ok());
+        assert!(validate_remote_drag(10, 20, 10, 40).is_ok());
+        assert!(validate_remote_drag(10, 20, 10, 20).is_err());
     }
 
     #[test]
@@ -705,5 +757,33 @@ mod tests {
         assert_eq!(RemoteControl::Pause.label(), "Pause");
         assert_eq!(RemoteControl::Resume.label(), "Resume");
         assert_eq!(RemoteControl::Shutdown.label(), "Shut down");
+    }
+
+    #[test]
+    fn host_fingerprint_normalization_and_verification_enforce_exact_identity() {
+        let lower = format!("sha256:{}", "a1".repeat(32));
+        let upper = format!("  SHA256:{} \n", "A1".repeat(32));
+        let other = format!("sha256:{}", "b2".repeat(32));
+
+        assert_eq!(normalize_host_fingerprint(&upper).unwrap(), lower);
+        for bad in [
+            "",
+            "md5:1234",
+            "sha256:short",
+            &format!("sha256:{}", "zz".repeat(32)),
+            &format!("sha256:{}a", "a1".repeat(32)),
+        ] {
+            assert!(normalize_host_fingerprint(bad).is_err(), "{bad:?}");
+        }
+
+        // Unpinned accepts absent or valid observed fingerprint, rejects malformed header.
+        assert_eq!(verify_host_fingerprint(None, None).unwrap(), None);
+        assert_eq!(verify_host_fingerprint(None, Some(&upper)).unwrap().as_deref(), Some(lower.as_str()));
+        assert!(verify_host_fingerprint(None, Some("not-a-fingerprint")).unwrap_err().contains("malformed"));
+
+        // Pinned requires matching observed header and rejects missing or mismatched hosts.
+        assert_eq!(verify_host_fingerprint(Some(&upper), Some(&lower)).unwrap().as_deref(), Some(lower.as_str()));
+        assert!(verify_host_fingerprint(Some(&lower), None).unwrap_err().contains("did not report"));
+        assert!(verify_host_fingerprint(Some(&lower), Some(&other)).unwrap_err().contains("mismatch"));
     }
 }

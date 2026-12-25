@@ -416,8 +416,16 @@ fn detached_qemu_blocks_library_changes_and_snapshots() {
             .is_err()
     );
     assert!(owner.remove(id).is_err());
+    assert!(owner.remove_deleting_files(id).is_err());
+    let disk_path = owner.disk_dir(id).unwrap().join("disk.qcow2");
+    assert!(disk_path.is_file(), "refused deletion must leave the in-use disk intact");
     drop(child);
     owner.lease(id).unwrap();
+    // A damaged image that is not locked by QEMU must still be removable and deletable.
+    fs::write(&disk_path, b"corrupt").unwrap();
+    let removal = owner.remove_deleting_files(id).unwrap();
+    assert!(matches!(removal, boxcraft_engine::DiskRemoval::Deleted { .. }), "{removal:?}");
+    assert!(!disk_path.exists());
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -466,26 +474,30 @@ fn clone_is_an_independent_copy_of_current_disk_sectors() {
 #[test]
 #[ignore = "requires qemu-img and UEFI firmware BoxCraft can find"]
 fn efi_clone_has_a_separate_variable_store() {
-    use boxcraft_engine::SnapshotAction::Create;
+    use boxcraft_engine::SnapshotAction::{Create, Restore};
     let tmp = tempfile::tempdir().unwrap();
     let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
     let id = owner
         .create(Definition { name: "Source".into(), firmware: Firmware::Uefi, disk_gib: 1, ..Default::default() })
         .unwrap();
     owner.allocate_disk(id).unwrap();
-    assert!(owner.snapshot(id, "EFI", Create).is_err());
     let source = owner.lease(id).unwrap().efi.unwrap().1;
-    let mut bytes = fs::read(&source).unwrap();
+    let original = fs::read(&source).unwrap();
+    owner.snapshot(id, "EFI", Create).unwrap();
+    let mut bytes = original.clone();
     bytes[0] ^= 1;
     fs::write(&source, &bytes).unwrap();
     let clone = owner.clone_machine(id, "Copy".into()).unwrap();
     let copy = owner.lease(clone).unwrap().efi.unwrap().1;
     assert_ne!(source, copy);
     assert_eq!(fs::read(&copy).unwrap(), bytes);
+    assert!(owner.snapshots(clone).unwrap().is_empty());
     fs::write(&copy, []).unwrap();
     assert_eq!(fs::read(&source).unwrap(), bytes);
     assert!(owner.lease(clone).is_err());
     owner.lease(id).unwrap();
+    owner.snapshot(id, "EFI", Restore).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
 }
 
 #[test]
@@ -681,14 +693,18 @@ fn failed_inventory_commit_recovers_only_the_published_machine_and_clone() {
     fs::remove_file(&path).unwrap();
     fs::rename(saved, &path).unwrap();
 
-    // Another writer changes the library before the first client recovers.
+    // Another writer changes the same target machine and adds a conflicting name before the first client recovers.
     let mut peer = Manager::open(Some(path.clone())).unwrap();
+    let mut target_edit = peer.get(target).unwrap().config.clone();
+    target_edit.notes = "edited by peer".into();
+    peer.update(target, target_edit).unwrap();
     let other = peer.create(Definition { name: "Copy".into(), disk_gib: 1, ..Default::default() }).unwrap();
     let changed = fs::read(&path).unwrap();
     assert!(owner.recover_disk(target).is_err());
     assert!(owner.recover_disk(clone).is_err());
     assert_eq!(fs::read(&path).unwrap(), changed);
     owner.reload().unwrap();
+    assert_eq!(owner.get(target).unwrap().config.notes, "edited by peer");
     assert!(owner.allocate_disk(target).is_err());
     assert!(owner.recover_disk(clone).is_err()); // same name as another entry
     assert!(dir.join("clone.pending.json").is_file());

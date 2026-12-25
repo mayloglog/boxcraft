@@ -151,7 +151,15 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         "config.watchdog" if c.architecture.resolved() == boxcraft_model::Architecture::Aarch64 => {
             return if c.watchdog { Here::Refused } else { Here::Unused };
         }
-        "config.boot_menu" if c.architecture.resolved() == boxcraft_model::Architecture::Aarch64 => {
+        "config.boot_menu" | "config.boot_order"
+            if c.architecture.resolved() == boxcraft_model::Architecture::Aarch64 =>
+        {
+            return Here::Unused;
+        }
+        "config.vram_mib"
+            if c.architecture.resolved() == boxcraft_model::Architecture::Aarch64
+                && boxcraft_host::arm_display(c) == "ramfb" =>
+        {
             return Here::Unused;
         }
         "config.disk_controller" => return given(DiskBus::of(c).label(), c.disk_controller.label()),
@@ -208,7 +216,7 @@ fn reads(machine: &Machine, runner: Runner, key: &str, linux_only: bool) -> Here
     if key == "config.watchdog" && runner == Runner::Native {
         return if machine.config.watchdog { Here::Refused } else { Here::Unused };
     }
-    if matches!(key, "config.guest_reset" | "config.boot_menu") && runner == Runner::Native {
+    if matches!(key, "config.guest_reset" | "config.boot_menu" | "config.boot_order") && runner == Runner::Native {
         return Here::Unused;
     }
     if linux_only && runner != Runner::Linux { Here::Unused } else { Here::Used }
@@ -410,6 +418,14 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             false,
         ),
         row(
+            "config.boot_order",
+            "Boot order",
+            c.boot_order.label().into(),
+            "Optical first tries the attached ISO before the system disk on ordinary x86 QEMU starts. Without an ISO, the disk starts as usual. Installer and floppy starts do not change.",
+            General,
+            false,
+        ),
+        row(
             "config.keep_running_on_close",
             "Keep running on close",
             on(c.keep_running_on_close),
@@ -578,6 +594,14 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Render node",
             c.render_node.clone().unwrap_or_else(|| "Automatic".into()),
             "The GPU of this computer a VirtIO 3D display draws with. Automatic uses the boot GPU's.",
+            Display,
+            true,
+        ),
+        row(
+            "config.vram_mib",
+            "Video memory (VRAM)",
+            c.vram_mib.map_or_else(|| "Automatic".into(), memory),
+            "Per-VM video memory or VirtIO GPU host-memory budget in MiB. Standard VGA takes 16–256 MiB; VirtIO takes 16–4096 MiB.",
             Display,
             true,
         ),
@@ -782,7 +806,7 @@ mod tests {
     fn every_saved_setting_is_described_and_a_change_to_it_shows() {
         // Every optional member set away from its default, so each one is written out.
         let full = machine(json!({
-            "display": "virtio", "render_node": "/dev/dri/renderD129", "monitors": 2, "cpus": 2, "disk_controller": "ide", "clipboard": {"to_guest": true, "to_host": true, "automatic": true}, "serial": "log", "tpm": true,
+            "display": "virtio", "render_node": "/dev/dri/renderD129", "vram_mib": 512, "monitors": 2, "cpus": 2, "disk_controller": "ide", "clipboard": {"to_guest": true, "to_host": true, "automatic": true}, "serial": "log", "tpm": true,
             "firmware": "uefi", "architecture": "x86_64", "secure_boot": "capable", "auto_snapshots": 3,
             "processor": {"sockets": 2, "nested": true, "model": "baseline"}, "sound": true, "balloon": true,
             "overcommit": true, "network_delay_ms": 20, "remote_display": {"port": 5901, "address": "0.0.0.0"},
@@ -928,5 +952,35 @@ mod tests {
         // `config.disk_gib` is not a member of `disk`, and `config` alone names no single setting.
         assert_eq!(label("config.disk_gib"), Some("Disk capacity"));
         assert_eq!(label("config"), None);
+    }
+
+    #[cfg(qemu_host)]
+    #[test]
+    fn arm_ramfb_reports_vram_budget_as_unused_while_virtio_uses_it() {
+        let arm_vga = machine(json!({
+            "architecture": "aarch64",
+            "firmware": "uefi",
+            "display": "vga",
+            "vram_mib": 64
+        }));
+        let arm_win = machine(json!({
+            "architecture": "aarch64",
+            "firmware": "uefi",
+            "guest": "Windows 11",
+            "vram_mib": 64
+        }));
+        let arm_virtio = machine(json!({
+            "architecture": "aarch64",
+            "firmware": "uefi",
+            "display": "virtio",
+            "vram_mib": 256
+        }));
+        let find = |m: &Machine, runner: Runner| {
+            describe_for(m, runner).into_iter().find(|row| row.key == "config.vram_mib").unwrap().here
+        };
+        assert_eq!(find(&arm_vga, Runner::Linux), Here::Unused);
+        assert_eq!(find(&arm_win, Runner::Qemu), Here::Unused);
+        assert_eq!(find(&arm_virtio, Runner::Linux), Here::Used);
+        assert_eq!(find(&arm_virtio, Runner::Qemu), Here::Used);
     }
 }

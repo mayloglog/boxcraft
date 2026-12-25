@@ -86,11 +86,47 @@ pub(super) fn choice(ui: &mut Ui, label: &'static str, chosen: bool) -> bool {
 pub(super) fn dialog() -> FileDialog {
     FileDialog::open()
         .title(boxcraft_i18n::tr("Add an existing machine or disk"))
-        .filter("Machines and disks", &["vbox", "vmx", "img", "raw", "vdi", "vhd", "vmdk"])
+        .filter(
+            boxcraft_i18n::tr("Machines and disks"),
+            &["vbox", "vmx", "xml", "img", "raw", "qcow2", "vdi", "vhd", "vmdk"],
+        )
         .filter(boxcraft_i18n::tr("VirtualBox machine (.vbox)"), &["vbox"])
         .filter(boxcraft_i18n::tr("VMware machine (.vmx)"), &["vmx"])
+        .filter(boxcraft_i18n::tr("Libvirt / QEMU domain (.xml)"), &["xml"])
         .filter(boxcraft_i18n::tr("Raw disk (.img, .raw)"), &["img", "raw"])
-        .filter(boxcraft_i18n::tr("Virtual disk (.vdi, .vhd, .vmdk)"), &["vdi", "vhd", "vmdk"])
+        .filter(boxcraft_i18n::tr("Virtual disk (.qcow2, .vdi, .vhd, .vmdk)"), &["qcow2", "vdi", "vhd", "vmdk"])
+}
+
+fn import_scope_copy(kind: ExistingKind) -> (&'static str, &'static str) {
+    match kind {
+        ExistingKind::VirtualBox => (
+            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware, a recorded guest OS hint, and the contents of the supported disks beside the settings file. The lowest-numbered disk slot becomes the system disk."),
+            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network."),
+        ),
+        ExistingKind::Libvirt => (
+            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware and the contents of up to four supported local disks referenced by the XML, including paths outside the XML's folder. An explicit disk boot order picks the system disk; otherwise the first listed disk is used."),
+            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound, display and TPM settings, libvirt NVRAM variables, optical and floppy media. The new machine is powered off and disconnected from the network."),
+        ),
+        ExistingKind::Vmware => (
+            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file."),
+            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network."),
+        ),
+        ExistingKind::Disk => (
+            boxcraft_i18n::tr("Carried over: the contents of the disk. The new machine gets default processors and memory."),
+            boxcraft_i18n::tr("Not carried over: anything else, because a disk file records no machine settings. The new machine is powered off and disconnected from the network."),
+        ),
+    }
+}
+
+fn offered_architectures(found: &Existing) -> &'static [Architecture] {
+    if found.architecture == Some(Architecture::Aarch64) {
+        &[Architecture::Aarch64]
+    } else if matches!(found.kind, ExistingKind::VirtualBox | ExistingKind::Vmware) {
+        &[Architecture::X86, Architecture::X86_64]
+    } else {
+        &[Architecture::X86, Architecture::X86_64, Architecture::Aarch64]
+    }
+}
 }
 
 impl Review {
@@ -171,22 +207,9 @@ impl Review {
         }
         ui.add_space(8.);
         section(ui, boxcraft_i18n::tr("What an import does"));
-        Text::new(if self.found.kind == ExistingKind::VirtualBox {
-            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware, a recorded guest OS hint, and the contents of the supported disks beside the settings file. The lowest-numbered disk slot becomes the system disk.")
-        } else if machine {
-            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file.")
-        } else {
-            boxcraft_i18n::tr("Carried over: the contents of the disk. The new machine gets default processors and memory.")
-        })
-        .show(ui);
-        Text::new(if self.found.kind == ExistingKind::VirtualBox {
-            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network.")
-        } else if machine {
-            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network.")
-        } else {
-            boxcraft_i18n::tr("Not carried over: anything else, because a disk file records no machine settings. The new machine is powered off and disconnected from the network.")
-        })
-        .show(ui);
+        let (carried_over, not_carried_over) = import_scope_copy(self.found.kind);
+        Text::new(carried_over).show(ui);
+        Text::new(not_carried_over).show(ui);
         ui.add_space(8.);
         section(ui, boxcraft_i18n::tr("Import a copy"));
         if APPLE_MANAGED_HOST {
@@ -198,14 +221,7 @@ impl Review {
         ui.horizontal_wrapped(|ui| {
             // The VirtualBox Arm platform specifies Arm64; older x86 settings still need bitness.
             Text::new(boxcraft_i18n::tr("Architecture")).show(ui);
-            let offered: &[Architecture] = if self.found.architecture == Some(Architecture::Aarch64) {
-                &[Architecture::Aarch64]
-            } else if machine {
-                &[Architecture::X86, Architecture::X86_64]
-            } else {
-                &[Architecture::X86, Architecture::X86_64, Architecture::Aarch64]
-            };
-            for &architecture in offered {
+            for &architecture in offered_architectures(&self.found) {
                 if choice(ui, architecture.label(), self.form.architecture == Some(architecture)) {
                     self.form.architecture = Some(architecture);
                     // The Arm board starts with UEFI only.
@@ -523,5 +539,18 @@ mod tests {
         review.form.architecture = Some(Architecture::X86);
         review.host_refusal();
         assert_eq!(review.host.as_ref().map(|(asked, _)| asked.0), Some(Architecture::X86));
+    }
+
+    #[test]
+    fn libvirt_review_describes_referenced_disks_and_offers_arm64_when_architecture_is_omitted() {
+        let (carried, omitted) = import_scope_copy(ExistingKind::Libvirt);
+        assert!(carried.contains("up to four") && carried.contains("outside the XML"));
+        assert!(!omitted.contains("further disks"));
+        let (_, vmware_omitted) = import_scope_copy(ExistingKind::Vmware);
+        assert!(vmware_omitted.contains("further disks"));
+        let libvirt = found(ExistingKind::Libvirt, Some(Firmware::Uefi));
+        assert_eq!(offered_architectures(&libvirt), &[Architecture::X86, Architecture::X86_64, Architecture::Aarch64]);
+        let vbox = found(ExistingKind::VirtualBox, Some(Firmware::Bios));
+        assert_eq!(offered_architectures(&vbox), &[Architecture::X86, Architecture::X86_64]);
     }
 }

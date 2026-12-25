@@ -28,7 +28,7 @@ Each boot uses a temporary Hyper-V VM that attaches the disk and is removed afte
 - **The guest runs only while its console is open.** Closing the console, the desktop or VMConnect cuts power, so shut the guest down first. There is no background running or reconnect.
 - **UEFI boot entries are not kept between boots.** The firmware starts the disk through its fallback loader, `\EFI\BOOT\BOOTX64.EFI`. Windows, Ubuntu, Fedora and Alpine install that file. Debian 13.8 does too: its installer wrote `\EFI\BOOT` on this host and the installed system started from the disk. A guest that only registers its own firmware entry, as a plain `grub-install` does, has its loader under `\EFI\<name>` alone. Before a start from disk without an installer ISO, BoxCraft attaches such a disk to Windows for a moment, without a drive letter, and copies that folder's `shimx64.efi`, `grubx64.efi` or `systemd-bootx64.efi` and the files beside it to `\EFI\BOOT`. It does this only when the fallback loader is missing and exactly one folder holds a loader, and it changes nothing else on the disk. A disk with two such folders is left alone and will not start until one loader is installed to the removable media path. This was checked with an Alpine install rearranged to that layout. BIOS guests are not affected.
 - **Secure Boot is off and there is no TPM**, so Windows 11 Setup is not supported.
-- **NAT uses Hyper-V's Default Switch.** Set the machine's network to NAT, in **Settings → Network** or with `boxcraft-cli edit MACHINE_ID --network nat`, to give the next disk boot one adapter there, also while an installer ISO is attached. Disconnected, the default, gives the guest no adapter. BoxCraft changes nothing in the host's network and refuses to start if the switch is missing. See the [Windows host notes](HOSTS.md#windows-handoff-test) for the cable command and guest drivers.
+- **NAT uses Hyper-V's Default Switch.** NAT is the default for new machines. It gives the next disk boot one adapter there, also while an installer ISO is attached. Choose **Disconnected** in **Settings → Network** or run `boxcraft-cli edit MACHINE_ID --network disconnected` to boot without an adapter. BoxCraft changes nothing in the host's network and refuses to start if the switch is missing. See the [Windows host notes](HOSTS.md#windows-handoff-test) for the cable command and guest drivers.
 - **There is no port forwarding.** Saved rules are kept but not applied. Programs on this computer can connect to the guest's own address instead.
 - A second start is refused while the disk is in use, by BoxCraft's lock on `hyperv-disk.json` and again by Hyper-V before the VM is created. Before each boot Hyper-V must report a dynamic VHDX of the recorded capacity with no parent disk.
 - The machine folders inherit the permissions of the library's folder. Keep the library in a folder only you can use, on a local drive.
@@ -148,7 +148,9 @@ A QCOW2 image and a folder of VHDX copies only hold a flat list, so BoxCraft kee
 - Memory and automatic are read from the image and the name, not from the record. The time comes from the record, or from the image for a snapshot without one. On a running guest such a snapshot shows no time.
 - By default a clone starts without snapshots and without a record; pass `--with-snapshots` on a QEMU disk to copy the offline snapshot tree and checkpoints. Removing a machine with its files deletes the record with them.
 
-Use `boxcraft-cli snapshot UUID describe NAME --description "Before updating drivers"` while the guest is powered off. Descriptions are optional, with one line of up to 256 characters. Pass `--description ""` to clear one. The description stays with the snapshot when renamed. It appears on the selected snapshot in the desktop and as the optional `description` field of its `tree` node in the CLI and MCP listing. It is stored in `snapshots.json`, outside the disk image. There is no screenshot preview or desktop editing in this version.
+Use `boxcraft-cli snapshot UUID describe NAME --description "Before updating drivers"` while the guest is powered off. Descriptions are optional, with one line of up to 256 characters. Pass `--description ""` to clear one. The description stays with the snapshot when renamed. It appears on the selected snapshot in the desktop and as the optional `description` field of its `tree` node in the CLI and MCP listing. It is stored in `snapshots.json`, outside the disk image. Editing a description still uses the CLI or MCP.
+
+On Linux x86-64, eligible snapshots taken while a BIOS disk guest is running or paused also try to save a small screenshot of the primary display just before QEMU saves the snapshot. Select the snapshot to see it in the desktop. The screenshot is kept privately beside the disk; it can contain whatever was on the guest's screen. There is no preview for an offline snapshot. If the live display could not be captured, the snapshot is still usable. A rename keeps its preview, deletion removes it, and clones and exports leave previews behind.
 
 ### Snapshot a running guest
 
@@ -607,15 +609,17 @@ To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the 
 | VirtualBox-style OVF/OVA with one stream-optimized VMDK | Preview; copy and register the bounded standalone format on Linux x86-64 | Checked with appliances VBoxManage exported from a synthetic disk (see the [compatibility check](#virtualbox-compatibility-check)), not with an installed guest. Multiple disks/systems and manifest verification need separate coverage. |
 | Native `.vbox` VM settings | Cold x86-family machine on Linux x86-64 or supported QEMU hosts; Arm64 UEFI on Apple silicon QEMU; adjacent standalone VDI, VHD or sparse VMDK disks (multiple on Linux x86-64 and Apple silicon QEMU) | No snapshots, attached removable media, saved state, external paths or original controller/network settings. |
 | Native VMware `.vmx` settings | Linux x86-64 CLI: one cold x86-family machine with one adjacent single-file growable VMDK | Hand-written fixtures only, not real VMware files. Workstation's default split disk, preallocated disks, snapshots, linked clones, suspended or encrypted machines and original devices are refused or not carried over. |
+| Libvirt / QEMU domain `.xml` (GNOME Boxes, virt-manager) | Cold QEMU/KVM HVM machine with 1 to 4 local file disks (`qcow2`, `raw`, `vdi`, `vhd`, `vmdk`, including extensionless QCOW2 images) | Preserves name/title, vCPUs, memory, architecture and BIOS/UEFI firmware; ignores CD-ROM/floppy media. Backing chains, encrypted disks, block/LUN/network disks and external entities are refused. Libvirt NVRAM, TPM state, network config and hardware UUIDs are not carried over. |
+| Standalone QEMU QCOW2 v2/v3 | Linux x86-64, Apple silicon QEMU and Windows CLI: uncompressed and deflate-compressed standalone disks | Backing files, external data files, internal snapshots, encryption, dirty/corrupt flags, extended L2 and zstd compression are refused. A loose disk does not provide machine settings. |
 | Standalone VirtualBox VDI 1.1 | Linux x86-64 CLI and desktop: fixed and dynamically allocated, one disk, no snapshots | A loose disk does not provide machine settings. |
 | Standalone VHD 1.0 | Linux x86-64 CLI: fixed and dynamically allocated, no parent | Differencing and split VHD and VHDX are not accepted. |
 | Standalone sparse VMDK | Linux x86-64 CLI: self-contained streamOptimized and monolithicSparse | Flat, split, backing disks and other layouts are unsupported. |
 | Standalone legacy Parallels HDD | Unsupported as machine import | Needs a distinct bounded reader. |
 | Snapshots, backing files, saved memory state, encryption, raw-device mappings | Unsupported | Require separately verified chains or explicit export/flattening. Never open arbitrary paths or attach physical disks from an appliance. Saved state is not a substitute for a cold boot. |
 
-In the desktop, **File → Add existing machine or disk…** (Ctrl+Shift+A, or Shift+Command+A on a Mac; also **Add existing** on the Get started page) opens a `.vbox` or `.vmx` settings file or a standalone `.img`, `.raw`, `.vdi`, `.vhd` or `.vmdk` disk. Choosing a file only reads it: the page shows the name, firmware, processor count, memory and disk size it found and what an import does not carry over, and a file the engine refuses opens no page and gives the reason. Choose x86 bitness when the machine records an x86 platform; an Arm64 VirtualBox machine preselects its architecture. For a standalone disk choose its architecture, firmware and optionally its guest label, tick that the source is shut down and trusted, and choose **Import**. The page lists what the import will not carry over, the UEFI variables among them. The copy runs in the background with the same checks as the commands below, and the new machine is selected, powered off and disconnected from the network. `boxcraft-cli inspect FILE` prints the same reading as JSON. On an Apple silicon Mac the import runs in the desktop when QEMU can run the machine, the page names the engine, which is QEMU with an x86 guest emulated, and **Start VM** then boots it in the console. On Windows the desktop does not manage QEMU disks yet, so **Import** stays off there with that reason; use the commands below.
+In the desktop, **File → Add existing machine or disk…** (Ctrl+Shift+A, or Shift+Command+A on a Mac; also **Add existing** on the Get started page) opens a `.vbox` or `.vmx` settings file or a standalone `.img`, `.raw`, `.qcow2`, `.vdi`, `.vhd` or `.vmdk` disk. Choosing a file only reads it: the page shows the name, firmware, processor count, memory and disk size it found and what an import does not carry over, and a file the engine refuses opens no page and gives the reason. Choose x86 bitness when the machine records an x86 platform; an Arm64 VirtualBox machine preselects its architecture. For a standalone disk choose its architecture, firmware and optionally its guest label, tick that the source is shut down and trusted, and choose **Import**. The page lists what the import will not carry over, the UEFI variables among them. The copy runs in the background with the same checks as the commands below, and the new machine is selected, powered off and disconnected from the network. `boxcraft-cli inspect FILE` prints the same reading as JSON. On an Apple silicon Mac the import runs in the desktop when QEMU can run the machine, the page names the engine, which is QEMU with an x86 guest emulated, and **Start VM** then boots it in the console. On Windows the desktop does not manage QEMU disks yet, so **Import** stays off there with that reason; use the commands below.
 
-To copy a standalone raw, VDI, VHD or sparse VMDK disk into a new powered-off machine, supply its source architecture and firmware:
+To copy a standalone raw, QCOW2, VDI, VHD or sparse VMDK disk into a new powered-off machine, supply its source architecture and firmware:
 
 ```sh
 boxcraft-cli import-disk ./legacy.vdi --name "Old VM" --architecture x86_64 --firmware bios
@@ -696,28 +700,28 @@ This importer was built from the public `.vmx` key names and checked against han
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot. On Apple silicon and Windows an import always makes a QEMU disk; an Apple raw disk or a Hyper-V VHDX can neither be imported into nor exported. Migrated guests may require firmware, drivers or security devices not provided by the target host.
 
-### Copy a disk from GNOME Boxes
+### Copy a machine or disk from GNOME Boxes / libvirt
 
-BoxCraft cannot read a libvirt domain XML file or reuse its NVRAM. If the source has a single trusted standalone QCOW2 disk, you can copy its guest-visible contents through VDI, which BoxCraft already imports. This is not a way to attach the original disk or preserve snapshots, settings or firmware state.
+BoxCraft can inspect and import a cold libvirt/QEMU domain XML file (such as `~/.config/libvirt/qemu/MachineName.xml` from GNOME Boxes or virt-manager) or a standalone QCOW2 disk directly, without converting through another format. This creates an independent managed copy and does not attach the original file in place or reuse libvirt NVRAM or TPM state.
 
-1. Shut down the source guest completely in GNOME Boxes. Do not use this procedure for a running or suspended guest, an encrypted image, or a disk with a backing file or external data file. Confirm the guest architecture and whether it used BIOS or UEFI before leaving the source settings.
-2. Set `source` to the trusted QCOW2 file. Write to a new private scratch folder, not to the original disk or the BoxCraft library. Use a volume with enough space for the temporary VDI and the new managed copy.
-
-   ```sh
-   source=/absolute/path/to/source.qcow2
-   scratch=$(mktemp -d)
-   qemu-img convert -f qcow2 -O vdi "$source" "$scratch/boxcraft-copy.vdi" &&
-     qemu-img compare -f qcow2 -F vdi "$source" "$scratch/boxcraft-copy.vdi"
-   ```
-
-3. If both commands succeed, select the new VDI in **File → Add existing machine or disk…** or use the CLI. For an x86-64 guest that used BIOS:
+1. Shut down the source guest completely in GNOME Boxes or virt-manager. Do not import a running or suspended guest, an encrypted image, or a disk with a backing file or external data file. Both the XML and each referenced disk must be regular local files owned by your account, without links or network share paths.
+2. Select the domain `.xml` file (or a standalone `.qcow2` disk) in **File → Add existing machine or disk…**, or inspect and import it from the CLI:
 
    ```sh
-   boxcraft-cli inspect "$scratch/boxcraft-copy.vdi"
-   boxcraft-cli import-disk "$scratch/boxcraft-copy.vdi" --architecture x86_64 --firmware bios --name "Migrated guest"
+   boxcraft-cli inspect ~/.config/libvirt/qemu/MachineName.xml
+   boxcraft-cli import-libvirt ~/.config/libvirt/qemu/MachineName.xml --trust-source
    ```
 
-   Choose the source guest's actual firmware. UEFI imports use new variables, not the libvirt NVRAM: a guest that needs a saved boot entry may need boot repair. Import does not prove the guest will start. Review the copied machine's settings while it is powered off and disconnected, and keep the original until you have verified the copy. After a successful import, the managed machine does not depend on the scratch VDI.
+   The importer opens the absolute local disk paths recorded in the XML (up to four disks, honoring explicit `<boot order>` to select the system disk). If a referenced disk was moved, update its `<source file=...>` path in a copy of the XML before inspecting it. In the Flatpak build, picking an `.xml` through the document portal does not grant sandbox access to referenced host disk paths outside the portal: import standalone `.qcow2` disks directly or use a non-Flatpak installation.
+
+   Or import a standalone `.qcow2` disk directly (supplying its actual architecture and firmware):
+
+   ```sh
+   boxcraft-cli inspect /absolute/path/to/source.qcow2
+   boxcraft-cli import-disk /absolute/path/to/source.qcow2 --architecture x86_64 --firmware bios --name "Migrated guest"
+   ```
+
+   UEFI imports initialize fresh QEMU variables rather than reusing libvirt NVRAM: a guest that relies on a saved boot entry may need boot repair. Review the copied machine's settings while it is powered off and disconnected, and keep the original until you have verified the copy.
 
 ## See every disk and disc
 
@@ -841,6 +845,20 @@ The command prints what the appliance holds under `carried` and what it leaves o
 | Every other hardware setting | Display adapter, disk controller, network card, sound, clock and the rest start at their defaults. The descriptor lists an IDE controller for an x86 machine and a SATA controller for an Arm64 one and no network card. BoxCraft chooses an imported machine's devices from its architecture and guest label, not from these items. |
 
 This is a cold migration, not a complete backup. For one-file OVA exports, the compressed archive member must fit the standard ustar size limit. The appliance is unsigned and contains the source disk data: export it only to a trusted destination.
+
+### Export and import a portable native archive (`.boxcraft`)
+
+To carry a powered-off QEMU machine together with all attached data disks, its full offline snapshot tree (`snapshots.json` and per-snapshot hardware metadata), and its sanitized portable machine definition between BoxCraft libraries, use a portable native `.boxcraft` archive:
+
+```sh
+"$cli" export-archive "$id" ./lab.boxcraft
+"$cli" export-archive "$id" ./uefi-lab.boxcraft --include-uefi-vars
+"$cli" inspect ./lab.boxcraft
+"$cli" import-archive ./lab.boxcraft --trust-source
+```
+
+- **Manifest-first and SHA-256 verified.** The first POSIX ustar member is `manifest.json` (<= 1 MiB), so `inspect` reads machine settings, disk sizes, snapshot names, UEFI variable status and exclusions without extracting any disk bytes. `import-archive` verifies every member's size and SHA-256 digest, checks every QCOW2 image (refusing backing files, external data, encryption and live-memory snapshots), assigns fresh machine and disk IDs, remaps snapshot metadata and registers the machine atomically.
+- **No silent secrets or host-local leakage.** TPM state is never archived (a machine with TPM on requires `--without-tpm` and imports with TPM off), encrypted disks and live-memory snapshots are refused, UEFI variables are left out unless `--include-uefi-vars` is passed explicitly, and network mode resets to `Disconnected` with host-local port forwards, shared folders, clipboard sharing, remote display, render node, logs and captures stripped.
 
 ### Export a machine that has a TPM
 

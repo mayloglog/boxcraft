@@ -2,7 +2,9 @@
 //! their limits and the file belong to the engine, so `boxcraft-cli preferences` shows and changes the
 //! same ones. A change is saved as it is made.
 use super::{Desktop, Pick, action, caption, gaps, heading, section};
-use boxcraft_engine::{Control, Definition, LanguageChoice, Manager, Network, OnClose, PreferenceStore, Preferences};
+use boxcraft_engine::{
+    ConsoleScaling, Control, Definition, LanguageChoice, Manager, Network, OnClose, PreferenceStore, Preferences,
+};
 use craft_dialogs::FileDialog;
 use craft_theme::Variant;
 use craft_theme::variant::Tone;
@@ -674,6 +676,23 @@ impl Desktop {
                 }
                 ui.add_space(gaps(ui).section);
                 section(ui, boxcraft_i18n::tr("Console"));
+                let choices = ConsoleScaling::ALL.map(|choice| Entry::new(choice, boxcraft_i18n::tr(choice.label())));
+                Field::new(boxcraft_i18n::tr("Fit guest display to the window"))
+                    .layout(FieldLayout::Above)
+                    .help(Help::Text(
+                        boxcraft_i18n::tr(
+                            "Always is the default. When the display is not fitted, it shows at actual size. The console's View menu can override the preference for that machine until BoxCraft closes or you change the preference.",
+                        )
+                        .into(),
+                    ))
+                    .show(ui, |ui, _| {
+                        Segmented::new(
+                            boxcraft_i18n::tr("Fit guest display to the window"),
+                            Bind::bound(&mut draft.console.scaling),
+                            &choices,
+                        )
+                        .show(ui)
+                    });
                 Checkbox::new(Bind::bound(&mut draft.console.capture_on_click))
                     .label(boxcraft_i18n::tr("Click the guest display to send it input"))
                     .show(ui);

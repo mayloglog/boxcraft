@@ -1037,7 +1037,7 @@ fn command_with(
         "-display",
         gl.map_or("none", |gl| gl.display.as_str()),
         "-device",
-        gl.map_or(display_device(config), |gl| gl.device.as_str()),
+        &gl.map_or_else(|| display_device_arg(config), |gl| gl.device.clone()),
         "-nic",
         "none",
         "-boot",
@@ -1113,6 +1113,34 @@ pub(crate) fn display_device(config: &Definition) -> &'static str {
         boxcraft_model::DisplayAdapter::Vga => "VGA",
         _ => "virtio-vga",
     }
+}
+
+/// QEMU's `-device` argument for a single-head 2D display, applying an explicit VRAM/host-memory budget when set.
+#[cfg(qemu_host)]
+pub(crate) fn display_device_arg(config: &Definition) -> String {
+    let base = display_device(config);
+    match (base, config.vram_mib) {
+        ("VGA", Some(mib)) => format!("VGA,vgamem_mb={mib}"),
+        (_, Some(mib)) => format!("{base},max_hostmem={mib}M"),
+        (_, None) => base.to_owned(),
+    }
+}
+
+#[cfg(all(test, qemu_host))]
+#[test]
+fn display_device_arg_preserves_default_and_applies_vram_budget() {
+    use boxcraft_model::DisplayAdapter;
+    let plain = Definition::default();
+    assert_eq!(display_device_arg(&plain), "virtio-vga");
+    assert_eq!(display_device_arg(&Definition { display: DisplayAdapter::Vga, ..plain.clone() }), "VGA");
+    assert_eq!(
+        display_device_arg(&Definition { display: DisplayAdapter::Vga, vram_mib: Some(64), ..plain.clone() }),
+        "VGA,vgamem_mb=64"
+    );
+    assert_eq!(
+        display_device_arg(&Definition { display: DisplayAdapter::Virtio, vram_mib: Some(512), ..plain }),
+        "virtio-vga,max_hostmem=512M"
+    );
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

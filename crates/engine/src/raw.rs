@@ -55,6 +55,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::Monitors(_) => "config.monitors",
         Invalid::Display(_) => "config.display",
         Invalid::RenderNode => "config.render_node",
+        Invalid::Vram(_) => "config.vram_mib",
         Invalid::Firmware(_) => "config.firmware",
         Invalid::RemotePort => "config.remote_display",
         Invalid::DiskProfile => "config.disk_gib",

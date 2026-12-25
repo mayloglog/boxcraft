@@ -13,7 +13,9 @@ pub enum ExistingKind {
     VirtualBox,
     /// A `.vmx` settings file with its disk beside it.
     Vmware,
-    /// A standalone `.img`, `.raw`, `.vdi`, `.vhd` or `.vmdk` disk, which records no machine settings.
+    /// A libvirt/QEMU domain `.xml` settings file (such as from GNOME Boxes or virt-manager).
+    Libvirt,
+    /// A standalone `.img`, `.raw`, `.qcow2`, `.vdi`, `.vhd` or `.vmdk` disk, which records no machine settings.
     Disk,
 }
 
@@ -23,7 +25,8 @@ impl ExistingKind {
         match extension.as_str() {
             "vbox" => Some(Self::VirtualBox),
             "vmx" => Some(Self::Vmware),
-            "img" | "raw" | "vdi" | "vhd" | "vmdk" => Some(Self::Disk),
+            "xml" => Some(Self::Libvirt),
+            "img" | "raw" | "qcow2" | "vdi" | "vhd" | "vmdk" => Some(Self::Disk),
             _ => None,
         }
     }
@@ -32,6 +35,7 @@ impl ExistingKind {
         match self {
             Self::VirtualBox => "VirtualBox machine",
             Self::Vmware => "VMware machine",
+            Self::Libvirt => "Libvirt / QEMU machine",
             Self::Disk => "Standalone virtual disk",
         }
     }
@@ -56,7 +60,8 @@ pub struct Existing {
     pub memory_mib: Option<u32>,
 }
 
-const CHOOSE: &str = "Choose a .vbox or .vmx machine file, or a standalone .img, .raw, .vdi, .vhd or .vmdk disk";
+const CHOOSE: &str =
+    "Choose a .vbox, .vmx or libvirt .xml machine file, or a standalone .img, .raw, .qcow2, .vdi, .vhd or .vmdk disk";
 
 /// Validate the file as an import would and say what it holds. Nothing is copied, started or changed.
 pub fn inspect_existing(path: &Path) -> Result<Existing, String> {
@@ -64,6 +69,7 @@ pub fn inspect_existing(path: &Path) -> Result<Existing, String> {
     let (disks, settings) = match kind {
         ExistingKind::VirtualBox => storage::open_virtualbox(path).map(|(disks, settings)| (disks, Some(settings))),
         ExistingKind::Vmware => storage::open_vmware(path).map(|(raw, settings)| (vec![raw], Some(settings))),
+        ExistingKind::Libvirt => storage::open_libvirt(path).map(|(disks, settings)| (disks, Some(settings))),
         ExistingKind::Disk => storage::open_standalone_disk(path).map(|raw| (vec![raw], None)),
     }
     .map_err(|error| error.to_string())?;
@@ -149,6 +155,7 @@ impl Manager {
         match kind {
             ExistingKind::VirtualBox => self.import_virtualbox(path, name, architecture),
             ExistingKind::Vmware => self.import_vmware(path, name, architecture),
+            ExistingKind::Libvirt => self.import_libvirt(path, name, Some(architecture)),
             ExistingKind::Disk => {
                 let firmware = firmware.ok_or("Choose the BIOS or UEFI firmware this disk was installed with")?;
                 self.import_standalone_disk(path, name, architecture, firmware, guest)
@@ -166,6 +173,8 @@ mod tests {
         for (name, kind) in [
             ("Guest.vbox", ExistingKind::VirtualBox),
             ("Guest.VMX", ExistingKind::Vmware),
+            ("Guest.xml", ExistingKind::Libvirt),
+            ("disk.qcow2", ExistingKind::Disk),
             ("disk.vdi", ExistingKind::Disk),
             ("disk.Vhd", ExistingKind::Disk),
             ("disk.vmdk", ExistingKind::Disk),
@@ -174,7 +183,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
-        for name in ["appliance.ova", "disk.qcow2", "installer.iso", "vbox"] {
+        for name in ["appliance.ova", "disk.vhdx", "installer.iso", "vbox"] {
             let path = dir.path().join(name);
             std::fs::write(&path, b"not a machine").unwrap();
             assert_eq!(ExistingKind::of(&path), None, "{name}");

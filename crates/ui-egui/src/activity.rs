@@ -1,6 +1,6 @@
 //! The sampler belongs to a single attached console. Discard its inbox when the view changes.
 use super::*;
-use boxcraft_engine::{Activity, GuestInfo};
+use boxcraft_engine::{Activity, DiskHistory, DiskRate, GuestInfo};
 use std::{collections::VecDeque, sync::mpsc, time::Instant};
 
 const INTERVAL: Duration = Duration::from_secs(3);
@@ -21,6 +21,7 @@ pub(super) struct Meter {
     last: Option<Activity>,
     guest: Option<Guest>,
     cpu: CpuHistory,
+    disk: DiskHistory,
 }
 
 impl Meter {
@@ -65,6 +66,10 @@ impl Meter {
         &self.cpu.percent
     }
 
+    pub fn disk(&self) -> &VecDeque<DiskRate> {
+        self.disk.rates()
+    }
+
     fn receive(&mut self) {
         while let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -80,6 +85,7 @@ impl Meter {
                             cpus: sample.cpus,
                         })
                     }));
+                    self.disk.sample(time, running);
                     if sample.as_ref().is_none_or(|sample| sample.state != "running") {
                         self.guest = None;
                     }
@@ -139,7 +145,7 @@ pub(super) fn bytes(value: u64) -> String {
     format!("{:.1} TiB", amount / 1024.)
 }
 
-pub(super) fn show(ui: &mut Ui, sample: &Activity, cpu: &VecDeque<u8>) {
+pub(super) fn show(ui: &mut Ui, sample: &Activity, cpu: &VecDeque<u8>, disk: &VecDeque<DiskRate>) {
     if let Some(current) = cpu.back() {
         section(ui, boxcraft_i18n::tr("Guest CPU activity"));
         Text::new(boxcraft_i18n::tf!("{}% of virtual CPU capacity", "虚拟 CPU 容量的 {}%", current)).show(ui);
@@ -160,14 +166,66 @@ pub(super) fn show(ui: &mut Ui, sample: &Activity, cpu: &VecDeque<u8>) {
         bytes(sample.written_bytes)
     ))
     .show(ui);
-    if let Some(memory) = memory(sample) {
+    if !disk.is_empty() {
+        let peak = disk.iter().map(|sample| sample.read.max(sample.write)).max().unwrap_or(0).max(1);
+        if disk.len() > 1 {
+            caption(ui, &boxcraft_i18n::tf!("Shared scale: 0 to {}/s", "共享刻度：0 到 {}/s", bytes(peak)));
+        }
+        disk_series(ui, "Read", disk.iter().map(|sample| sample.read), peak);
+        disk_series(ui, "Write", disk.iter().map(|sample| sample.write), peak);
+    }
+    if let Some(host) = host_memory(sample) {
+        section(ui, boxcraft_i18n::tr("Host memory"));
+        Text::new(host).show(ui);
+    }
+    if let Some(guest) = guest_memory(sample) {
         section(ui, boxcraft_i18n::tr("Guest memory"));
-        Text::new(memory).show(ui);
+        Text::new(guest).show(ui);
+    }
+}
+
+fn disk_series(ui: &mut Ui, direction: &'static str, samples: impl Iterator<Item = u64>, peak: u64) {
+    let samples: Vec<_> = samples.collect();
+    let Some(current) = samples.last() else { return };
+    let label = boxcraft_i18n::tr(direction);
+    Text::new(boxcraft_i18n::tf!("{direction}: {}/s", "{direction}：{}/s", label, bytes(*current))).show(ui);
+    if samples.len() > 1 {
+        graph(
+            ui,
+            samples.iter().map(|&rate| rate as f32 / peak as f32),
+            samples.len(),
+            &boxcraft_i18n::tf!(
+                "Disk {direction} history, from 0 to {}/s",
+                "磁盘{direction}历史，从 0 到 {}/s",
+                label,
+                bytes(peak)
+            ),
+        );
+        let values = samples.iter().map(|&rate| format!("{}/s", bytes(rate))).collect::<Vec<_>>().join(" · ");
+        caption(
+            ui,
+            &boxcraft_i18n::tf!(
+                "{direction} samples, oldest first: {values}",
+                "{direction}采样（从旧到新）：{values}",
+                label,
+                values
+            ),
+        );
     }
 }
 
 /// Plot this overview's own vCPU samples. The adjacent text also gives every value and its order.
 fn cpu_graph(ui: &mut Ui, samples: &VecDeque<u8>) {
+    graph(
+        ui,
+        samples.iter().map(|&p| f32::from(p) / 100.),
+        samples.len(),
+        boxcraft_i18n::tr("CPU history from 0 to 100 percent"),
+    );
+}
+
+// The caller names the scale and supplies matching text rather than encoding meaning in colour.
+fn graph(ui: &mut Ui, samples: impl Iterator<Item = f32>, count: usize, label: &str) {
     let (height, inset, width, ink) = {
         let env = craft_ui::runtime::env::Env::of(ui);
         let t = &env.tokens;
@@ -184,21 +242,28 @@ fn cpu_graph(ui: &mut Ui, samples: &VecDeque<u8>) {
         return;
     }
     let points = samples
-        .iter()
         .enumerate()
-        .map(|(i, p)| {
-            let x = i as f32 / (samples.len() - 1) as f32;
-            egui::pos2(rect.left() + rect.width() * x, rect.bottom() - rect.height() * (f32::from(*p) / 100.))
+        .map(|(i, fraction)| {
+            let x = i as f32 / (count - 1) as f32;
+            egui::pos2(rect.left() + rect.width() * x, rect.bottom() - rect.height() * fraction)
         })
         .collect();
     ui.painter().add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Image, true, boxcraft_i18n::tr("CPU history from 0 to 100 percent"))
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+}
+
+/// Resident host memory of the QEMU process against configured RAM, kept separate from guest balloon stats.
+fn host_memory(sample: &Activity) -> Option<String> {
+    Some(boxcraft_i18n::tf!(
+        "{} resident on host   ·   {} MiB configured",
+        "主机常驻 {}   ·   已配置 {} MiB",
+        bytes(sample.host_rss_bytes?),
+        sample.memory_bytes >> 20
+    ))
 }
 
 /// Configured against balloon-adjusted memory, for a session that has a balloon.
-fn memory(sample: &Activity) -> Option<String> {
+fn guest_memory(sample: &Activity) -> Option<String> {
     let mut line = boxcraft_i18n::tf!(
         "{} of {} MiB in the guest",
         "客户机中的 {} 的 {} MiB",
@@ -248,6 +313,36 @@ mod tests {
         assert_eq!(bytes(1048576), "1.0 MiB");
         assert_eq!(bytes(1 << 30), "1.0 GiB");
         assert_eq!(bytes(1 << 40), "1.0 TiB");
+    }
+
+    #[test]
+    fn host_and_guest_memory_lines_stay_separate() {
+        let mut sample = Activity {
+            state: "running".into(),
+            cpus: 2,
+            vcpu_time_ns: None,
+            vcpu_session: None,
+            disk_session: None,
+            memory_bytes: 2 << 30,
+            host_rss_bytes: None,
+            balloon_bytes: None,
+            guest_available_bytes: None,
+            nat: true,
+            optical_media: false,
+            read_bytes: 0,
+            written_bytes: 0,
+            remote_display: None,
+        };
+        assert_eq!((host_memory(&sample), guest_memory(&sample)), (None, None));
+        sample.host_rss_bytes = Some(512 << 20);
+        assert_eq!(host_memory(&sample).as_deref(), Some("512.0 MiB resident on host   ·   2048 MiB configured"));
+        assert_eq!(guest_memory(&sample), None);
+        sample.balloon_bytes = Some(1 << 30);
+        sample.guest_available_bytes = Some(700 << 20);
+        assert_eq!(
+            guest_memory(&sample).as_deref(),
+            Some("1024 of 2048 MiB in the guest   ·   700 MiB available inside")
+        );
     }
 
     #[test]

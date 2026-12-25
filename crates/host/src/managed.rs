@@ -6,7 +6,9 @@ use crate::{
     live::{Process, add_devices},
 };
 use boxcraft_model::tools::{self, Tool};
-use boxcraft_model::{Architecture, Clipboard, Clock, Definition, DiskController, Forward, MachineId, Network, Share};
+use boxcraft_model::{
+    Architecture, BootOrder, Clipboard, Clock, Definition, DiskController, Forward, MachineId, Network, Share,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -539,6 +541,17 @@ impl Instance {
         regular(&path).ok()?;
         fs::read_to_string(path).ok()?.trim().parse::<u32>().ok().filter(|pid| *pid > 0)
     }
+    fn verified_pid(&self) -> Option<u32> {
+        let pid = self.pid()?;
+        #[cfg(unix)]
+        {
+            let name = self.name();
+            if !arguments(pid).is_some_and(|args| args.iter().any(|arg| arg == name.as_bytes())) {
+                return None;
+            }
+        }
+        Some(pid)
+    }
     pub fn running(&self) -> bool {
         // Windows shows no other process's arguments. QEMU answering on this private folder's display
         // socket shows it runs, and every control request then checks the session name over QMP.
@@ -546,8 +559,7 @@ impl Instance {
         return self.pid().is_some() && socket(&self.dir, "display").is_ok();
         #[cfg(unix)]
         {
-            let name = self.name();
-            self.pid().and_then(arguments).is_some_and(|args| args.iter().any(|arg| arg == name.as_bytes()))
+            self.verified_pid().is_some()
         }
     }
     pub fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
@@ -781,11 +793,14 @@ impl Instance {
         } else {
             None
         };
-        let mut activity = sample(self.network, &status, &cpus, &memory, &blocks, &counters, balloon.as_ref())?;
+        let mut activity =
+            sample((self.network, self.token), &status, &cpus, &memory, &blocks, &counters, balloon.as_ref())?;
         activity.remote_display = remote.map(|address| address.to_string());
+        let pid = self.verified_pid();
+        activity.host_rss_bytes = pid.and_then(host_rss_bytes);
         #[cfg(target_os = "linux")]
         if activity.state == "running" {
-            activity.vcpu_time_ns = self.pid().and_then(|pid| linux_vcpu_time(Path::new("/proc"), pid, &cpus));
+            activity.vcpu_time_ns = pid.and_then(|pid| linux_vcpu_time(Path::new("/proc"), pid, &cpus));
             activity.vcpu_session = activity.vcpu_time_ns.map(|_| self.token);
         }
         Ok(activity)
@@ -811,6 +826,12 @@ impl Instance {
         let actual = request(&mut stream, "query-balloon").map_err(channel)?["actual"].as_u64();
         Ok(actual.ok_or("QEMU did not report the balloon size")? >> 20)
     }
+    /// Hold one live snapshot edit across the disk job and its separate metadata updates.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn lock_live_snapshots(&self) -> Result<File, String> {
+        lock(&self.dir, "snapshot.lock")
+    }
+
     /// Snapshots on the running guest's system disk, and whether each also holds memory.
     pub fn snapshots(&self) -> Result<Vec<(String, bool)>, String> {
         let _lock = lock(&self.dir, "command.lock")?;
@@ -957,10 +978,25 @@ impl Instance {
         let Ok(mut stream) = self.monitor("commands") else { return false };
         request(&mut stream, "query-chardev").is_ok_and(|devices| agent_port(&devices))
     }
-    /// Asks the guest agent for the guest's OS, hostname and addresses. An answer also proves the agent runs.
+    /// Asks the guest agent for the guest's OS, hostname, addresses, version, and capabilities.
+    /// An answer also proves the agent runs.
     pub fn guest_info(&self) -> Result<crate::GuestInfo, String> {
         let (_lock, mut stream) = self.agent_channel()?;
         info(&mut stream)
+    }
+    /// Probes only the path-free, hostname-free guest agent version and capabilities of an actively
+    /// running QEMU guest, using a short bounded timeout so a silent guest never stalls diagnostics.
+    pub fn peek_guest_agent(&self) -> Option<crate::GuestAgentStatus> {
+        if !self.running() || !self.dir.join("agent").exists() {
+            return None;
+        }
+        let _lock = lock_with(&self.dir, "agent.lock", true).ok()?;
+        let stream = socket(&self.dir, "agent").ok()?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let mut reader = BufReader::new(stream);
+        let status = agent_status(&mut reader).ok()?;
+        (status.version.is_some() || status.capabilities.is_some()).then_some(status)
     }
     /// Copies one guest file of up to 64 MiB to a new host path through the QEMU guest agent.
     pub fn fetch_file(&self, guest: &str, dest: &Path) -> Result<u64, String> {
@@ -1260,6 +1296,42 @@ fn sync(stream: &mut Monitor) -> Result<(), String> {
     if answered { Ok(()) } else { Err(NO_AGENT.into()) }
 }
 
+fn parse_guest_agent_info(value: &Value) -> crate::GuestAgentStatus {
+    let version = value["version"]
+        .as_str()
+        .map(|s| s.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let capabilities = value["supported_commands"].as_array().map(|commands| {
+        let mut enabled = std::collections::HashSet::new();
+        for entry in commands.iter().take(512) {
+            if entry["enabled"].as_bool() == Some(true)
+                && let Some(name) = entry["name"].as_str()
+            {
+                enabled.insert(name);
+            }
+        }
+        crate::GuestAgentCapabilities {
+            file_transfer: ["guest-file-open", "guest-file-read", "guest-file-write", "guest-file-close"]
+                .into_iter()
+                .all(|cmd| enabled.contains(cmd)),
+            exec: enabled.contains("guest-exec") && enabled.contains("guest-exec-status"),
+            time_sync: enabled.contains("guest-set-time"),
+            shutdown: enabled.contains("guest-shutdown"),
+        }
+    });
+    crate::GuestAgentStatus { version, capabilities }
+}
+
+fn agent_status(stream: &mut Monitor) -> Result<crate::GuestAgentStatus, String> {
+    sync(stream)?;
+    let answer = match agent(stream, "guest-info", json!({})) {
+        Err(silent) if silent == NO_AGENT => return Err(silent),
+        answer => answer.unwrap_or_default(),
+    };
+    Ok(parse_guest_agent_info(&answer))
+}
+
 fn info(stream: &mut Monitor) -> Result<crate::GuestInfo, String> {
     sync(stream)?;
     // An agent may lack or block any one of these, which leaves that field empty.
@@ -1286,7 +1358,14 @@ fn info(stream: &mut Monitor) -> Result<crate::GuestInfo, String> {
         .take(16)
         .map(|ip| ip.to_string())
         .collect();
-    Ok(crate::GuestInfo { os, hostname, addresses })
+    let status = parse_guest_agent_info(&ask(stream, "guest-info")?);
+    Ok(crate::GuestInfo {
+        os,
+        hostname,
+        addresses,
+        agent_version: status.version,
+        agent_capabilities: status.capabilities,
+    })
 }
 
 #[cfg(test)]
@@ -1812,6 +1891,19 @@ fn guest_information_a_guest_file_and_a_command_come_back_through_the_agent() {
             let args = &call["arguments"];
             let answer = match call["execute"].as_str().unwrap() {
                 "guest-sync" => json!({"return":args["id"]}),
+                "guest-info" => json!({"return":{
+                    "version":"9.1.0\u{7}",
+                    "supported_commands":[
+                        {"name":"guest-file-open","enabled":true},
+                        {"name":"guest-file-read","enabled":true},
+                        {"name":"guest-file-write","enabled":true},
+                        {"name":"guest-file-close","enabled":true},
+                        {"name":"guest-exec","enabled":true},
+                        {"name":"guest-exec-status","enabled":true},
+                        {"name":"guest-set-time","enabled":true},
+                        {"name":"guest-shutdown","enabled":false}
+                    ]
+                }}),
                 "guest-get-osinfo" => json!({"return":{"pretty-name":"Test\u{7} Linux 1","name":"ignored"}}),
                 "guest-get-host-name" => json!({"error":{"class":"CommandNotFound","desc":"blocked"}}),
                 "guest-network-get-interfaces" => json!({"return":[
@@ -1843,6 +1935,32 @@ fn guest_information_a_guest_file_and_a_command_come_back_through_the_agent() {
     let seen = info(&mut host).unwrap();
     assert_eq!((seen.os.as_str(), seen.hostname.as_str()), ("Test Linux 1", ""));
     assert_eq!(seen.addresses, ["10.0.2.15", "fec0::5054:ff:fe12:3456"]);
+    assert_eq!(seen.agent_version.as_deref(), Some("9.1.0"));
+    assert_eq!(
+        seen.agent_capabilities,
+        Some(crate::GuestAgentCapabilities { file_transfer: true, exec: true, time_sync: true, shutdown: false })
+    );
+    let status = agent_status(&mut host).unwrap();
+    assert_eq!(status.version.as_deref(), Some("9.1.0"));
+    assert_eq!(status.capabilities, seen.agent_capabilities);
+
+    // Partial or blocked guest-info responses leave missing fields absent without inventing false flags.
+    let empty = parse_guest_agent_info(&json!({}));
+    assert_eq!(empty, crate::GuestAgentStatus { version: None, capabilities: None });
+    let policy_restricted = parse_guest_agent_info(&json!({
+        "version": "  8.2.0  ",
+        "supported_commands": [
+            {"name": "guest-file-open", "enabled": false},
+            {"name": "guest-exec", "enabled": false},
+            {"name": "guest-set-time", "enabled": true},
+            {"name": "guest-shutdown", "enabled": true}
+        ]
+    }));
+    assert_eq!(policy_restricted.version.as_deref(), Some("8.2.0"));
+    assert_eq!(
+        policy_restricted.capabilities,
+        Some(crate::GuestAgentCapabilities { file_transfer: false, exec: false, time_sync: true, shutdown: true })
+    );
     assert_eq!(fetch(&mut host, "/etc/hostname").unwrap(), b"abcabc");
     assert_eq!(fetch(&mut host, "/missing").unwrap_err(), "Guest agent: no such file");
     let done = exec(&mut host, &["/bin/false".into(), "x".into()], Duration::from_secs(5)).unwrap();
@@ -2095,16 +2213,21 @@ fn floppy_image(path: &Path) -> Result<String, String> {
 /// its disc drives and disks can fill the IDE ports. It has no boot index, so firmware never tries it.
 fn driver_drive(cmd: &mut Command, path: &Path) -> Result<(), String> {
     let mut disc = Command::new("");
-    optical(&mut disc, path, 4, Some((4, true)))?;
+    optical(&mut disc, path, 4, OpticalBus::Scsi { boot: 4, usb: true })?;
     for arg in disc.get_args() {
         cmd.arg(arg.to_string_lossy().trim_end_matches(",bootindex=4"));
     }
     Ok(())
 }
 
-/// `scsi` is the boot index of a disc on the Arm board, with the device that carries it: a drive on the
-/// SCSI controller, or a USB drive for Windows, whose installer has no VirtIO driver. A PC has the disc on IDE.
-fn optical(cmd: &mut Command, path: &Path, index: u8, scsi: Option<(u8, bool)>) -> Result<(), String> {
+/// Arm uses SCSI, or USB for a Windows installer without VirtIO drivers. A PC uses IDE or SATA.
+enum OpticalBus {
+    Pc,
+    PcFirst { legacy: bool },
+    Scsi { boot: u8, usb: bool },
+}
+
+fn optical(cmd: &mut Command, path: &Path, index: u8, bus: OpticalBus) -> Result<(), String> {
     let file = path.canonicalize().map_err(text)?;
     regular(&file).map_err(text)?;
     if !file.extension().is_some_and(|s| s.eq_ignore_ascii_case("iso")) {
@@ -2114,12 +2237,21 @@ fn optical(cmd: &mut Command, path: &Path, index: u8, scsi: Option<(u8, bool)>) 
     // Windows gives the resolved path a prefix QEMU does not take.
     let name = name.strip_prefix(r"\\?\").unwrap_or(&name);
     let lock = crate::portal_lock(name);
-    if let Some((boot, usb)) = scsi {
-        let device = if usb {
-            format!("usb-storage,drive=optical{index},bus=pointer.0,removable=on,bootindex={boot}")
-        } else {
-            format!("scsi-cd,drive=optical{index},bus=scsi.0,bootindex={boot}")
-        };
+    let device = match bus {
+        OpticalBus::Pc => None,
+        OpticalBus::PcFirst { legacy } => {
+            // The first optical drive occupies port 2 on Q35, or the secondary master on the legacy PC.
+            let bus = if legacy { 1 } else { 2 };
+            Some(format!("ide-cd,drive=optical{index},bus=ide.{bus},unit=0,bootindex=0"))
+        }
+        OpticalBus::Scsi { boot, usb: true } => {
+            Some(format!("usb-storage,drive=optical{index},bus=pointer.0,removable=on,bootindex={boot}"))
+        }
+        OpticalBus::Scsi { boot, usb: false } => {
+            Some(format!("scsi-cd,drive=optical{index},bus=scsi.0,bootindex={boot}"))
+        }
+    };
+    if let Some(device) = device {
         cmd.arg("-drive")
             .arg(format!("if=none,id=optical{index},media=cdrom,readonly=on,format=raw,file={name}{lock}"))
             .arg("-device")
@@ -2424,15 +2556,18 @@ impl DiskBus {
     /// a VirtIO or NVMe disk has a fixed PCI slot, and when it is to boot first it is named to the firmware,
     /// so that OVMF tries it before the network once a change of controller has put its entry last. A start
     /// that boots a floppy or an installer first leaves the order to `-boot`, as a SATA disk does.
-    fn system(self, pc: bool, first: bool) -> String {
-        let index = if first { ",bootindex=1" } else { "" };
+    fn system(self, pc: bool, first: bool, explicit_order: bool) -> String {
+        let index = if first || explicit_order { ",bootindex=1" } else { "" };
         let addr = slot::SYSTEM_DISK;
         match (self, pc) {
             (Self::Nvme, false) => "nvme,drive=system,serial=boxcraft-system,bootindex=1".into(),
             (Self::VirtioBlock, false) => "virtio-blk-pci,drive=system,bootindex=1".into(),
             (Self::Nvme, true) => format!("nvme,drive=system,serial=boxcraft-system,addr={addr:#04x}{index}"),
             (Self::VirtioBlock, true) => format!("{VIRTIO_BLOCK},drive=system,addr={addr:#04x}{index}"),
-            (Self::Sata | Self::Ide, _) => "ide-hd,bus=ide.0,unit=0,drive=system".into(),
+            (Self::Sata | Self::Ide, _) => {
+                let index = if explicit_order { index } else { "" };
+                format!("ide-hd,bus=ide.0,unit=0,drive=system{index}")
+            }
         }
     }
 
@@ -2694,13 +2829,16 @@ fn command_with_backing(
         "-display",
         gl.as_ref().map_or("none", |gl| gl.display.as_str()),
         "-device",
-        match (arm, two_monitors(plan), &gl) {
-            (_, _, Some(gl)) => gl.device.as_str(),
+        &match (arm, two_monitors(plan), &gl) {
+            (_, _, Some(gl)) => gl.device.clone(),
             // Windows Setup brings no VirtIO graphics driver. Guided setup adds it for the starts from disk.
-            (true, ..) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
-            (true, ..) => super::emulation::arm_display(cfg),
-            (false, true, _) => TWO_HEADS,
-            (false, false, _) => super::live::display_device(cfg),
+            (true, ..) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb".to_owned(),
+            (true, ..) => super::emulation::arm_display_arg(cfg),
+            (false, true, _) => match cfg.vram_mib {
+                Some(mib) => format!("{TWO_HEADS},max_hostmem={mib}M"),
+                None => TWO_HEADS.to_owned(),
+            },
+            (false, false, _) => super::live::display_device_arg(cfg),
         },
         "-qmp",
         "unix:monitor,server=on,wait=off",
@@ -2716,7 +2854,14 @@ fn command_with_backing(
     if cfg.agent_channel() || !run.clipboard.is_off() {
         cmd.args(AGENT);
     }
-    // The Arm board has no boot order: its firmware follows each drive's boot index instead.
+    // A floppy or an installer retains its existing one-shot behavior. A normal x86 boot with an
+    // explicit order uses indices for both devices, including on firmware that ignores legacy order.
+    let optical_first = !arm
+        && !run.floppy
+        && !plan.installer
+        && plan.setup.is_none()
+        && plan.optical.is_some()
+        && cfg.boot_order == BootOrder::Optical;
     if !arm {
         let order = match (run.floppy, plan.optical.is_some() && plan.installer) {
             // A floppy in the drive boots first and falls through to disk when ejected.
@@ -2729,7 +2874,7 @@ fn command_with_backing(
         } else {
             "on"
         };
-        cmd.arg("-boot").arg(format!("{order},menu={menu}"));
+        cmd.arg("-boot").arg(if optical_first { format!("menu={menu}") } else { format!("{order},menu={menu}") });
     }
     // QEMU locks the image against a second writer, except on Windows, where it cannot: there the
     // client that started the guest keeps the disk's lease for as long as QEMU runs.
@@ -2755,7 +2900,7 @@ fn command_with_backing(
     }
     let bus = DiskBus::of(cfg);
     let (pc, first) = (!arm, !run.floppy && !(plan.optical.is_some() && plan.installer));
-    cmd.arg("-blockdev").arg(system.to_string()).arg("-device").arg(bus.system(pc, first));
+    cmd.arg("-blockdev").arg(system.to_string()).arg("-device").arg(bus.system(pc, first, optical_first));
     // Q35 has six one-drive ports and the optical drives use ports 2 and 3. A legacy PC has two
     // two-drive channels, and the optical drives fill the second.
     let slots: &[(u8, u8)] = if ide { &[(0, 1)] } else { &[(1, 0), (4, 0), (5, 0)] };
@@ -2801,7 +2946,14 @@ fn command_with_backing(
         ));
     }
     if let Some(path) = plan.optical {
-        optical(&mut cmd, path, 2, arm.then_some((if plan.installer { 0 } else { 2 }, windows_arm)))?;
+        let bus = if arm {
+            OpticalBus::Scsi { boot: if plan.installer { 0 } else { 2 }, usb: windows_arm }
+        } else if optical_first {
+            OpticalBus::PcFirst { legacy: ide }
+        } else {
+            OpticalBus::Pc
+        };
+        optical(&mut cmd, path, 2, bus)?;
     }
     // QEMU's own default is base=utc, so an untouched machine keeps the arguments it always had.
     if cfg.clock == Clock::Local {
@@ -2874,14 +3026,19 @@ fn command_with_backing(
     if let Some(setup) = &plan.setup {
         if let Some(seed) = setup.seed {
             // The answer disc is never booted. On the Arm board it comes after the installer and the disk.
-            optical(&mut cmd, seed, 3, arm.then_some((3, windows_arm)))?;
+            optical(
+                &mut cmd,
+                seed,
+                3,
+                if arm { OpticalBus::Scsi { boot: 3, usb: windows_arm } } else { OpticalBus::Pc },
+            )?;
         }
         if let Some(drivers) = setup.drivers {
             if arm && !windows_arm {
                 return Err("A driver disc is attached only for Windows.".into());
             }
             if arm {
-                optical(&mut cmd, drivers, 4, Some((4, true)))?;
+                optical(&mut cmd, drivers, 4, OpticalBus::Scsi { boot: 4, usb: true })?;
                 // Windows reports the end of setup here once the disc's VirtIO serial driver is in it.
                 if !cmd.get_args().any(|arg| arg == "virtio-serial-pci") {
                     cmd.args(["-device", "virtio-serial-pci"]);
@@ -3862,6 +4019,85 @@ fn live_snapshot_list_reads_only_the_system_disk_and_marks_saved_memory() {
     assert!(snapshot_list(&json!([{"node-name":"system","image":{"snapshots":[{"name":"Odd"}]}}])).is_err());
 }
 
+// Parse `VmRSS:   123456 kB` from Linux `/proc/<pid>/status`. Reject zero, other units and overflow.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_rss(text: &str) -> Option<u64> {
+    let rest = text.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+    let mut parts = rest.split_whitespace();
+    let kib = parts.next()?.parse::<u64>().ok().filter(|&value| value > 0)?;
+    (parts.next() == Some("kB") && parts.next().is_none()).then(|| kib.checked_mul(1024))?
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_host_rss(proc: &Path, pid: u32) -> Option<u64> {
+    let text = fs::read_to_string(proc.join(pid.to_string()).join("status")).ok()?;
+    parse_proc_status_rss(&text)
+}
+
+// Parse `/bin/ps -o rss= -p <pid>` output in KiB. Reject zero, extra tokens and overflow.
+#[cfg(any(target_os = "macos", test))]
+fn parse_ps_rss_bytes(text: &str) -> Option<u64> {
+    let mut parts = text.split_whitespace();
+    let kib = parts.next()?.parse::<u64>().ok().filter(|&value| value > 0)?;
+    parts.next().is_none().then(|| kib.checked_mul(1024))?
+}
+
+/// Resident host memory of the checked QEMU process, in bytes.
+fn host_rss_bytes(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_host_rss(Path::new("/proc"), pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok()?;
+        out.status.success().then(|| parse_ps_rss_bytes(&String::from_utf8_lossy(&out.stdout)))?
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+        let mut system = System::new_with_specifics(RefreshKind::nothing()).ok()?;
+        let target = Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let process = system.process(target)?;
+        if !process.name().to_string_lossy().to_ascii_lowercase().starts_with("qemu-system-") {
+            return None;
+        }
+        Some(process.memory()).filter(|&bytes| bytes > 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn host_rss_parsers_convert_kib_and_reject_malformed_or_zero_readings() {
+    let proc = tempfile::tempdir().unwrap();
+    let pid_dir = proc.path().join("42");
+    fs::create_dir_all(&pid_dir).unwrap();
+    fs::write(pid_dir.join("status"), "Name:\tqemu-system-x86_64\nVmSize:\t2097152 kB\nVmRSS:\t  524288 kB\n").unwrap();
+    assert_eq!(linux_host_rss(proc.path(), 42), Some(512 << 20));
+    assert_eq!(linux_host_rss(proc.path(), 99), None);
+    assert_eq!(parse_proc_status_rss("VmRSS:\t0 kB\n"), None);
+    assert_eq!(parse_proc_status_rss("VmRSS:\t100 MB\n"), None);
+    assert_eq!(parse_proc_status_rss("VmRSS:\t100 kB extra\n"), None);
+    assert_eq!(parse_proc_status_rss(&format!("VmRSS:\t{} kB\n", u64::MAX)), None);
+    assert_eq!(parse_proc_status_rss("Name:\tqemu\n"), None);
+
+    assert_eq!(parse_ps_rss_bytes("  262144 \n"), Some(256 << 20));
+    assert_eq!(parse_ps_rss_bytes("0\n"), None);
+    assert_eq!(parse_ps_rss_bytes("-5\n"), None);
+    assert_eq!(parse_ps_rss_bytes("12 34\n"), None);
+    assert_eq!(parse_ps_rss_bytes(&format!("{}\n", u64::MAX)), None);
+}
+
 // schedstat's first field is CPU execution time in nanoseconds. Read only threads of this
 // QEMU process, listed by its checked command channel, and never invent a zero if one disappears.
 #[cfg(target_os = "linux")]
@@ -3893,7 +4129,7 @@ fn vcpu_time_counts_only_complete_distinct_guest_threads() {
 }
 
 fn sample(
-    nat: bool,
+    (nat, token): (bool, boxcraft_model::MachineId),
     status: &Value,
     cpus: &Value,
     memory: &Value,
@@ -3913,6 +4149,7 @@ fn sample(
         vcpu_time_ns: None,
         vcpu_session: None,
         memory_bytes: memory["base-memory"].as_u64().ok_or(invalid)?,
+        host_rss_bytes: None,
         balloon_bytes: balloon.map(|(size, _)| size["actual"].as_u64().ok_or(invalid)).transpose()?,
         // QEMU reports all ones until the guest's driver sends its first statistics.
         guest_available_bytes: balloon
@@ -3922,15 +4159,17 @@ fn sample(
         optical_media,
         read_bytes: bytes("rd_bytes")?,
         written_bytes: bytes("wr_bytes")?,
+        disk_session: disk.map(|_| token),
         remote_display: None,
     })
 }
 
 #[test]
 fn activity_uses_only_the_system_disk_and_excludes_private_paths() {
+    let token = boxcraft_model::MachineId::new_v4();
     let probe = |counters: &Value| {
         sample(
-            true,
+            (true, token),
             &json!({"status":"paused"}),
             &json!([{}, {}]),
             &json!({"base-memory": 536870912}),
@@ -3946,19 +4185,26 @@ fn activity_uses_only_the_system_disk_and_excludes_private_paths() {
     .unwrap();
     assert!(data.optical_media && data.nat);
     assert_eq!((data.cpus, data.read_bytes, data.written_bytes), (2, 5, 17));
+    assert_eq!(data.disk_session, Some(token));
     assert!(!serde_json::to_string(&data).unwrap().contains("private"));
+    assert!(!serde_json::to_string(&data).unwrap().contains("disk_session"));
     let live = probe(&json!([{"node-name":"cdrom","stats":{"rd_bytes":99,"wr_bytes":99}}])).unwrap();
     assert_eq!((live.read_bytes, live.written_bytes), (0, 0));
+    assert!(live.disk_session.is_none());
     assert!(probe(&json!([{"node-name":"system","stats":{"rd_bytes":1}}])).is_err());
-    // No balloon, no balloon fields: the sample of an untouched guest is unchanged.
-    assert!(!serde_json::to_string(&data).unwrap().contains("balloon"));
+    // No balloon, no balloon fields; absent host RSS stays omitted until populated.
+    let raw = serde_json::to_string(&data).unwrap();
+    assert!(!raw.contains("balloon") && !raw.contains("host_rss_bytes"));
+    let mut with_rss = data;
+    with_rss.host_rss_bytes = Some(128 << 20);
+    assert!(serde_json::to_string(&with_rss).unwrap().contains("\"host_rss_bytes\":134217728"));
 }
 
 #[test]
 fn activity_reports_the_balloon_and_guest_memory_only_once_the_driver_answers() {
     let probe = |balloon: &(Value, Value)| {
         sample(
-            false,
+            (false, boxcraft_model::MachineId::new_v4()),
             &json!({"status":"running"}),
             &json!([{}]),
             &json!({"base-memory": 2u64 << 30}),
@@ -4084,6 +4330,67 @@ fn qemu_pc_disk_boot_menu_leaves_default_order_and_installer_unchanged() {
     assert_eq!(options(BootMenu::Show, false), "order=c,menu=on");
     assert_eq!(options(BootMenu::Hide, false), "order=c,menu=off");
     assert_eq!(options(BootMenu::Hide, true), "order=c,menu=on");
+}
+
+#[test]
+fn optical_first_uses_explicit_firmware_order_only_for_attached_pc_disk_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("disk.qcow2");
+    let iso = dir.path().join("boot.iso");
+    let floppy = dir.path().join("boot.img");
+    std::fs::write(&image, "").unwrap();
+    std::fs::write(&iso, "").unwrap();
+    File::create(&floppy).unwrap().set_len(1_474_560).unwrap();
+    let options = |boot_order, controller, optical, installer, floppy| {
+        let config = Definition {
+            architecture: Architecture::X86_64,
+            boot_order,
+            disk_controller: controller,
+            ..Default::default()
+        };
+        preview(&Boot {
+            id: MachineId::nil(),
+            config: &config,
+            dir: dir.path(),
+            image: &image,
+            key: None,
+            data: &[],
+            forwards: &[],
+            shares: &[],
+            efi: None,
+            devices: &Passthrough::default(),
+            optical,
+            installer,
+            disc_prompt: false,
+            floppy,
+            setup: None,
+        })
+        .unwrap()
+    };
+    let has = |args: &[String], bit: &str| args.iter().any(|arg| arg.contains(bit));
+    for (controller, port) in [
+        (DiskController::Sata, "ide.2"),
+        (DiskController::Ide, "ide.1"),
+        (DiskController::Nvme, "ide.2"),
+        (DiskController::Virtio, "ide.2"),
+    ] {
+        let default = options(BootOrder::Default, controller, Some(&iso), false, None);
+        let preferred = options(BootOrder::Optical, controller, Some(&iso), false, None);
+        assert!(has(&default, "order=c,menu=on"));
+        assert!(!has(&preferred, "order=c"));
+        assert!(has(&preferred, &format!("ide-cd,drive=optical2,bus={port},unit=0,bootindex=0")));
+        assert!(preferred.iter().any(|arg| arg.contains("drive=system") && arg.ends_with("bootindex=1")));
+        for (media, install, floppy) in [
+            (None, false, None),
+            (Some(iso.as_path()), true, None),
+            (Some(iso.as_path()), false, Some((floppy.as_path(), false))),
+        ] {
+            assert_eq!(
+                options(BootOrder::Default, controller, media, install, floppy),
+                options(BootOrder::Optical, controller, media, install, floppy)
+            );
+        }
+    }
 }
 
 #[test]

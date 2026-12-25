@@ -45,3 +45,10 @@ Install `strace` and run where it can trace its own child processes. Without the
 flag, a normal test run skips this test when `strace` is not installed. This
 checks retrying after process death around journal sync, rename and cleanup calls.
 It does not simulate loss of power or test a real guest image.
+
+## Physical-host hardware validation
+
+CI verifies synthetic fixtures and cross-platform builds, not live hypervisor
+execution on physical hardware. See [hardware validation](HARDWARE-VALIDATION.md)
+for the reproducible disposable-library runner (`scripts/validate-host.py`) that
+probes the local host and runs the applicable real-guest smoke lanes.

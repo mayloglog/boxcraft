@@ -100,9 +100,20 @@ enum Command {
     Check,
     /// Suggest editable hardware and guest settings from a local ISO.
     Plan { iso: PathBuf },
-    /// Preview an OVF or the first descriptor of an OVA without extraction, or say what a .vbox or .vmx
-    /// machine or a standalone .img, .raw, .vdi, .vhd or .vmdk disk holds. Nothing is copied, started or changed.
+    /// Preview an OVF or the first descriptor of an OVA without extraction, a portable .boxcraft archive,
+    /// a .vbox, .vmx or libvirt .xml machine, or a standalone .img, .raw, .qcow2, .vdi, .vhd or .vmdk disk.
+    /// Nothing is copied, started or changed.
     Inspect { path: PathBuf },
+    /// Import a verified portable native .boxcraft archive with its disks, offline snapshot tree,
+    /// and portable machine settings. Leaves the imported machine powered off and disconnected.
+    ImportArchive {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// Proceed after reviewing `inspect` for this untrusted archive source.
+        #[arg(long, required = true)]
+        trust_source: bool,
+    },
     /// Import one local raw or stream-optimized VMDK appliance as a QEMU disk machine. Leaves it powered off
     /// and disconnected. `inspect` shows what the appliance declares and what an import does not carry.
     ImportAppliance {
@@ -123,7 +134,7 @@ enum Command {
         #[arg(long, required = true)]
         trust_source: bool,
     },
-    /// Copy a standalone raw, VDI, VHD or sparse VMDK disk into a new powered-off, disconnected QEMU machine.
+    /// Copy a standalone raw, QCOW2, VDI, VHD or sparse VMDK disk into a new powered-off, disconnected QEMU machine.
     ImportDisk {
         path: PathBuf,
         #[arg(long)]
@@ -166,6 +177,20 @@ enum Command {
         #[arg(long)]
         architecture: Architecture,
         /// Confirm the source VM is shut down and its settings and disk are trusted.
+        #[arg(long, required = true)]
+        trust_source: bool,
+    },
+    /// Copy a trusted cold libvirt/QEMU domain XML (such as from GNOME Boxes or virt-manager) with 1 to 4
+    /// local file disks into a new powered-off, disconnected QEMU disk machine.
+    ImportLibvirt {
+        path: PathBuf,
+        /// Override the VM name stored in the domain XML.
+        #[arg(long)]
+        name: Option<String>,
+        /// Guest architecture (inferred from the domain XML when declared).
+        #[arg(long)]
+        architecture: Option<Architecture>,
+        /// Confirm the source VM is shut down and its domain XML and disks are trusted.
         #[arg(long, required = true)]
         trust_source: bool,
     },
@@ -479,6 +504,19 @@ enum Command {
         #[arg(long)]
         without_tpm: bool,
     },
+    /// Export a powered-off QEMU machine as a portable native .boxcraft archive carrying its system
+    /// and data disks, offline snapshot DAG, and sanitized portable hardware settings. TPM secrets
+    /// and host-local settings are never exported.
+    ExportArchive {
+        id: MachineId,
+        destination: PathBuf,
+        /// Include UEFI variable stores (`vars.fd` and per-snapshot saved variables) for a UEFI machine.
+        #[arg(long)]
+        include_uefi_vars: bool,
+        /// Export a machine that has a TPM without its TPM state, which is never exported.
+        #[arg(long)]
+        without_tpm: bool,
+    },
     /// Press one guest key, such as enter, up, esc or f12, alone or with ctrl, alt, shift or super held:
     /// shift+f10, ctrl+c, alt+f4, ctrl+alt+f3, super. A key is a name, a lowercase letter, a digit or
     /// an unshifted US-keyboard symbol. Ctrl+alt+delete requires --confirm.
@@ -779,6 +817,24 @@ enum MediaAction {
     },
 }
 
+#[derive(Clone, Copy, Debug)]
+struct VramArg(Option<u32>);
+
+impl std::str::FromStr for VramArg {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let trimmed = value.trim();
+        if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("default") {
+            return Ok(Self(None));
+        }
+        let mib: u32 = trimmed
+            .parse()
+            .map_err(|_| "Enter a power-of-two VRAM size in MiB (16–4096), or auto for QEMU's default".to_owned())?;
+        Ok(Self(Some(mib)))
+    }
+}
+
 #[derive(Args)]
 struct Options {
     /// Guest OS label, such as Debian, Windows 11 or FreeDOS. A new machine takes it from --iso when the media
@@ -818,6 +874,10 @@ struct Options {
     /// the boot GPU's when the guest starts.
     #[arg(long)]
     render_node: Option<String>,
+    /// Per-VM VRAM or VirtIO GPU host-memory budget in MiB (powers of two: 16–256 for VGA, 16–4096 for VirtIO/3D),
+    /// or auto to keep QEMU's adapter default.
+    #[arg(long, value_name = "MIB")]
+    vram_mib: Option<VramArg>,
     /// 1 or 2 guest monitors for a QEMU disk boot on Linux. 2 needs a 64-bit guest on the virtio display adapter.
     #[arg(long)]
     monitors: Option<u8>,
@@ -893,6 +953,9 @@ struct Options {
     /// Firmware boot menu on QEMU PC disk boots: default, show or hide. The boot order stays the same.
     #[arg(long)]
     boot_menu: Option<boxcraft_engine::BootMenu>,
+    /// Boot order on x86 QEMU disk starts: default or optical (try the attached ISO first).
+    #[arg(long)]
+    boot_order: Option<boxcraft_engine::BootOrder>,
     /// Network card of a QEMU disk guest on Linux: e1000 (the default) or pcnet (AMD PCnet, for DOS and other
     /// systems with no e1000 driver).
     #[arg(long)]
@@ -977,6 +1040,10 @@ impl Options {
                 Some("auto") => None,
                 Some(node) => Some(node.to_owned()),
             },
+            vram_mib: match self.vram_mib {
+                Some(VramArg(vram)) => vram,
+                None => current.vram_mib,
+            },
             monitors: self.monitors.unwrap_or(current.monitors),
             architecture: self.architecture.unwrap_or(current.architecture),
             network: self.network.unwrap_or(current.network),
@@ -1009,6 +1076,7 @@ impl Options {
             guest_reset: self.guest_reset.unwrap_or(current.guest_reset),
             watchdog: self.watchdog.unwrap_or(current.watchdog),
             boot_menu: self.boot_menu.unwrap_or(current.boot_menu),
+            boot_order: self.boot_order.unwrap_or(current.boot_order),
             network_card: self.network_card.unwrap_or(current.network_card),
             disk_controller: self.disk_controller.unwrap_or(current.disk_controller),
             guest_agent: self.guest_agent.or(current.guest_agent),
@@ -1181,8 +1249,23 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             }
             result
         }
+        Command::Inspect { path } if boxcraft_engine::is_archive_path(&path) => {
+            json!(boxcraft_engine::inspect_archive(&path)?)
+        }
         Command::Inspect { path } if boxcraft_engine::ExistingKind::of(&path).is_some() => {
             json!(boxcraft_engine::inspect_existing(&path)?)
+        }
+        Command::ImportArchive { path, name, trust_source: true } => {
+            let mut manager = open()?;
+            let (id, summary) = manager.import_archive(&path, name)?;
+            let mut result = imported(&manager, id, summary.tpm_excluded)?;
+            result["snapshots"] = json!(summary.snapshots);
+            result["uefi_variables_included"] = json!(summary.uefi_variables_included);
+            result["exclusions"] = json!(summary.exclusions);
+            result
+        }
+        Command::ImportArchive { trust_source: false, .. } => {
+            return Err("An explicit --trust-source is required".into());
         }
         Command::Inspect { path } => {
             let appliance = inspect(&path)?;
@@ -1235,6 +1318,15 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({ "id": id, "machine": manager.get(id)? })
         }
         Command::ImportVmware { trust_source: false, .. } => {
+            return Err("An explicit --trust-source is required".into());
+        }
+
+        Command::ImportLibvirt { path, name, architecture, trust_source: true } => {
+            let mut manager = open()?;
+            let id = manager.import_libvirt(&path, name, architecture)?;
+            json!({ "id": id, "machine": manager.get(id)? })
+        }
+        Command::ImportLibvirt { trust_source: false, .. } => {
             return Err("An explicit --trust-source is required".into());
         }
 
@@ -1693,6 +1785,11 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let options = boxcraft_engine::ExportOptions { without_tpm };
             let export = open()?.export_appliance(id, &destination, mode, options)?;
             json!({"appliance": export.path, "format": export.format, "carried": export.carried, "not_carried": export.not_carried})
+        }
+        Command::ExportArchive { id, destination, include_uefi_vars, without_tpm } => {
+            let options = boxcraft_engine::ArchiveExportOptions { without_tpm, include_uefi_vars };
+            let export = open()?.export_archive(id, &destination, options)?;
+            json!({"archive": export.path, "format": export.format, "carried": export.carried, "not_carried": export.not_carried})
         }
         Command::Clone { id, name, with_snapshots } => {
             let mut manager = open()?;

@@ -340,7 +340,7 @@ fn controls_become_helper_lines() {
 /// Opt-in: boots BOXCRAFT_TEST_ISO, an Arm64 EFI Linux image with a text login, without a window.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore]
+#[ignore = "requires macOS Apple Silicon Virtualization.framework and an Arm64 EFI Linux ISO in BOXCRAFT_TEST_ISO"]
 fn apple_console_roundtrip() {
     use std::time::{Duration, Instant};
     let iso = std::env::var_os("BOXCRAFT_TEST_ISO").expect("set BOXCRAFT_TEST_ISO");
@@ -404,7 +404,7 @@ fn apple_console_roundtrip() {
 /// `BOXCRAFT_TEST_CLIPBOARD=1` allows the clipboard, and only then may the guest have an agent port.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-#[ignore]
+#[ignore = "requires macOS Apple Silicon Virtualization.framework and an Arm64 EFI Linux ISO in BOXCRAFT_TEST_ISO"]
 fn apple_shared_folder_roundtrip() {
     use boxcraft_model::Share;
     use std::os::unix::fs::OpenOptionsExt;

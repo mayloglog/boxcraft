@@ -481,6 +481,7 @@ fn operation_machine(operation: &Operation) -> Option<MachineId> {
         | Operation::Key { id, .. }
         | Operation::TypeText { id, .. }
         | Operation::Click { id, .. }
+        | Operation::Drag { id, .. }
         | Operation::Scroll { id, .. }
         | Operation::ReleaseKeys { id }
         | Operation::Start { id }
@@ -561,6 +562,7 @@ pub fn execute(
         Operation::Key { .. }
         | Operation::TypeText { .. }
         | Operation::Click { .. }
+        | Operation::Drag { .. }
         | Operation::Scroll { .. }
         | Operation::ReleaseKeys { .. }
             if !input_enabled =>
@@ -593,6 +595,13 @@ pub fn execute(
             manager.get(id)?;
             manager.click(id, x, y, button, count)?;
             Ok(json!({"id": id, "x": x, "y": y, "count": count}))
+        }
+        Operation::Drag { id, from_x, from_y, to_x, to_y } => {
+            boxcraft_remote::validate_remote_drag(from_x, from_y, to_x, to_y)?;
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            manager.drag(id, (from_x, from_y), (to_x, to_y))?;
+            Ok(json!({"id": id, "from_x": from_x, "from_y": from_y, "to_x": to_x, "to_y": to_y}))
         }
         Operation::Scroll { id, x, y, notches } => {
             boxcraft_remote::validate_remote_scroll(notches)?;
@@ -733,6 +742,7 @@ mod tests {
             Operation::Key { id, key: "enter".into(), confirm: false },
             Operation::TypeText { id, text: "hi".into() },
             Operation::Click { id, x: 1, y: 1, button: RemotePointerButton::Left, count: 1 },
+            Operation::Drag { id, from_x: 1, from_y: 1, to_x: 10, to_y: 10 },
             Operation::Scroll { id, x: 1, y: 1, notches: 1 },
             Operation::ReleaseKeys { id },
         ] {
@@ -774,6 +784,15 @@ mod tests {
             assert!(
                 execute(
                     Operation::Click { id, x: 0, y: 0, button: RemotePointerButton::Left, count: 0 },
+                    use_library(),
+                    input_perms.clone(),
+                    Lifetime::Persistent,
+                )
+                .is_err()
+            );
+            assert!(
+                execute(
+                    Operation::Drag { id, from_x: 5, from_y: 5, to_x: 5, to_y: 5 },
                     use_library(),
                     input_perms.clone(),
                     Lifetime::Persistent,
@@ -834,6 +853,7 @@ mod tests {
                 Operation::Key { id: target, key: "enter".into(), confirm: false },
                 Operation::TypeText { id: target, text: "hi".into() },
                 Operation::Click { id: target, x: 1, y: 1, button: RemotePointerButton::Left, count: 1 },
+                Operation::Drag { id: target, from_x: 1, from_y: 1, to_x: 10, to_y: 10 },
                 Operation::Scroll { id: target, x: 1, y: 1, notches: 1 },
                 Operation::ReleaseKeys { id: target },
                 Operation::Start { id: target },

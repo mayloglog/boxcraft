@@ -174,6 +174,7 @@ def main():
                 ("key", {"id": machine, "key": "f2", "confirm": False}),
                 ("type_text", {"id": machine, "text": "hi"}),
                 ("click", {"id": machine, "x": 1, "y": 1, "button": "left", "count": 1}),
+                ("drag", {"id": machine, "from_x": 1, "from_y": 1, "to_x": 20, "to_y": 20}),
                 ("scroll", {"id": machine, "x": 1, "y": 1, "notches": 1}),
                 ("release_keys", {"id": machine}),
             ]:
@@ -297,11 +298,34 @@ def main():
             assert changed is not None, "Remote F2 input did not produce the expected green guest cell"
             assert changed["frame_hash"] != banner["frame_hash"]
 
-            # Exercise in-bounds pointer click, scroll, and key-up recovery.
+            # Exercise in-bounds pointer click, drag, scroll, and key-up recovery.
             clicked, _ = rpc("click", id=machine, x=10, y=10, button="left", count=1)
             assert clicked["id"] == machine and clicked["count"] == 1
+            err, _ = rpc("drag", denied=True, id=machine, from_x=10, from_y=10, to_x=10, to_y=10)
+            assert "differ" in err.lower(), err
+            err, _ = rpc(
+                "drag",
+                denied=True,
+                id=machine,
+                from_x=10,
+                from_y=10,
+                to_x=banner["source_width"],
+                to_y=10,
+            )
+            assert "outside" in err.lower(), err
+            dragged, _ = rpc("drag", id=machine, from_x=10, from_y=10, to_x=40, to_y=30)
+            assert dragged == {"id": machine, "from_x": 10, "from_y": 10, "to_x": 40, "to_y": 30}, dragged
             scrolled, _ = rpc("scroll", id=machine, x=10, y=10, notches=-1)
             assert scrolled["id"] == machine and scrolled["notches"] == -1
+            released, _ = rpc("release_keys", id=machine)
+            assert released == {"id": machine, "released": True}, released
+
+        # Verify persistent server restart: guest stays running, and a restarted boxcraft-server web
+        # immediately accepts preview, key-up recovery, and confirmed power-off.
+        with web_server("--allow-power", "--allow-preview", "--allow-input") as (rpc, _, _):
+            wait_state(rpc, "running")
+            reconnected, _ = rpc("preview", id=machine, if_none_match=changed["frame_hash"])
+            assert reconnected["id"] == machine and reconnected["frame_hash"] > 0, reconnected
             released, _ = rpc("release_keys", id=machine)
             assert released == {"id": machine, "released": True}, released
 
@@ -321,7 +345,8 @@ def main():
         assert token_file.read_text().strip() not in log.read_text()
         print(
             f"Live remote console KVM check passed: banner ({banner['source_width']}x{banner['source_height']}, "
-            f"{banner_wire} B) deduped to {dedup_wire} B, F2 turned cell 0 green, click/scroll/release_keys succeeded."
+            f"{banner_wire} B) deduped to {dedup_wire} B, F2 turned cell 0 green, click/drag/scroll/release_keys "
+            f"and persistent server restart reconnection succeeded."
         )
     finally:
         if started:
