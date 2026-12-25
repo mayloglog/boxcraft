@@ -663,8 +663,15 @@ impl Desktop {
                 Text::new(qemu.status_line()).show(ui);
             });
         }
-        // Why guests run in Hyper-V rather than QEMU. Its steps come first: QEMU needs only that feature.
-        let fallback = self.host.fallback.clone();
+        // Why guests run in Hyper-V rather than QEMU, rendered in the active locale from the
+        // stable reason kept by the probe so language changes do not need another host probe.
+        let fallback = self.host.fallback_reason.as_deref().or(self.host.fallback.as_deref()).map(|reason| {
+            boxcraft_i18n::tf!(
+                "Guests run in Hyper-V. {reason}",
+                "客户机在 Hyper-V 中运行。{reason}",
+                reason = boxcraft_i18n::tr_str(reason)
+            )
+        });
         if let Some(fallback) = &fallback {
             caption(ui, fallback);
         }
@@ -1515,6 +1522,11 @@ fn caption(ui: &mut Ui, value: &str) {
     Text::new(boxcraft_i18n::tr_str(value).to_owned()).shade(Shade::Muted).show(ui);
 }
 
+/// User-defined text shown as muted caption, never looked up in the translation catalog.
+fn literal_caption(ui: &mut Ui, value: &str) {
+    Text::new(value.to_owned()).shade(Shade::Muted).show(ui);
+}
+
 /// Something that went wrong, said on the page: the theme's failure mark beside the words, read out as an alert.
 fn problem(ui: &mut Ui, message: &str) {
     Notice::new(Tone::Bad, boxcraft_i18n::tr_str(message).to_owned()).announce(Politeness::Assertive).show(ui);
@@ -1527,6 +1539,12 @@ fn section(ui: &mut Ui, value: &'static str) {
 
 fn heading(ui: &mut Ui, value: &str) {
     Text::new(boxcraft_i18n::tr_str(value).to_owned()).role(TypeRole::PageTitle).show(ui);
+    ui.add_space(4.);
+}
+
+/// A user-defined page heading, never looked up in the translation catalog.
+fn literal_heading(ui: &mut Ui, value: &str) {
+    Text::new(value.to_owned()).role(TypeRole::PageTitle).show(ui);
     ui.add_space(4.);
 }
 

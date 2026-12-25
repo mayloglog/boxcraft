@@ -119,7 +119,7 @@ impl Review {
             ui,
             if machine { boxcraft_i18n::tr("Add existing machine") } else { boxcraft_i18n::tr("Add existing disk") },
         );
-        caption(ui, &self.path.display().to_string());
+        literal_caption(ui, &self.path.display().to_string());
         if self.importing() {
             Text::new(boxcraft_i18n::tr("Copying the virtual disk…")).role(TypeRole::Title).show(ui);
             caption(ui, boxcraft_i18n::tr("Large disks can take a few minutes. The source files will not be changed."));

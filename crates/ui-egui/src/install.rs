@@ -439,7 +439,7 @@ impl Review {
         } else {
             boxcraft_i18n::tr("Install OS")
         };
-        heading(ui, &format!("{operation}   ·   {}", cfg.name));
+        literal_heading(ui, &format!("{operation}   ·   {}", cfg.name));
         if let Some(path) = self.iso.as_ref() {
             caption(ui, &format!("Installer   ·   {}", path.file_name().unwrap_or_default().to_string_lossy()));
         }

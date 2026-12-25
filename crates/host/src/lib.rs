@@ -227,14 +227,9 @@ impl Host {
         #[cfg(target_os = "windows")]
         let (fallback, fallback_reason) = match windows::ready() {
             Ok(_) => return Self::with("QEMU with Windows Hypervisor Platform", Status::NativeReady, None),
-            Err(reason) => (
-                Some(boxcraft_i18n::tf!(
-                    "Guests run in Hyper-V. {reason}",
-                    "客户机在 Hyper-V 中运行。{reason}",
-                    reason = boxcraft_i18n::tr_str(&reason)
-                )),
-                Some(reason),
-            ),
+            // Keep the stable, untranslated reason: the desktop renders the fallback paragraph
+            // in the active locale so a later language change takes effect without re-probing.
+            Err(reason) => (Some(reason.clone()), Some(reason)),
         };
         #[cfg(not(target_os = "windows"))]
         let (fallback, fallback_reason) = (None, None);

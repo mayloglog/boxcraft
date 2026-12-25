@@ -1270,14 +1270,14 @@ impl Desktop {
         // A Hyper-V guest reports through its console instead of an agent socket.
         let agent = agent.or_else(|| running.and_then(|s| s.guest.clone()).map(Ok));
         ui.horizontal_wrapped(|ui| {
-            heading(ui, &cfg.name);
+            literal_heading(ui, &cfg.name);
             Badge::new(self.status(id)).show(ui);
             if cfg.favorite {
                 Badge::new(boxcraft_i18n::tr("Favorite")).show(ui);
             }
         });
         if !cfg.notes.is_empty() {
-            caption(ui, &cfg.notes);
+            literal_caption(ui, &cfg.notes);
         }
         let (created, started) = (m.created.map(local_label), self.starts.get(&id).copied().map(local_label));
         let path = self.media.get(&id);
@@ -2167,7 +2167,10 @@ impl Desktop {
         menu.set_gate(craft_menu::Gate::default().modal(blocked));
         menu.poll(ctx);
         let clicks = menu.take_clicks(ctx);
-        let _ = menu.sync_with(&(state, &console), || native_layout(state, console.as_deref()));
+        // The menu's titles and items are translated at layout time, so a language change alone
+        // must rebuild the memoized native menu.
+        let locale = boxcraft_i18n::current().as_str();
+        let _ = menu.sync_with(&(state, &console, locale), || native_layout(state, console.as_deref()));
 
         // At most one app command per pass: opening a dialog or setup must not allow a
         // second queued click to run against the previous state.

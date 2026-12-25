@@ -303,12 +303,9 @@ fn walk_the_desktop_offscreen() {
                     if rest == "no-whpx" {
                         desktop.host.backend = "Hyper-V";
                         desktop.host.status = Status::NativeReady;
-                        desktop.host.fallback = Some(format!(
-                            "Guests run in Hyper-V. {}",
-                            boxcraft_i18n::tr(
-                                "Windows Hypervisor Platform is not turned on. Turn on the Windows Hypervisor Platform feature, then restart."
-                            )
-                        ));
+                        let reason = "Windows Hypervisor Platform is not turned on. Turn on the Windows Hypervisor Platform feature, then restart.";
+                        desktop.host.fallback = Some(reason.into());
+                        desktop.host.fallback_reason = Some(reason.into());
                     }
                 }
                 fixture.settle();

@@ -723,8 +723,11 @@ impl Desktop {
             (next, field) = (Ok(Preferences::default()), None);
         }
         let before = self.preferences.problem.clone();
-        let confirmed_save = self.preferences.apply(next);
-        if confirmed_save && restore {
+        self.preferences.apply(next);
+        // A store that already equals the defaults is a successful (no-op) restoration: apply()
+        // returns false without an error, and only an actual write failure leaves `problem` set.
+        let restored_ok = restore && self.preferences.problem.is_empty();
+        if restored_ok {
             // Restoring defaults writes the saved language too, so a pending choice is resolved
             // and live text must follow the restored language.
             let restored = self.preferences.get().ui.language;
@@ -740,7 +743,7 @@ impl Desktop {
         // Display-language writes go through their own path after the general draft. An unrelated
         // save or a refused hardware number can neither carry nor clear a pending choice; only a
         // fresh edit or an explicit Retry attempts the write.
-        let attempt = if confirmed_save && restore {
+        let attempt = if restored_ok {
             None
         } else if self.preferences.retry_language {
             self.preferences.retry_language = false;

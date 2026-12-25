@@ -202,7 +202,7 @@ impl Job {
     }
 
     pub fn show(&self, ui: &mut Ui) {
-        heading(ui, &self.machine.config.name);
+        literal_heading(ui, &self.machine.config.name);
         ui.add_space(12.);
         if let Ok(phase) = self.phase.lock() {
             // The spinner says the work goes on while the words stay the same.

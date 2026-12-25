@@ -994,7 +994,7 @@ impl Editor {
 
     fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
         heading(ui, boxcraft_i18n::tr("Machine settings"));
-        caption(ui, &self.suggested.name);
+        literal_caption(ui, &self.suggested.name);
         if self.running {
             ui.add_space(super::gaps(ui).inline);
             caption(ui, boxcraft_i18n::tr(RUNNING));
@@ -1868,7 +1868,7 @@ impl Editor {
         ui.add_space(14.);
         super::section(ui, boxcraft_i18n::tr("Optical drive"));
         let disc = self.iso.as_ref().and_then(|iso| iso.file_name()).map(|name| name.to_string_lossy().into_owned());
-        readout(ui, boxcraft_i18n::tr("Disc"), disc.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
+        file_readout(ui, boxcraft_i18n::tr("Disc"), disc.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
         ui.horizontal_wrapped(|ui| {
             if action(ui, boxcraft_i18n::tr("Choose ISO…"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::ChooseIso);
@@ -1923,7 +1923,7 @@ impl Editor {
             .as_ref()
             .and_then(|(image, _)| image.file_name())
             .map(|name| name.to_string_lossy().into_owned());
-        readout(ui, boxcraft_i18n::tr("Disk"), name.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
+        file_readout(ui, boxcraft_i18n::tr("Disk"), name.as_deref().unwrap_or(boxcraft_i18n::tr("Empty")));
         ui.horizontal_wrapped(|ui| {
             if action(ui, boxcraft_i18n::tr("Choose floppy image…"), "folder_open", Variant::SECONDARY) {
                 *event = Some(Event::ChooseFloppy);
@@ -2591,6 +2591,14 @@ fn readout(ui: &mut Ui, label: &'static str, value: &str) {
     ui.horizontal(|ui| {
         field_label(ui, label);
         Text::new(boxcraft_i18n::tr_str(value).to_owned()).show(ui);
+    });
+}
+
+/// A chosen file's name is user content: never look it up in the translation catalog.
+fn file_readout(ui: &mut Ui, label: &'static str, name: &str) {
+    ui.horizontal(|ui| {
+        field_label(ui, label);
+        Text::new(name.to_owned()).show(ui);
     });
 }
 

@@ -28,6 +28,10 @@ use serde::{Deserialize, Serialize};
 const TRAMPOLINE_ARG: &str = "__boxcraft-landlock-exec";
 #[cfg(any(test, target_os = "linux"))]
 const TRAMPOLINE_ENV: &str = "BOXCRAFT_LANDLOCK_POLICY";
+/// The parent's resolved display language, so the fresh trampoline process formats diagnostics
+/// in the selected language even before the UI calls `boxcraft_i18n::init`.
+#[cfg(any(test, target_os = "linux"))]
+const TRAMPOLINE_LOCALE_ENV: &str = "BOXCRAFT_LANDLOCK_LOCALE";
 #[cfg(any(test, target_os = "linux"))]
 const MAX_POLICY_BYTES: usize = 64 * 1024;
 
@@ -420,6 +424,7 @@ fn build_trampoline_command(
         wrapped.env("TMPDIR", tmp);
     }
     wrapped.env(TRAMPOLINE_ENV, encoded);
+    wrapped.env(TRAMPOLINE_LOCALE_ENV, boxcraft_i18n::current().as_str());
     wrapped.arg(TRAMPOLINE_ARG).arg("--").arg(cmd.get_program()).args(cmd.get_args());
     Ok(wrapped)
 }
@@ -442,6 +447,12 @@ pub fn init_trampoline() {
     if !is_trampoline {
         TRAMPOLINE_READY.store(true, Ordering::Relaxed);
         return;
+    }
+    if let Some(locale) = std::env::var_os(TRAMPOLINE_LOCALE_ENV)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| boxcraft_i18n::Locale::parse(&value))
+    {
+        boxcraft_i18n::set(locale);
     }
 
     let fail = |code: i32, msg: &str| -> ! {
@@ -467,7 +478,7 @@ pub fn init_trampoline() {
     }
 
     let mut target = Command::new(program);
-    target.args(args).env_remove(TRAMPOLINE_ENV);
+    target.args(args).env_remove(TRAMPOLINE_ENV).env_remove(TRAMPOLINE_LOCALE_ENV);
     let err = target.exec();
     fail(127, &boxcraft_i18n::tf!("exec failed: {err}", "执行失败：{err}", err = err));
 }
@@ -730,6 +741,10 @@ mod tests {
         assert!(envs.contains(&(OsStr::new("KEEP_VAR"), Some(OsStr::new("yes")))));
         assert!(envs.contains(&(OsStr::new("DROP_VAR"), None)));
         assert!(envs.contains(&(OsStr::new("TMPDIR"), Some(OsStr::new("/var/lib/boxcraft/vm-1")))));
+        assert!(envs.contains(&(
+            OsStr::new(TRAMPOLINE_LOCALE_ENV),
+            Some(OsStr::new(boxcraft_i18n::current().as_str()))
+        )));
         let encoded = envs
             .iter()
             .find_map(|(k, v)| (*k == OsStr::new(TRAMPOLINE_ENV)).then_some(v.unwrap()))

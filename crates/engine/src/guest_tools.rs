@@ -215,8 +215,10 @@ impl CheckpointMode {
     }
 }
 
+/// Snapshot names must stay ASCII for both offline and running snapshot creation and for the
+/// rollback command printed in guidance, whatever the display language is.
 fn suggested_checkpoint_name() -> String {
-    boxcraft_i18n::tf!("Before guest tools {}", "客户机工具之前 {}", chrono::Utc::now().format("%Y-%m-%d %H.%M.%S"))
+    format!("Before guest tools {}", chrono::Utc::now().format("%Y-%m-%d %H.%M.%S"))
 }
 
 fn validate_checkpoint_note(text: &str) -> Result<String, String> {
