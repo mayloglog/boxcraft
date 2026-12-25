@@ -18,10 +18,10 @@ pub(super) fn support(program: &OsStr) -> Option<bool> {
 
 pub(super) fn require(program: &OsStr) -> Result<(), String> {
     if support(program) == Some(false) {
-        return Err(
-            "This QEMU was built without VNC support. Install a QEMU system emulator with VNC support and try again."
-                .into(),
-        );
+        return Err(boxcraft_i18n::tr(
+            "This QEMU was built without VNC support. Install a QEMU system emulator with VNC support and try again.",
+        )
+        .into());
     }
     Ok(())
 }

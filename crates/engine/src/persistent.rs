@@ -494,10 +494,10 @@ mod qemu {
                 return Err("This machine is not running, so there is nothing to suspend.".into());
             }
             if run.disposable {
-                return Err(
-                    "A disposable session discards its changes when it stops, so it cannot be suspended to disk."
-                        .into(),
-                );
+                return Err(boxcraft_i18n::tr(
+                    "A disposable session discards its changes when it stops, so it cannot be suspended to disk.",
+                )
+                .into());
             }
             // The state holds the guest's memory and a little more for its devices.
             let needed = (u64::from(machine.config.memory_mib) << 20).saturating_add(1 << 30);
@@ -675,7 +675,10 @@ mod qemu {
                 return Err("Snapshots are unavailable during guided setup. Wait for it to finish.".into());
             }
             if run.disposable {
-                return Err("Snapshots are unavailable during a disposable session. Shut the guest down first.".into());
+                return Err(boxcraft_i18n::tr(
+                    "Snapshots are unavailable during a disposable session. Shut the guest down first.",
+                )
+                .into());
             }
             run.snapshots()
         }
@@ -802,8 +805,10 @@ mod qemu {
             }
             if self.is_suspended(id) {
                 return Err(
+                    boxcraft_i18n::tr(
                     "This machine is suspended. Resume it normally or discard its saved state before starting a disposable session."
-                        .into(),
+                )
+                .into(),
                 );
             }
             let lease = self.lease(id)?;
@@ -817,14 +822,16 @@ mod qemu {
             if let Some(floppy) =
                 floppy.as_ref().filter(|floppy| boxcraft_io::media::check_floppy(&floppy.image).is_err())
             {
-                return Err(format!(
+                return Err(boxcraft_i18n::tf!(
                     "The saved floppy image {} is missing or is not a raw floppy image of a standard size. Choose another or remove it in Settings, Storage.",
+                    "已保存的软盘镜像 {} 丢失，或不是标准尺寸的原始软盘镜像。请另选一个，或在“设置 → 存储”中移除它。",
                     floppy.image.display()
                 ));
             }
             if let Some(disc) = saved.as_ref().filter(|disc| boxcraft_io::media::check_iso(disc).is_err()) {
-                return Err(format!(
+                return Err(boxcraft_i18n::tf!(
                     "The saved disc {} is missing or is not a regular .iso file. Choose another disc or remove it in Settings, Storage.",
+                    "已保存的光盘 {} 丢失，或不是普通的 .iso 文件。请另选一张光盘，或在“设置 → 存储”中移除它。",
                     disc.display()
                 ));
             }
@@ -941,14 +948,16 @@ mod qemu {
             if let Some(floppy) =
                 floppy.as_ref().filter(|floppy| boxcraft_io::media::check_floppy(&floppy.image).is_err())
             {
-                return Err(format!(
+                return Err(boxcraft_i18n::tf!(
                     "The saved floppy image {} is missing or is not a raw floppy image of a standard size. Choose another or remove it in Settings, Storage.",
+                    "已保存的软盘镜像 {} 丢失，或不是标准尺寸的原始软盘镜像。请另选一个，或在“设置 → 存储”中移除它。",
                     floppy.image.display()
                 ));
             }
             if let Some(disc) = saved.as_ref().filter(|disc| boxcraft_io::media::check_iso(disc).is_err()) {
-                return Err(format!(
+                return Err(boxcraft_i18n::tf!(
                     "The saved disc {} is missing or is not a regular .iso file. Choose another disc or remove it in Settings, Storage.",
+                    "已保存的光盘 {} 丢失，或不是普通的 .iso 文件。请另选一张光盘，或在“设置 → 存储”中移除它。",
                     disc.display()
                 ));
             }
@@ -1447,7 +1456,7 @@ mod unsupported {
             Err("On Windows a disk guest runs only while its console is open. Start it from the desktop, or with boxcraft-cli start, which waits for it.".into())
         }
         pub fn start_disposable(&self, _: MachineId, _: &Passthrough) -> Result<LiveSession, String> {
-            Err("Disposable disk runs need a QEMU disk guest, which this host does not run.".into())
+            Err(boxcraft_i18n::tr("Disposable disk runs need a QEMU disk guest, which this host does not run.").into())
         }
 
         pub fn install(
@@ -1656,14 +1665,16 @@ impl Manager {
 fn disposable_engine_check(engine: Option<crate::DiskEngine>, windows: bool) -> Result<(), String> {
     match engine {
         Some(crate::DiskEngine::Apple) => Err(
-            "Disposable disk runs are offered only for QEMU disks. Apple's Virtualization framework runs this machine's disk."
-                .into(),
+            boxcraft_i18n::tr(
+                "Disposable disk runs are offered only for QEMU disks. Apple's Virtualization framework runs this machine's disk."
+            )
+            .into(),
         ),
         Some(crate::DiskEngine::HyperV) => {
-            Err("Disposable disk runs are offered only for QEMU disks. Hyper-V runs this machine's disk.".into())
+            Err(boxcraft_i18n::tr("Disposable disk runs are offered only for QEMU disks. Hyper-V runs this machine's disk.").into())
         }
         Some(crate::DiskEngine::Qemu) if windows => {
-            Err("A disposable run of a QEMU disk guest needs a Linux or macOS host so far.".into())
+            Err(boxcraft_i18n::tr("A disposable run of a QEMU disk guest needs a Linux or macOS host so far.").into())
         }
         Some(crate::DiskEngine::Qemu) => Ok(()),
         None => Err("No disk attached".into()),

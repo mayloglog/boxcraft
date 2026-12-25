@@ -568,7 +568,7 @@ impl Manager {
         }
         if floppy.is_some_and(|(_, writable)| writable) && self.is_disposable(id) {
             return Err(
-                "A disposable session attaches floppy images read-only. Clear the writable option or shut the guest down first."
+                boxcraft_i18n::tr("A disposable session attaches floppy images read-only. Clear the writable option or shut the guest down first.")
                     .into(),
             );
         }
@@ -846,9 +846,14 @@ impl Manager {
             let mut historical = config.clone();
             historical.cpus = cpus;
             historical.memory_mib = memory_mib;
-            historical
-                .validate()
-                .map_err(|e| format!("VirtualBox snapshot “{snap_name}” has unsupported hardware settings: {e}"))?;
+            historical.validate().map_err(|e| {
+                boxcraft_i18n::tf!(
+                    "VirtualBox snapshot “{snap_name}” has unsupported hardware settings: {e}",
+                    "VirtualBox 快照“{snap_name}”包含不受支持的硬件设置：{e}",
+                    snap_name = snap_name,
+                    e = e
+                )
+            })?;
         }
         qemu_import(&config)?;
         let disk = Disk { id: MachineId::new_v4(), gib: config.disk_gib, architecture, firmware };

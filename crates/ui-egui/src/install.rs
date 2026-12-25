@@ -708,8 +708,9 @@ pub(super) fn field(ui: &mut Ui, label: &'static str, value: &mut String, hint: 
 
 fn apple_network_warning(engine: Option<DiskEngine>, network: Network) -> Option<String> {
     (engine == Some(DiskEngine::Apple) && !matches!(network, Network::Disconnected | Network::Nat)).then(|| {
-        format!(
+        boxcraft_i18n::tf!(
             "This machine's network is set to {}, which Apple Virtualization does not provide. Choose NAT or Disconnected in Settings before starting it from this disk.",
+            "此虚拟机的网络设置为 {}，Apple 虚拟化不提供该模式。请先从设置中选择 NAT 或已断开连接，再从此磁盘启动。",
             network.label()
         )
     })

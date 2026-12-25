@@ -192,7 +192,9 @@ fn cpu_graph(ui: &mut Ui, samples: &VecDeque<u8>) {
         })
         .collect();
     ui.painter().add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "CPU history from 0 to 100 percent"));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Image, true, boxcraft_i18n::tr("CPU history from 0 to 100 percent"))
+    });
 }
 
 /// Configured against balloon-adjusted memory, for a session that has a balloon.

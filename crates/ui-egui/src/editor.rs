@@ -2400,18 +2400,26 @@ enum SoundView {
 fn sound_view(macos: bool, apple_host: bool, qemu_sound: bool, macos_guest: bool, fixed_disk: bool) -> SoundView {
     if qemu_sound {
         SoundView::Editable(if macos {
-            "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound."
+            boxcraft_i18n::tr(
+                "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound.",
+            )
         } else {
-            "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound."
+            boxcraft_i18n::tr(
+                "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
+            )
         })
     } else if apple_host && macos_guest {
         SoundView::ReadOnly(
-            "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest)."
-                .into(),
+            boxcraft_i18n::tr(
+                "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest).",
+            )
+            .into(),
         )
     } else if apple_host && fixed_disk {
-        SoundView::ReadOnly(format!(
-            "Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}"
+        SoundView::ReadOnly(boxcraft_i18n::tf!(
+            "Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}",
+            "Apple 虚拟化框架运行此虚拟机的磁盘。声音仅对 Linux x86-64 和 Apple 芯片 Mac 上的 QEMU 磁盘客户机提供。{ELSEWHERE}",
+            ELSEWHERE = boxcraft_i18n::tr(ELSEWHERE)
         ))
     } else {
         SoundView::Elsewhere
@@ -2454,13 +2462,14 @@ fn network_captions(
     qemu_modes: bool,
 ) -> (Option<&'static str>, Option<&'static str>) {
     if persistent_host || (apple_host && qemu_modes) {
-        let extra = apple_host.then_some("The Internal private segment is offered on Linux x86-64 hosts.");
+        let extra =
+            apple_host.then_some(boxcraft_i18n::tr("The Internal private segment is offered on Linux x86-64 hosts."));
         (Some(network_note(mode)), extra)
     } else if apple_host {
         (
-            Some(
+            Some(boxcraft_i18n::tr(
                 "Apple Virtualization disks offer Disconnected or NAT networking. Host-only is offered for QEMU disks, and the Internal private segment on Linux x86-64 hosts.",
-            ),
+            )),
             None,
         )
     } else {

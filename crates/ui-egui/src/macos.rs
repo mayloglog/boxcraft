@@ -34,8 +34,9 @@ impl MacosPlan {
             (None, None) => boxcraft_i18n::tr("Apple's latest for this Mac").into(),
         };
         let needs = if image.supported {
-            format!(
+            boxcraft_i18n::tf!(
                 "Needs at least {} virtual CPUs and {} MiB of memory. The guest gets Apple's paravirtualized GPU, with Metal.",
+                "至少需要 {} 个虚拟 CPU 和 {} MiB 内存。客户机将获得 Apple 半虚拟化 GPU，支持 Metal。",
                 image.cpus,
                 image.memory.div_ceil(1 << 20)
             )

@@ -1480,10 +1480,10 @@ fn preflight_coreaudio(
 /// Why a guest with sound cannot start on Linux. `drivers` is the output of `qemu-system-x86_64 -audiodev help`.
 fn sound_backend(drivers: &str, server: bool) -> Result<(), String> {
     if !drivers.lines().any(|line| line.trim() == "pa") {
-        return Err("Sound is unavailable: this QEMU has no PulseAudio output. Install QEMU's PulseAudio audio module, or turn Sound off in Settings → Sound.".into());
+        return Err(boxcraft_i18n::tr("Sound is unavailable: this QEMU has no PulseAudio output. Install QEMU's PulseAudio audio module, or turn Sound off in Settings → Sound.").into());
     }
     if !server {
-        return Err("Sound is unavailable: no PulseAudio or PipeWire sound server is running for this user. Start pipewire-pulse or PulseAudio, or turn Sound off in Settings → Sound.".into());
+        return Err(boxcraft_i18n::tr("Sound is unavailable: no PulseAudio or PipeWire sound server is running for this user. Start pipewire-pulse or PulseAudio, or turn Sound off in Settings → Sound.").into());
     }
     Ok(())
 }
@@ -1491,7 +1491,7 @@ fn sound_backend(drivers: &str, server: bool) -> Result<(), String> {
 /// Why a guest with sound cannot start on a Mac. `drivers` is the output of `qemu-system-* -audiodev help`.
 fn coreaudio_backend(drivers: &str) -> Result<(), String> {
     if !drivers.lines().any(|line| line.trim() == "coreaudio") {
-        return Err("Sound is unavailable: this QEMU has no CoreAudio output. Install a QEMU built with CoreAudio, or turn Sound off in Settings → Sound.".into());
+        return Err(boxcraft_i18n::tr("Sound is unavailable: this QEMU has no CoreAudio output. Install a QEMU built with CoreAudio, or turn Sound off in Settings → Sound.").into());
     }
     Ok(())
 }
@@ -1612,9 +1612,13 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
 fn disposable_notice(shares: &[Share]) -> &'static str {
     // A share the guest may write to is the one thing a disposable session still changes on this computer.
     if shares.iter().any(|share| !share.read_only) {
-        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer."
+        boxcraft_i18n::tr(
+            "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer.",
+        )
     } else {
-        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops."
+        boxcraft_i18n::tr(
+            "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops.",
+        )
     }
 }
 
@@ -1742,8 +1746,10 @@ fn unsupported_sound(linux: bool, macos: bool, sound: bool) -> Option<(&'static 
     (sound && !linux && !macos).then(|| {
         (
             "sound",
-            "Sound for a QEMU disk guest needs a Linux or macOS host so far. Turn Sound off in Settings → Sound."
-                .into(),
+            boxcraft_i18n::tr(
+                "Sound for a QEMU disk guest needs a Linux or macOS host so far. Turn Sound off in Settings → Sound.",
+            )
+            .into(),
         )
     })
 }

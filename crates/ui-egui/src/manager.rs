@@ -320,7 +320,7 @@ impl ToolbarState {
             ),
             (
                 "boxcraft.start-disposable",
-                "Start disposable",
+                boxcraft_i18n::tr("Start disposable"),
                 StartDisposable,
                 start && disk && !no_console && !suspended && MANAGED_DISK_HOST && !cfg!(target_os = "windows"),
             ),
