@@ -66,7 +66,7 @@
 	A Secure Boot change on this machine was interrupted, so its setting and its UEFI variables file disagree. Choose the Secure Boot setting again to finish the change.	这台机器的安全启动更改被中断，因此其设置和 UEFI 变量文件不一致。请再次选择安全启动设置以完成更改。
 	A VirtIO device that gives the guest random numbers from this computer, so it need not wait for its own at start. A guest without its driver ignores it.	一个 VirtIO 设备，从此计算机为客户提供随机数，使其启动时无需等待自身熵池。没有对应驱动的客户机会忽略它。
 	A [ needs a closing ]	A [ 需要闭合 ]
-	A \\ must be followed by a character it can escape	A  必须跟随可转义的字符
+	A \\\\ must be followed by a character it can escape	A  必须跟随可转义的字符
 	A built-in workspace has this name.	内置工作区已有此名称。
 	A capture from this second exists. Try again.	存在来自第二台的捕获。请重试。
 	A capture is already running. Stop it first.	捕获已在运行。请先停止它。
@@ -106,7 +106,7 @@
 	A machine definition is at most 64 KiB of JSON	一个虚拟机定义最多是 64 KiB 的 JSON。
 	A machine definition still uses this folder. Nothing was deleted.	虚拟机定义仍然使用这个文件夹。没有文件被删除。
 	A machine in the library already uses this folder.	库中的一台虚拟机已经在使用这个文件夹。
-	A machine named \"{name}\" already exists. Choose another name, such as \"{free}\".	名为“{name}”的虚拟机已经存在。请选择其他名字，比如“{free}”。
+	A machine named \\"{name}\\" already exists. Choose another name, such as \\"{free}\\".	名为“{name}”的虚拟机已经存在。请选择其他名字，比如“{free}”。
 	A machine with data disks or an encrypted disk is refused with the reason.	带有数据盘或加密硬盘的机器会被拒绝，同时给出原因。
 	A machine with this ID is in the library	库中已有使用此 ID 的虚拟机。
 	A network connection: the machine arrives powered off and disconnected. Choose its network in the machine's settings once you trust it.	网络连接：导入后的虚拟机处于关机且未联网状态。信任它后可在虚拟机设置中选择网络。
@@ -362,7 +362,7 @@
 	BC3 / DXT5	BC3 / DXT5
 	Back	返回
 	Back to this computer	回到这台电脑
-	Back-references (\\1) work in Replace with, not in Find what	替换中的反向引用 (1) 可用，在查找中不可用
+	Back-references (\\\\1) work in Replace with, not in Find what	替换中的反向引用 (1) 可用，在查找中不可用
 	Back-references and look-around are not supported	不支持反向引用和环视
 	Background	背景
 	Background Color	背景颜色
@@ -436,54 +436,7 @@
 	BoxCraft sends nothing anywhere. Save writes one ZIP file holding exactly the text below, for you to review and share yourself. Your home folder, the library folder, shared-folder paths and MAC addresses are replaced. Machine names are kept. Disk contents, screenshots, serial output, the clipboard and installer media are never included.	BoxCraft 不会向任何地方发送内容。「保存」会生成一个 ZIP 文件，其中仅包含下方文本，供你自行查看和分享。你的主文件夹、虚拟机库文件夹、共享文件夹路径和 MAC 地址均会被替换，虚拟机名称会保留。磁盘内容、屏幕截图、串行输出、剪贴板和安装介质绝不包含在内。
 	BoxCraft sets these once. They cannot be changed.	BoxCraft 会设置这些一次，之后无法更改。
 	BoxCraft starts QEMU disk guests only on Linux x86-64, an Apple silicon Mac or Windows x64	BoxCraft 仅在 Linux x86-64、Apple Silicon Mac 或 Windows x64 上启动 QEMU 磁盘客户端
-	BoxCraft support bundle
-
-BoxCraft wrote this file on your computer and sent it nowhere.
-Read it before you share it.
-
-Included
-- installation.json: BoxCraft version, host OS and architecture, the
-  hypervisor probe and its reason, versions of the tools BoxCraft runs,
-  and the GPU passthrough readiness report where the host has one.
-- machines/N/machine.json: the definition with its name and guest label
-  as you typed them, and the names and sizes of the files in the machine
-  folder.
-- machines/N/boxcraft.log: the troubleshooting log, where the host keeps
-  one.
-
-Removed or replaced
-- Your home folder, the library folder and shared-folder paths.
-- MAC addresses, and the part of each machine ID the MAC address is
-  derived from.
-
-Never included
-- Guest disk contents, firmware variables, snapshots, screenshots, serial
-  output, captured network traffic, the clipboard, installer media and
-  passwords.
-
-Machine names, guest labels, share tags, port forwards and the remote
-display port and address are included as saved. QEMU messages in a log can name host devices.	BoxCraft 支持包
-
-BoxCraft 已在你的计算机上生成此文件，不会将其发送到任何地方。
-分享前请先阅读。
-
-包含
-- installation.json：BoxCraft 版本、主机操作系统与架构、虚拟化探测结果及原因、
-  BoxCraft 所用工具的版本，以及主机支持时的 GPU 直通就绪报告。
-- machines/N/machine.json：虚拟机定义，包含你输入的名字和客户机标签，
-  以及虚拟机文件夹内文件的名称和大小。
-- machines/N/boxcraft.log：故障排查日志（主机保存的日志）。
-
-已移除或替换
-- 你的主文件夹、虚拟机库文件夹以及共享文件夹路径。
-- MAC 地址，以及由 MAC 地址派生的机器 ID 部分。
-
-绝不包含
-- 客户机磁盘内容、固件变量、快照、屏幕截图、串行输出、捕获的网络流量、
-  剪贴板、安装介质和密码。
-
-虚拟机名称、客户机标签、共享标签、端口转发以及远程显示端口和地址均按已保存的内容包含。
-日志中的 QEMU 消息可能会提及主机设备。
+	BoxCraft support bundle\n\nBoxCraft wrote this file on your computer and sent it nowhere.\nRead it before you share it.\n\nIncluded\n- installation.json: BoxCraft version, host OS and architecture, the\n  hypervisor probe and its reason, versions of the tools BoxCraft runs,\n  and the GPU passthrough readiness report where the host has one.\n- machines/N/machine.json: the definition with its name and guest label\n  as you typed them, and the names and sizes of the files in the machine\n  folder.\n- machines/N/boxcraft.log: the troubleshooting log, where the host keeps\n  one.\n\nRemoved or replaced\n- Your home folder, the library folder and shared-folder paths.\n- MAC addresses, and the part of each machine ID the MAC address is\n  derived from.\n\nNever included\n- Guest disk contents, firmware variables, snapshots, screenshots, serial\n  output, captured network traffic, the clipboard, installer media and\n  passwords.\n\nMachine names, guest labels, share tags, port forwards and the remote\ndisplay port and address are included as saved. QEMU messages in a log can name host devices.	BoxCraft 支持包\n\nBoxCraft 已在你的计算机上生成此文件，不会将其发送到任何地方。\n分享前请先阅读。\n\n包含\n- installation.json：BoxCraft 版本、主机操作系统与架构、虚拟化探测结果及原因、\n  BoxCraft 所用工具的版本，以及主机支持时的 GPU 直通就绪报告。\n- machines/N/machine.json：虚拟机定义，包含你输入的名字和客户机标签，\n  以及虚拟机文件夹内文件的名称和大小。\n- machines/N/boxcraft.log：故障排查日志（主机保存的日志）。\n\n已移除或替换\n- 你的主文件夹、虚拟机库文件夹以及共享文件夹路径。\n- MAC 地址，以及由 MAC 地址派生的机器 ID 部分。\n\n绝不包含\n- 客户机磁盘内容、固件变量、快照、屏幕截图、串行输出、捕获的网络流量、\n  剪贴板、安装介质和密码。\n\n虚拟机名称、客户机标签、共享标签、端口转发以及远程显示端口和地址均按已保存的内容包含。\n日志中的 QEMU 消息可能会提及主机设备。
 	Bridge	桥接
 	Bridged	桥接
 	Bridged: the guest joins the LAN as a computer of its own and gets its address from the LAN's DHCP server. Port forwarding does not apply.	桥接模式：虚拟机作为独立计算机加入局域网，并从局域网的 DHCP 服务器获取地址。端口转发不适用。
@@ -1260,7 +1213,7 @@ BoxCraft 已在你的计算机上生成此文件，不会将其发送到任何�
 	Expand Panels	展开面板
 	Expand column	展开列
 	Expand {row}	展开 {row}
-	Expected VMware .vmx settings as key = \"value\" lines	期望的 VMware .vmx 设置为 key = "value" 格式的行
+	Expected VMware .vmx settings as key = \\"value\\" lines	期望的 VMware .vmx 设置为 key = "value" 格式的行
 	Expected a clean standalone QCOW2 v3 image without backing or external data files	需要干净的独立 QCOW2 v3 镜像，不带 backing 文件或外部数据文件
 	Expected a complete descriptor-first OVA with simple regular members	期望完整的先描述符 OVA 文件，且成员为简单常规文件
 	Expected a private regular BoxCraft disk file	预计一个私有的常规 BoxCraft 磁盘文件
@@ -3326,7 +3279,7 @@ BoxCraft 已在你的计算机上生成此文件，不会将其发送到任何�
 	The SSH output reader failed.	SSH 输出读取失败。
 	The Secure Boot setting. An imported machine has Secure Boot off.	安全启动设置。导入后的虚拟机将关闭安全启动。
 	The TPM and Secure Boot are offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64.	TPM 和安全启动提供给 Linux x86-64 上的 QEMU 磁盘虚拟机以及 Apple 芯片 Mac 上的 Arm64 QEMU 磁盘虚拟机。磁盘加密提供给 Linux x86-64 上的 QEMU 磁盘虚拟机。
-	The UEFI firmware did not report starting the installer disc, so its \"Press any key to boot from CD or DVD\" prompt was not answered.	UEFI 固件没有报告启动安装光盘，因此未响应“按任意键从 CD 或 DVD 启动”的提示。
+	The UEFI firmware did not report starting the installer disc, so its \\"Press any key to boot from CD or DVD\\" prompt was not answered.	UEFI 固件没有报告启动安装光盘，因此未响应“按任意键从 CD 或 DVD 启动”的提示。
 	The VMware machine name is not UTF-8. Only UTF-8 and ASCII names are read	VMware 机器名不是 UTF-8。只支持读取 UTF-8 和 ASCII 名称
 	The VirtIO driver disc could not be prepared in {}: {e}	VirtIO 驱动盘无法在 {} 中准备：{e}
 	The VirtIO driver disc is for an Arm64 machine, whose network adapter is VirtIO. This machine's adapter needs no added driver.	VirtIO 驱动盘是针对 Arm64 机器的，其网络适配器为 VirtIO。此机器的适配器不需要额外的驱动。
@@ -3360,12 +3313,8 @@ BoxCraft 已在你的计算机上生成此文件，不会将其发送到任何�
 	The disk file grows as the guest writes to it. To enlarge the disk, enter a larger capacity and save while the machine is powered off and has no snapshots. It cannot shrink, and the guest must then extend its own partitions. Architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview.	当客户机写入时，磁盘文件会增长。要扩大磁盘，在机器关闭且没有快照时输入更大的容量并保存。磁盘不能缩小，之后客户机必须自己扩展分区。架构和固件是固定的。快照、克隆和删除都在机器概览里。
 	The disk folder of {} could not be read.	无法读取 {} 的磁盘文件夹。
 	The disk grows as the guest writes to it. Its capacity, architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview.	当客户写入数据时，磁盘会增长。它的容量、架构和固件是固定的。快照、克隆和删除都在机器概览中。
-	The disk grows as you use it. A macOS guest has no snapshots, clones or export, and it stops when its console closes.
-Storage   ·   {}	磁盘会随使用而增长。macOS 客户机不支持快照、克隆或导出，且关闭控制台后会停止运行。
-存储位置   ·   {}
-	The disk grows as you use it. Firmware, architecture and capacity are fixed at creation.
-Storage   ·   {}	磁盘会随使用而增长。固件、架构和容量在创建后固定。
-存储位置   ·   {}
+	The disk grows as you use it. A macOS guest has no snapshots, clones or export, and it stops when its console closes.\nStorage   ·   {}	磁盘会随使用而增长。macOS 客户机不支持快照、克隆或导出，且关闭控制台后会停止运行。\n存储位置   ·   {}
+	The disk grows as you use it. Firmware, architecture and capacity are fixed at creation.\nStorage   ·   {}	磁盘会随使用而增长。固件、架构和容量在创建后固定。\n存储位置   ·   {}
 	The disk was detached, but its file could not be deleted ({e}). It is kept at {}	磁盘已分离，但其文件无法删除（{e}）。文件保存在 {}
 	The disk was imported. Reload the library to see it: {error}	磁盘已导入。重新加载虚拟机库即可查看：{error}
 	The download setting couldn't be saved: {error}	下载设置无法保存：{error}
