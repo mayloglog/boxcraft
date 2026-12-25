@@ -111,8 +111,11 @@ impl Panel {
         self.problem.clear();
         self.field = None;
         self.refused.clear();
-        self.clear_language();
-        self.language_text = language_label(self.store.get().ui.language).to_owned();
+        // A failed language save is resolved only by saving or cancelling that choice,
+        // not by leaving and reopening the page.
+        self.retry_language = false;
+        let shown = self.pending_language.unwrap_or(self.store.get().ui.language);
+        self.language_text = language_label(shown).to_owned();
         self.retype();
     }
 
@@ -135,6 +138,7 @@ impl Panel {
     fn try_language(&mut self, language: LanguageChoice) -> bool {
         if language == self.store.get().ui.language {
             self.clear_language();
+            self.language_text = language_label(language).to_owned();
             return false;
         }
         let mut next = self.store.get().clone();
@@ -721,8 +725,16 @@ impl Desktop {
         let before = self.preferences.problem.clone();
         let confirmed_save = self.preferences.apply(next);
         if confirmed_save && restore {
-            // Restoring defaults writes the saved language too, so a pending choice is resolved.
+            // Restoring defaults writes the saved language too, so a pending choice is resolved
+            // and live text must follow the restored language.
+            let restored = self.preferences.get().ui.language;
             self.preferences.cancel_language();
+            if restored != current.ui.language {
+                boxcraft_i18n::init(restored.as_str());
+                crate::install_host(ui.ctx());
+                ui.ctx().request_repaint();
+            }
+            self.preferences.language_text = language_label(restored).to_owned();
             self.message = boxcraft_i18n::tr("Every preference is back at its default.").into();
         }
         // Display-language writes go through their own path after the general draft. An unrelated
@@ -740,6 +752,8 @@ impl Desktop {
             && self.preferences.try_language(language)
         {
             boxcraft_i18n::init(language.as_str());
+            // The options are rebuilt in the newly active locale; refresh the bound label too.
+            self.preferences.language_text = language_label(language).to_owned();
             crate::install_host(ui.ctx());
             ui.ctx().request_repaint();
         }
@@ -940,6 +954,12 @@ mod tests {
         assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
         assert_eq!(*panel.get(), saved);
 
+        // Reopening the page keeps the pending choice and its failure.
+        panel.show();
+        assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
+        assert!(!panel.language_problem.is_empty());
+        assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
+
         // Storage recovers and an unrelated preference is saved: the language warning stays.
         std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut other = saved.clone();
@@ -1017,6 +1037,19 @@ mod tests {
             assert!(!desktop.preferences.language_problem.is_empty());
         });
         fixture.settle();
+        assert!(fixture.by_label("Retry").is_some());
+        assert!(fixture.by_label("Cancel").is_some());
+
+        // Leaving and reopening the page keeps the pending choice and its recovery actions.
+        click(&mut fixture, "Back");
+        fixture.chord(Chord::new(Mods::CMD, Key::Comma));
+        fixture.settle();
+        with(&app, &|desktop| {
+            assert!(desktop.preferences.open);
+            assert_eq!(desktop.preferences.pending_language, Some(LanguageChoice::ZhHans));
+            assert!(!desktop.preferences.language_problem.is_empty());
+            assert_eq!(desktop.preferences.language_text, language_label(LanguageChoice::ZhHans));
+        });
         assert!(fixture.by_label("Retry").is_some());
         assert!(fixture.by_label("Cancel").is_some());
 
