@@ -285,6 +285,13 @@ mod qemu {
             }
             managed::log::read(&self.disk_dir(id)?, id)
         }
+        /// Read existing troubleshooting logs without recording or rotating stop entries.
+        pub(crate) fn launch_log_read_only(&self, id: MachineId) -> Result<String, String> {
+            if self.get(id).map_err(|err| err.to_string())?.disk.is_none() {
+                return Err("No disk attached".into());
+            }
+            managed::log::read_only(&self.disk_dir(id)?)
+        }
         /// The end of what the guest wrote to its serial port, without terminal control characters.
         /// It can hold anything the guest printed, including secrets.
         pub fn serial_log(&self, id: MachineId) -> Result<String, String> {
@@ -731,6 +738,36 @@ mod qemu {
         pub fn send_file(&self, id: MachineId, source: &Path, guest_path: &str) -> Result<u64, String> {
             self.instance(id)?.send_file(source, guest_path)
         }
+        /// Copies one host file with chunk progress and cancellation support.
+        pub fn send_file_with_progress(
+            &self,
+            id: MachineId,
+            source: &Path,
+            guest_path: &str,
+            progress: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<u64, String> {
+            self.instance(id)?.send_file_with_progress(source, guest_path, progress)
+        }
+        /// Copies one host directory (up to 64 MiB, 256 files, depth 16, rejecting all symlinks)
+        /// into a new POSIX guest directory through qemu-guest-agent.
+        pub fn send_dir(
+            &self,
+            id: MachineId,
+            source: &Path,
+            guest_dir: &str,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            self.instance(id)?.send_dir(source, guest_dir)
+        }
+        /// Copies one host directory with cumulative byte progress and cancellation support.
+        pub fn send_dir_with_progress(
+            &self,
+            id: MachineId,
+            source: &Path,
+            guest_dir: &str,
+            progress: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            self.instance(id)?.send_dir_with_progress(source, guest_dir, progress)
+        }
         /// What the guest agent reports. An answer means qemu-guest-agent runs in the guest.
         pub fn guest_info(&self, id: MachineId) -> Result<crate::GuestInfo, String> {
             self.instance(id)?.guest_info()
@@ -738,6 +775,16 @@ mod qemu {
         /// Copies one guest file of up to 64 MiB to a new host path. Returns the bytes copied.
         pub fn fetch_file(&self, id: MachineId, guest_path: &str, dest: &Path) -> Result<u64, String> {
             self.instance(id)?.fetch_file(guest_path, dest)
+        }
+        /// Copies one guest file with chunk progress, cancellation, and durable host sync.
+        pub fn fetch_file_with_progress(
+            &self,
+            id: MachineId,
+            guest_path: &str,
+            dest: &Path,
+            progress: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<u64, String> {
+            self.instance(id)?.fetch_file_with_progress(guest_path, dest, progress)
         }
         /// Runs one command as the guest agent's user, usually root. Local callers only.
         pub fn guest_exec(&self, id: MachineId, command: &[String]) -> Result<crate::GuestExec, String> {
@@ -1243,6 +1290,9 @@ mod unsupported {
         pub fn launch_log(&self, _: MachineId) -> Result<String, String> {
             unavailable()
         }
+        pub(crate) fn launch_log_read_only(&self, _: MachineId) -> Result<String, String> {
+            unavailable()
+        }
         pub fn serial_log(&self, _: MachineId) -> Result<String, String> {
             Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
@@ -1394,10 +1444,40 @@ mod unsupported {
         pub fn send_file(&self, _: MachineId, _: &Path, _: &str) -> Result<u64, String> {
             Err("Sending a file to a guest requires a Linux x86-64 host.".into())
         }
+        pub fn send_file_with_progress(
+            &self,
+            _: MachineId,
+            _: &Path,
+            _: &str,
+            _: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<u64, String> {
+            Err("Sending a file to a guest requires a Linux x86-64 host.".into())
+        }
+        pub fn send_dir(&self, _: MachineId, _: &Path, _: &str) -> Result<crate::DirectoryTransfer, String> {
+            Err(boxcraft_i18n::tr("Sending a directory to a guest requires a Linux x86-64 host.").into())
+        }
+        pub fn send_dir_with_progress(
+            &self,
+            _: MachineId,
+            _: &Path,
+            _: &str,
+            _: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<crate::DirectoryTransfer, String> {
+            Err(boxcraft_i18n::tr("Sending a directory to a guest requires a Linux x86-64 host.").into())
+        }
         pub fn guest_info(&self, _: MachineId) -> Result<crate::GuestInfo, String> {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
         pub fn fetch_file(&self, _: MachineId, _: &str, _: &Path) -> Result<u64, String> {
+            Err("Guest agent operations require a Linux x86-64 host.".into())
+        }
+        pub fn fetch_file_with_progress(
+            &self,
+            _: MachineId,
+            _: &str,
+            _: &Path,
+            _: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<u64, String> {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
         pub fn guest_exec(&self, _: MachineId, _: &[String]) -> Result<crate::GuestExec, String> {
@@ -1510,9 +1590,12 @@ impl Manager {
         if !devices.is_empty() {
             return Err("Device passthrough is unavailable for Hyper-V disks".into());
         }
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        if machine.config.watchdog {
+            return Err(super::storage::WATCHDOG_QEMU.into());
+        }
         let lease = self.lease(id)?;
         let lock = lease.hyperv_lock().map_err(|e| e.to_string())?;
-        let machine = self.get(id).map_err(|e| e.to_string())?;
         // Hyper-V gives a UEFI disk guest its own TPM, so swtpm is not asked for. The start refuses what it cannot do.
         boxcraft_host::boot_hyperv_disk(id, &machine.config, iso, &lease.image, lock, console)
             .inspect(|_| self.note_start(id))
@@ -1544,10 +1627,13 @@ impl Manager {
         if !devices.is_empty() {
             return Err("Device passthrough is unavailable for Apple VM disks".into());
         }
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        if machine.config.watchdog {
+            return Err(super::storage::WATCHDOG_QEMU.into());
+        }
         let lease = self.lease(id)?;
         let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
         let macos = lease.apple_macos().map_err(|e| e.to_string())?;
-        let machine = self.get(id).map_err(|e| e.to_string())?;
         if machine.config.tpm {
             boxcraft_host::tpm_available()?;
         }
@@ -1798,4 +1884,23 @@ fn disposable_lifecycle_refusals_and_cleanup_work_without_running_qemu() {
     let kept = manager.remove(id).unwrap();
     assert!(kept.is_some());
     assert!(!leftover.exists(), "Manager::remove must discard stopped disposable overlays");
+}
+
+#[cfg(test)]
+#[test]
+fn file_and_directory_transfer_progress_wrappers_fail_cleanly_when_machine_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
+    let id = manager.create(crate::Definition { name: "Stopped".into(), ..Default::default() }).unwrap();
+    let sample_dir = dir.path().join("drop");
+    std::fs::create_dir(&sample_dir).unwrap();
+    let sample_file = sample_dir.join("hello.txt");
+    std::fs::write(&sample_file, b"hi").unwrap();
+    let dest = dir.path().join("fetched.txt");
+
+    assert!(manager.send_file_with_progress(id, &sample_file, "/tmp/hi", &mut |_, _| true).is_err());
+    assert!(manager.send_dir(id, &sample_dir, "/tmp/drop").is_err());
+    assert!(manager.send_dir_with_progress(id, &sample_dir, "/tmp/drop", &mut |_, _| true).is_err());
+    assert!(manager.fetch_file_with_progress(id, "/tmp/hi", &dest, &mut |_, _| true).is_err());
+    assert!(!dest.exists());
 }

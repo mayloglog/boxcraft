@@ -445,6 +445,33 @@ fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
 }
 
 #[test]
+fn guest_watchdog_is_saved_and_explained_only_when_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lab.json");
+    let call = |args: &[&str]| boxcraft().arg("--library").arg(&path).args(args).output().unwrap();
+    let json = |args: &[&str]| -> Value {
+        let output = call(args);
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let default = json(&["create", "Default watchdog", "--memory-mib", "512"]);
+    assert!(default["config"].get("watchdog").is_none());
+    let saved = json(&["create", "Watchdog", "--architecture", "x86_64", "--memory-mib", "512", "--watchdog", "true"]);
+    let id = saved["id"].as_str().unwrap();
+    assert_eq!(saved["config"]["watchdog"], true);
+    let explain = json(&["config", id, "--explain"]);
+    let setting =
+        explain["settings"].as_array().unwrap().iter().find(|row| row["setting"] == "config.watchdog").unwrap();
+    assert_eq!(setting["value"], "On");
+    let refused = call(&["edit", id, "--guest-reset", "power-off"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("needs On guest reset set to Restart"));
+    let disabled = json(&["edit", id, "--watchdog", "false", "--guest-reset", "power-off"]);
+    assert!(disabled["config"].get("watchdog").is_none());
+    assert_eq!(disabled["config"]["guest_reset"], "shutdown");
+}
+
+#[test]
 fn guest_reset_policy_is_saved_by_create_and_edit_without_changing_the_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lab.json");
@@ -693,4 +720,117 @@ fn landlock_trampoline_confines_filesystem_access_and_fails_closed() {
         .unwrap();
     assert!(!write_secret.status.success());
     assert!(!secret_dir.join("pwn.txt").exists());
+}
+
+#[test]
+fn cli_send_dir_fails_cleanly_on_a_stopped_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let created = boxcraft().args(["--library", library.to_str().unwrap(), "create", "TransferTest"]).output().unwrap();
+    assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
+    let id = serde_json::from_slice::<Value>(&created.stdout).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let payload = dir.path().join("payload");
+    std::fs::create_dir(&payload).unwrap();
+    std::fs::write(payload.join("a.txt"), b"hello").unwrap();
+
+    let res = boxcraft()
+        .args(["--library", library.to_str().unwrap(), "send-dir", &id, payload.to_str().unwrap(), "/tmp/drop"])
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+    assert!(!String::from_utf8_lossy(&res.stderr).trim().is_empty());
+}
+
+#[test]
+fn guest_tools_reports_rollback_guidance_and_creates_explicit_non_automatic_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let run = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+    let json = |args: &[&str]| -> Value {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let created = json(&[
+        "create",
+        "DriverLab",
+        "--guest",
+        "Windows 11",
+        "--architecture",
+        "x86_64",
+        "--firmware",
+        "bios",
+        "--disk-gib",
+        "1",
+    ]);
+    let id = created["id"].as_str().unwrap();
+
+    // Without a disk, guest-tools is read-only and reports rollback guidance honestly.
+    let advice = json(&["guest-tools", id]);
+    assert_eq!(advice["rollback"]["checkpoint_supported"], false);
+    assert!(advice["rollback"]["checkpoint_unavailable_reason"].as_str().unwrap().contains("Attach a disk"));
+    assert!(
+        advice["rollback"]["recovery_steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("pnputil"))
+    );
+    assert!(advice.get("checkpoint").is_none());
+
+    // Passing --note without --checkpoint or --checkpoint-name fails cleanly.
+    let bad_note = run(&["guest-tools", id, "--note", "orphan note"]);
+    assert!(!bad_note.status.success());
+    assert!(String::from_utf8_lossy(&bad_note.stderr).contains("--checkpoint"));
+
+    // Passing --checkpoint without a disk fails cleanly.
+    assert!(!run(&["guest-tools", id, "--checkpoint"]).status.success());
+
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let required = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+        if !std::process::Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            assert!(!required, "Linux CI must install qemu-utils");
+            return;
+        }
+        let _ = json(&["disk", id, "--engine", "qemu"]);
+        let _ = json(&["data-disk", id, "--add", "1"]);
+
+        // Read-only query reports checkpoint_supported=true and creates no snapshots.
+        let ready = json(&["guest-tools", id]);
+        assert_eq!(ready["rollback"]["checkpoint_supported"], true);
+        assert!(ready["rollback"]["pre_change_command"].as_str().unwrap().contains("--checkpoint"));
+        assert!(ready["rollback"]["restore_command"].as_str().unwrap().contains("--confirm"));
+        assert_eq!(json(&["snapshot", id, "list"])["snapshots"].as_array().unwrap().len(), 0);
+
+        // Explicit --checkpoint creates a non-automatic UTC checkpoint with the default description.
+        let first = json(&["guest-tools", id, "--checkpoint"]);
+        let first_name = first["checkpoint"]["name"].as_str().unwrap().to_owned();
+        assert!(first_name.starts_with("Before guest tools "));
+        assert!(first["checkpoint"]["description"].as_str().unwrap().contains("Pre-change rollback checkpoint"));
+        assert!(first["checkpoint"]["restore_command"].as_str().unwrap().contains(&first_name));
+
+        // Custom --checkpoint-name and --note preserve manual naming and description.
+        let second =
+            json(&["guest-tools", id, "--checkpoint-name", "Before virtio 0.1.302", "--note", "Upgrade driver disc"]);
+        assert_eq!(second["checkpoint"]["name"], "Before virtio 0.1.302");
+        assert_eq!(second["checkpoint"]["description"], "Upgrade driver disc");
+
+        // Reserved automatic snapshot names are refused.
+        assert!(!run(&["guest-tools", id, "--checkpoint-name", "Auto 2026-12-20 08.31.55"]).status.success());
+
+        // Both checkpoints appear in the snapshot tree as non-automatic with descriptions preserved.
+        let listed = json(&["snapshot", id, "list"]);
+        let tree = listed["tree"].as_array().unwrap();
+        assert_eq!(tree.len(), 2);
+        assert!(tree.iter().all(|node| node["automatic"] == false));
+        let custom_node = tree.iter().find(|n| n["name"] == "Before virtio 0.1.302").unwrap();
+        assert_eq!(custom_node["description"], "Upgrade driver disc");
+
+        // The suggested restore command succeeds end-to-end across system + data disks.
+        let restored = json(&["snapshot", id, "restore", "Before virtio 0.1.302", "--confirm"]);
+        assert_eq!(restored["current"]["parent"], "Before virtio 0.1.302");
+    }
 }

@@ -8,6 +8,7 @@ use craft_jsonrpc::{LineError, read_line};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -433,7 +434,7 @@ fn exchange(
         execute(
             req.command,
             library,
-            Permissions { power: allow_power, preview: false, input: false },
+            Permissions { power: allow_power, preview: false, input: false, machines: None },
             Lifetime::SingleRequest,
         )
     })();
@@ -455,11 +456,36 @@ pub enum Lifetime {
 }
 
 /// Independently scoped server grants for remote operations. All grants default to off.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Permissions {
     pub power: bool,
     pub preview: bool,
     pub input: bool,
+    /// When `Some`, restrict inventory listing and every machine-targeted operation to only the
+    /// listed machine UUIDs. `None` allows all machines in the library.
+    pub machines: Option<BTreeSet<MachineId>>,
+}
+
+impl Permissions {
+    /// Whether this credential may inspect or control `id`.
+    pub fn allows_machine(&self, id: MachineId) -> bool {
+        self.machines.as_ref().is_none_or(|allowed| allowed.contains(&id))
+    }
+}
+
+fn operation_machine(operation: &Operation) -> Option<MachineId> {
+    match operation {
+        Operation::Host {} | Operation::List {} => None,
+        Operation::Status { id }
+        | Operation::Preview { id, .. }
+        | Operation::Key { id, .. }
+        | Operation::TypeText { id, .. }
+        | Operation::Click { id, .. }
+        | Operation::Scroll { id, .. }
+        | Operation::ReleaseKeys { id }
+        | Operation::Start { id }
+        | Operation::Power { id, .. } => Some(*id),
+    }
 }
 
 fn managed_provider(os: &str, arch: &str) -> bool {
@@ -476,6 +502,11 @@ pub fn execute(
     permissions: Permissions,
     lifetime: Lifetime,
 ) -> Result<Value, Error> {
+    if let Some(id) = operation_machine(&operation)
+        && !permissions.allows_machine(id)
+    {
+        return Err("This credential is not authorized for that machine.".into());
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let managed_state = managed_provider(os, arch);
     let power_enabled = provider_power(os, arch, lifetime, permissions.power);
@@ -487,7 +518,7 @@ pub fn execute(
             let host = Host::probe();
             let start_from_disk =
                 power_enabled && matches!(host.status, Status::Available { .. } | Status::NativeReady);
-            Ok(json!({
+            let mut report = json!({
                 "host": host,
                 "operations": {
                     "list": true,
@@ -500,9 +531,18 @@ pub fn execute(
                     "input": input_enabled,
                     "interactive_console": interactive_console,
                 },
-            }))
+            });
+            if let Some(allowed) = &permissions.machines {
+                report["scoped_machines"] = json!(allowed.len());
+            }
+            Ok(report)
         }
-        Operation::List {} => Ok(json!(Manager::open(library)?.machines())),
+        Operation::List {} => {
+            let manager = Manager::open(library)?;
+            let machines: Vec<_> =
+                manager.machines().iter().filter(|machine| permissions.allows_machine(machine.id)).collect();
+            Ok(json!(machines))
+        }
         Operation::Status { id } => {
             let manager = Manager::open(library)?;
             let machine = manager.get(id)?;
@@ -639,7 +679,7 @@ mod tests {
         let persistent = execute(
             Operation::Host {},
             use_library(),
-            Permissions { power: true, preview: false, input: false },
+            Permissions { power: true, ..Default::default() },
             Lifetime::Persistent,
         )
         .unwrap();
@@ -651,7 +691,7 @@ mod tests {
         let preview = execute(
             Operation::Host {},
             use_library(),
-            Permissions { power: false, preview: true, input: false },
+            Permissions { preview: true, ..Default::default() },
             Lifetime::Persistent,
         )
         .unwrap();
@@ -664,7 +704,7 @@ mod tests {
             execute(
                 Operation::Preview { id, if_none_match: None },
                 use_library(),
-                Permissions { power: true, preview: false, input: true },
+                Permissions { power: true, preview: false, input: true, machines: None },
                 Lifetime::Persistent,
             )
             .is_err()
@@ -673,7 +713,7 @@ mod tests {
         let input_only = execute(
             Operation::Host {},
             use_library(),
-            Permissions { power: false, preview: false, input: true },
+            Permissions { input: true, ..Default::default() },
             Lifetime::Persistent,
         )
         .unwrap();
@@ -683,7 +723,7 @@ mod tests {
         let console = execute(
             Operation::Host {},
             use_library(),
-            Permissions { power: false, preview: true, input: true },
+            Permissions { preview: true, input: true, ..Default::default() },
             Lifetime::Persistent,
         )
         .unwrap();
@@ -700,7 +740,7 @@ mod tests {
                 execute(
                     op,
                     use_library(),
-                    Permissions { power: true, preview: true, input: false },
+                    Permissions { power: true, preview: true, input: false, machines: None },
                     Lifetime::Persistent,
                 )
                 .unwrap_err()
@@ -710,12 +750,12 @@ mod tests {
         }
         // Invalid input bounds and unconfirmed Ctrl+Alt+Delete fail before touching a running guest.
         if supported {
-            let input_perms = Permissions { power: false, preview: false, input: true };
+            let input_perms = Permissions { input: true, ..Default::default() };
             assert!(
                 execute(
                     Operation::Key { id, key: "ctrl+alt+delete".into(), confirm: false },
                     use_library(),
-                    input_perms,
+                    input_perms.clone(),
                     Lifetime::Persistent,
                 )
                 .unwrap_err()
@@ -726,7 +766,7 @@ mod tests {
                 execute(
                     Operation::TypeText { id, text: "a".repeat(300) },
                     use_library(),
-                    input_perms,
+                    input_perms.clone(),
                     Lifetime::Persistent,
                 )
                 .is_err()
@@ -735,7 +775,7 @@ mod tests {
                 execute(
                     Operation::Click { id, x: 0, y: 0, button: RemotePointerButton::Left, count: 0 },
                     use_library(),
-                    input_perms,
+                    input_perms.clone(),
                     Lifetime::Persistent,
                 )
                 .is_err()
@@ -759,6 +799,51 @@ mod tests {
                 .unwrap_err()
                 .contains("not enabled")
         );
+    }
+
+    #[test]
+    fn machine_scoped_permissions_filter_inventory_and_deny_other_machines() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("library.json");
+        let mut manager = Manager::open(Some(path.clone())).unwrap();
+        let id_a =
+            manager.create(boxcraft_engine::Definition { name: "Allowed".into(), ..Default::default() }).unwrap();
+        let id_b = manager.create(boxcraft_engine::Definition { name: "Hidden".into(), ..Default::default() }).unwrap();
+        let unknown = MachineId::new_v4();
+
+        let scoped = Permissions { power: true, preview: true, input: true, machines: Some(BTreeSet::from([id_a])) };
+
+        let host = execute(Operation::Host {}, Some(path.clone()), scoped.clone(), Lifetime::Persistent).unwrap();
+        assert_eq!(host["scoped_machines"], 1);
+
+        let list = execute(Operation::List {}, Some(path.clone()), scoped.clone(), Lifetime::Persistent).unwrap();
+        let machines = list.as_array().unwrap();
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0]["id"], json!(id_a));
+
+        // Allowed machine status succeeds.
+        let status =
+            execute(Operation::Status { id: id_a }, Some(path.clone()), scoped.clone(), Lifetime::Persistent).unwrap();
+        assert_eq!(status["id"], json!(id_a));
+
+        // Every machine-targeted operation on id_b or an unknown UUID is refused with the same scope error.
+        for target in [id_b, unknown] {
+            for op in [
+                Operation::Status { id: target },
+                Operation::Preview { id: target, if_none_match: None },
+                Operation::Key { id: target, key: "enter".into(), confirm: false },
+                Operation::TypeText { id: target, text: "hi".into() },
+                Operation::Click { id: target, x: 1, y: 1, button: RemotePointerButton::Left, count: 1 },
+                Operation::Scroll { id: target, x: 1, y: 1, notches: 1 },
+                Operation::ReleaseKeys { id: target },
+                Operation::Start { id: target },
+                Operation::Power { id: target, action: Power::Shutdown, confirm: false },
+            ] {
+                let err =
+                    execute(op, Some(path.clone()), scoped.clone(), Lifetime::Persistent).unwrap_err().to_string();
+                assert!(err.contains("not authorized for that machine"), "{err}");
+            }
+        }
     }
 
     #[test]

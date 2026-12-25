@@ -98,7 +98,40 @@ boxcraft-server web --library /path/to/lab.json --token-file /private/path/token
 
 Open the returned loopback URL, or use an HTTPS endpoint with the explicitly
 configured browser origin and a TLS reverse proxy. Read the token from the
-private file; it is not printed by the server. Omit both `--allow-power` and
+private file; it is not printed by the server.
+
+### Scoped, expiring, revocable grants and host fingerprint
+
+Instead of sharing one long-lived static `--token-file` across all machines and clients,
+run `boxcraft-server web` with `--grants-file /private/path/grants.json` (mode `0600` on
+Unix; refused inside `--static-dir`) and issue short-lived, per-VM scoped bearer grants:
+
+```sh
+boxcraft-server grant create --grants-file /private/path/grants.json \
+  --label "Laptop browser" --machine "$vm_id" --allow-preview --ttl-seconds 3600
+boxcraft-server grant list --grants-file /private/path/grants.json
+boxcraft-server grant revoke --grants-file /private/path/grants.json --id "$grant_id"
+boxcraft-server grant fingerprint --grants-file /private/path/grants.json
+```
+
+- **Hashed at rest.** `grant create` prints the raw bearer token once; only its SHA-256
+  digest is saved in the grants file and verified in constant time. `grant list` never
+  prints tokens or hashes.
+- **Per-VM scoping and server ceiling.** A grant with one or more `--machine UUID` flags
+  filters `list` to those machines and refuses every machine-targeted operation on any
+  other UUID. Effective capabilities are the intersection of the grant's flags and the
+  running server's `--allow-power`, `--allow-preview`, and `--allow-input` flags, so a
+  grant can never escalate past the server ceiling.
+- **Expiration and live revocation.** Grants default to a 1-hour lifetime (`--ttl-seconds`
+  from 60 seconds up to 30 days). The HTTP server checks the grants store live on each
+  request, so newly created and revoked grants take effect immediately without restarting
+  `boxcraft-server web`.
+- **Host identity fingerprint.** Each grants store carries a stable `sha256:...` host
+  fingerprint printed by `boxcraft-server web` and `boxcraft-server grant fingerprint`,
+  and returned on authenticated RPC responses via `X-BoxCraft-Host-Fingerprint` (exposed
+  for CORS clients via `Access-Control-Expose-Headers`) for out-of-band host verification.
+
+Omit both `--allow-power` and
 `--allow-input` for read-only inventory and status (keeping `--allow-preview`
 optional for view-only screen access). The separate `--allow-preview` grant enables
 bounded guest screen frames (at most 640 × 360) with `if_none_match` hash

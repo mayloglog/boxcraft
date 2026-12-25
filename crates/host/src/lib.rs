@@ -105,6 +105,14 @@ pub struct GuestExec {
     pub truncated: bool,
 }
 
+/// Summary of one bounded host-to-guest directory transfer through the QEMU guest agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DirectoryTransfer {
+    pub files: usize,
+    pub directories: usize,
+    pub bytes: u64,
+}
+
 pub const NO_GUEST_AGENT: &str =
     "The guest agent did not answer. Install and start qemu-guest-agent in the running guest, then try again.";
 

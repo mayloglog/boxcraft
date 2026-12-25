@@ -87,6 +87,25 @@ fn grants_are_independent_and_checked_again_at_execution() {
 }
 
 #[test]
+fn qemu_guest_watchdog_can_be_enabled_and_cleared_through_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::new(INFO, library(&dir, true, false));
+    let created = data(&call(
+        &mut server,
+        "create_machine",
+        json!({
+            "name":"Watchdog", "architecture":"x86_64", "memory_mib":512, "watchdog":true
+        }),
+    ));
+    assert_eq!(created["config"]["watchdog"], true);
+    let id = created["id"].clone();
+    let edited = data(&call(&mut server, "edit_machine", json!({"id":id,"watchdog":false})));
+    assert!(edited["config"].get("watchdog").is_none());
+    let reloaded = data(&call(&mut server, "get_machine", json!({"id":id})));
+    assert!(reloaded["config"].get("watchdog").is_none());
+}
+
+#[test]
 fn one_library_is_shared_with_the_engine_and_read_resources_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let mut reader = Server::new(INFO, library(&dir, false, false));
@@ -507,7 +526,11 @@ fn a_write_session_edits_and_removes_what_it_made_and_the_engine_refuses_the_res
     let settings = explained["settings"].as_array().unwrap();
     assert!(settings.iter().any(|s| s["value"].as_str().is_some_and(|value| value.contains('3'))));
     assert!(settings.iter().all(|s| s["label"].is_string() && s["about"].is_string()));
-    assert_eq!(data(&call(&mut server, "guest_tools", json!({"id":id})))["guest"], edited["config"]["guest"]);
+    let guest_tools = data(&call(&mut server, "guest_tools", json!({"id":id})));
+    assert_eq!(guest_tools["guest"], edited["config"]["guest"]);
+    assert_eq!(guest_tools["rollback"]["checkpoint_supported"], false);
+    assert!(!guest_tools["rollback"]["recovery_steps"].as_array().unwrap().is_empty());
+    assert!(guest_tools["rollback"]["policy_note"].as_str().unwrap().contains("opt-in"));
     // What needs a disk gets the engine's refusal, never an empty success.
     for (name, args) in [
         ("machine_log", json!({"id":id})),

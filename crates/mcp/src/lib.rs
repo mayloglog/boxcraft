@@ -256,8 +256,16 @@ impl LibraryTools {
             "guest_tools" => {
                 let id = id()?;
                 let manager = open()?;
+                let rollback = manager.driver_rollback_guidance(id)?;
                 let guest = &manager.get(id)?.config.guest;
-                json!({"id":id, "guest":guest, "packages":boxcraft_engine::GUEST_PACKAGES, "install":boxcraft_engine::guest_tools(guest), "scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
+                json!({
+                    "id": id,
+                    "guest": guest,
+                    "packages": boxcraft_engine::GUEST_PACKAGES,
+                    "install": boxcraft_engine::guest_tools(guest),
+                    "rollback": rollback,
+                    "scope": boxcraft_engine::GUEST_TOOLS_SCOPE,
+                })
             }
             "list_machines" => self.inventory()?,
             "installer_catalog" => installers(),

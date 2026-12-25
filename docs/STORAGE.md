@@ -180,6 +180,19 @@ On Linux x86-64, and on an Apple silicon Mac for a disk QEMU runs, a BIOS or UEF
 - **No timed snapshots.** Nothing is saved while the guest runs. That needs a supervisor that outlives the app and the CLI, and BoxCraft has none. A guest left running for days gets no automatic snapshot until its next start.
 - A clone copies the setting with the other machine settings and starts with no snapshots. The setting is unavailable on Windows, where each snapshot is a full copy of the disk, and for a disk of Apple's framework. A UEFI disk's automatic snapshots save its variables too, like any other.
 
+### Explicit pre-change driver and guest-tools checkpoints
+
+Automatic snapshots before start are separate from driver or guest-tools upgrades. Before installing or upgrading VirtIO drivers, `qemu-guest-agent` or `spice-vdagent`, you can inspect rollback readiness and take an explicit, opt-in pre-change checkpoint:
+
+```sh
+"$cli" guest-tools "$id"                                                        # read-only advice and rollback readiness
+"$cli" guest-tools "$id" --checkpoint                                           # creates a non-automatic UTC checkpoint
+"$cli" guest-tools "$id" --checkpoint-name "Before virtio 0.1.302" --note "..." # preserves your chosen name and note
+```
+
+- These checkpoints use non-automatic names (`Before guest tools YYYY-MM-DD HH.MM.SS` by default, or your chosen `--checkpoint-name`), so automatic snapshot pruning never deletes or overwrites them.
+- On a powered-off QEMU QCOW2 disk, the checkpoint covers the system disk, all attached data disks, UEFI variables and portable hardware settings atomically, and saves its description. On unsupported backends (Hyper-V VHDX, Apple Virtualization framework RAW) or restricted states (TPM, encryption, suspended, writable floppy), `guest-tools` reports why checkpoints are unavailable and still prints guest-specific recovery steps.
+
 ## Suspend a guest to disk
 
 Suspending saves a running QEMU disk guest's memory and device state to its machine folder and stops QEMU. The next start resumes the guest where it was, with its programs still open. Nothing runs and no memory is used in between, and the saved state survives a restart of the host.

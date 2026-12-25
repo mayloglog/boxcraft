@@ -546,6 +546,9 @@ enum Command {
     /// Copy one host file of up to 64 MiB to a new path in a running disk guest.
     /// The guest must run qemu-guest-agent.
     SendFile { id: MachineId, file: PathBuf, guest_path: String },
+    /// Copy one host directory (up to 64 MiB, 256 files, depth 16, rejecting all symbolic links)
+    /// into a POSIX directory inside a running disk guest through qemu-guest-agent.
+    SendDir { id: MachineId, directory: PathBuf, guest_path: String },
     /// Copy one guest file of up to 64 MiB from a running disk guest to a new host path.
     /// The guest must run qemu-guest-agent.
     FetchFile { id: MachineId, guest_path: String, file: PathBuf },
@@ -616,8 +619,20 @@ enum Command {
         #[arg(long, default_value = "added")]
         sort: Sort,
     },
-    /// Show the guest packages QEMU features rely on and the install commands for this machine's guest OS.
-    GuestTools { id: MachineId },
+    /// Show the guest packages BoxCraft features rely on, install commands, and driver rollback guidance.
+    /// Pass --checkpoint or --checkpoint-name to take an explicit pre-change rollback checkpoint first.
+    GuestTools {
+        id: MachineId,
+        /// Take an explicit rollback checkpoint before installing or upgrading guest tools or drivers.
+        #[arg(long)]
+        checkpoint: bool,
+        /// Custom name for the pre-change checkpoint (implies --checkpoint; preserves manual naming).
+        #[arg(long)]
+        checkpoint_name: Option<String>,
+        /// Description saved on an offline pre-change checkpoint.
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Save a definition without allocating any disks.
     Create {
         name: String,
@@ -871,6 +886,10 @@ struct Options {
     /// On a QEMU disk guest reset: restart (default) or power-off. Does not change installer restarts.
     #[arg(long)]
     guest_reset: Option<boxcraft_engine::GuestReset>,
+    /// true or false. Add a hardware watchdog to ordinary x86 QEMU disk boots (default false).
+    /// Requires Restart on guest reset and a watchdog driver and service inside the guest.
+    #[arg(long)]
+    watchdog: Option<bool>,
     /// Firmware boot menu on QEMU PC disk boots: default, show or hide. The boot order stays the same.
     #[arg(long)]
     boot_menu: Option<boxcraft_engine::BootMenu>,
@@ -988,6 +1007,7 @@ impl Options {
             clock: self.clock.unwrap_or(current.clock),
             keep_running_on_close: self.keep_running_on_close.unwrap_or(current.keep_running_on_close),
             guest_reset: self.guest_reset.unwrap_or(current.guest_reset),
+            watchdog: self.watchdog.unwrap_or(current.watchdog),
             boot_menu: self.boot_menu.unwrap_or(current.boot_menu),
             network_card: self.network_card.unwrap_or(current.network_card),
             disk_controller: self.disk_controller.unwrap_or(current.disk_controller),
@@ -1720,6 +1740,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::SendFile { id, file, guest_path } => {
             json!({"bytes": open()?.send_file(id, &file, &guest_path)?, "guest_path": guest_path})
         }
+        Command::SendDir { id, directory, guest_path } => {
+            let sent = open()?.send_dir(id, &directory, &guest_path)?;
+            json!({"files": sent.files, "directories": sent.directories, "bytes": sent.bytes, "guest_path": guest_path})
+        }
         Command::FetchFile { id, guest_path, file } => {
             json!({"bytes": open()?.fetch_file(id, &guest_path, &file)?, "file": file})
         }
@@ -1812,11 +1836,32 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             });
             json!(machines.collect::<Vec<_>>())
         }
-        Command::GuestTools { id } => {
-            let manager = open()?;
+        Command::GuestTools { id, checkpoint, checkpoint_name, note } => {
+            if note.is_some() && !checkpoint && checkpoint_name.is_none() {
+                return Err("Pass --checkpoint or --checkpoint-name with --note.".into());
+            }
+            let mut manager = open()?;
+            let created = if checkpoint || checkpoint_name.is_some() {
+                Some(manager.create_driver_checkpoint(id, checkpoint_name.as_deref(), note.as_deref())?)
+            } else {
+                None
+            };
+            let rollback = manager.driver_rollback_guidance(id)?;
             let config = &manager.get(id)?.config;
             let guest = &config.guest;
-            json!({"id":id,"guest":guest,"packages":boxcraft_engine::GUEST_PACKAGES,"install":boxcraft_engine::guest_tools(guest),"network_driver":boxcraft_engine::network_driver(id, config),"scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
+            let mut reply = json!({
+                "id": id,
+                "guest": guest,
+                "packages": boxcraft_engine::GUEST_PACKAGES,
+                "install": boxcraft_engine::guest_tools(guest),
+                "network_driver": boxcraft_engine::network_driver(id, config),
+                "rollback": rollback,
+                "scope": boxcraft_engine::GUEST_TOOLS_SCOPE,
+            });
+            if let Some(created) = created {
+                reply["checkpoint"] = json!(created);
+            }
+            reply
         }
         Command::Create { name, iso, macos, options } => {
             let mut manager = open()?;

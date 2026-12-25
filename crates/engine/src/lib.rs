@@ -13,7 +13,8 @@ pub mod install;
 pub use existing::{Existing, ExistingKind, import_check, import_notes, inspect_existing};
 pub use export::{ApplianceExport, ExportOptions, Exported, TPM_LOSS, export_notes, uefi_variables_note};
 pub use guest_tools::{
-    GuestTools, NetworkDriver, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOOLS_SCOPE, guest_tools, network_driver,
+    DEFAULT_DRIVER_CHECKPOINT_NOTE, DRIVER_CHECKPOINT_POLICY, DriverCheckpoint, DriverRollbackGuidance, GuestTools,
+    NetworkDriver, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOOLS_SCOPE, guest_tools, network_driver,
 };
 mod autosnap;
 pub mod credits;
@@ -93,12 +94,12 @@ use thiserror::Error;
 pub use boxcraft_host::bridge::{Bridging, Uplink, UplinkKind, bridging};
 pub use boxcraft_host::gpu_partition;
 pub use boxcraft_host::{
-    Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
-    NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Paste, Readiness3d, RenderNode, SetupStep, Status,
-    boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, clipboard_text_limit, clipboard_text_too_large,
-    compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, readiness_3d, renderer, secure_boot_available, secure_boot_microsoft,
-    swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
+    Activity, Console, Control, Device, DirectoryTransfer, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host,
+    LiveSession, NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Paste, Readiness3d, RenderNode,
+    SetupStep, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, clipboard_text_limit,
+    clipboard_text_too_large, compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu,
+    live_compatibility, nested_virtualization, open_hypervisor_setup, readiness_3d, renderer, secure_boot_available,
+    secure_boot_microsoft, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};

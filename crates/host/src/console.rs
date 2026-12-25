@@ -184,6 +184,9 @@ pub(crate) fn check_send_file(source: &str, folder: &str) -> Result<u64, String>
     if !folder.starts_with('/') && !windows && !folder.starts_with(r"\\") {
         return Err("Enter an absolute guest folder such as /tmp".into());
     }
+    if folder.split(['/', '\\']).any(|part| part == "..") {
+        return Err(boxcraft_i18n::tr("Guest folder must not contain '..' parent-directory traversal.").into());
+    }
     let meta = std::fs::metadata(source).map_err(|e| format!("Cannot read {source} ({e})"))?;
     if !meta.is_file() {
         return Err("Choose a regular file to send".into());
@@ -374,6 +377,8 @@ fn the_generic_send_refuses_what_the_clipboard_and_file_helpers_refuse() {
     // The recipient-side check names the same refusals.
     assert!(check_clipboard_text("").is_err());
     assert!(check_send_file("/no/such/file", "/tmp").is_err());
+    assert!(check_send_file("/no/such/file", "/tmp/../etc").unwrap_err().contains(".."));
+    assert!(check_send_file("/no/such/file", r"C:\Users\..\Windows").unwrap_err().contains(".."));
 }
 
 #[cfg(qemu_host)]

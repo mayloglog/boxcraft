@@ -347,6 +347,7 @@ pub struct Editor {
     clock: Clock,
     keep_running_on_close: bool,
     guest_reset: GuestReset,
+    watchdog: bool,
     boot_menu: BootMenu,
     network_card: NetworkCard,
     disk_controller: DiskController,
@@ -490,6 +491,7 @@ impl Editor {
             gpu_report: super::HYPERV_MANAGED_HOST.then(boxcraft_engine::gpu_partition::host_report),
             keep_running_on_close: config.keep_running_on_close,
             guest_reset: config.guest_reset,
+            watchdog: config.watchdog,
             boot_menu: config.boot_menu,
         }
     }
@@ -554,6 +556,7 @@ impl Editor {
         self.network_delay = config.network_delay_ms.to_string();
         self.clock = config.clock;
         self.guest_reset = config.guest_reset;
+        self.watchdog = config.watchdog;
         self.boot_menu = config.boot_menu;
         self.network_card = config.network_card;
         self.disk_controller = config.disk_controller;
@@ -721,6 +724,7 @@ impl Editor {
             clock: self.clock,
             keep_running_on_close: self.keep_running_on_close,
             guest_reset: self.guest_reset,
+            watchdog: self.watchdog,
             boot_menu: self.boot_menu,
             network_card: self.network_card,
             disk_controller: self.disk_controller,
@@ -1529,6 +1533,21 @@ impl Editor {
     }
 
     fn devices_page(&mut self, ui: &mut Ui) {
+        super::section(ui, boxcraft_i18n::tr("Guest watchdog"));
+        let has_qemu = self.runs_on_qemu || (super::PERSISTENT_HOST && !self.fixed_disk);
+        let x86 = self.architecture.resolved() != Architecture::Aarch64;
+        if self.watchdog || (x86 && has_qemu) {
+            Checkbox::new(Bind::bound(&mut self.watchdog)).label(boxcraft_i18n::tr("Add a guest watchdog")).show(ui);
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Restarts a guest if its watchdog service stops responding. The guest needs a watchdog driver and service. Set On guest reset to Restart. This applies at the next start from disk, not during installation or a live ISO session.",
+                ),
+            );
+        } else {
+            caption(ui, boxcraft_i18n::tr("A guest watchdog is available only for x86 QEMU disk guests."));
+        }
+        ui.add_space(super::gaps(ui).section);
         super::section(ui, boxcraft_i18n::tr("Guest agent"));
         // Only a QEMU disk guest has the channel.
         if super::PERSISTENT_HOST {
@@ -1540,7 +1559,9 @@ impl Editor {
             }
             caption(
                 ui,
-                "On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.",
+                boxcraft_i18n::tr(
+                    "On by default, except for guests labelled DOS, OS/2, ReactOS or a Windows before 10: they have no agent and ask for a driver for the channel's device. Guest details, sending and fetching files, time sync and guest commands need the channel and qemu-guest-agent running in the guest. It applies at the next start from disk and moves the machine's other devices by one slot, which an installed system notices. A machine that shares its clipboard keeps the channel's controller.",
+                ),
             );
         } else {
             caption(
@@ -3155,6 +3176,7 @@ mod tests {
             network_delay_ms: 45,
             clock: Clock::Local,
             guest_reset: GuestReset::ALL[1],
+            watchdog: false,
             network_card: NetworkCard::Pcnet,
             disk_controller: DiskController::Nvme,
             guest_agent: Some(false),
