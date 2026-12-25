@@ -1,4 +1,4 @@
-use super::{action, caption, heading};
+use super::{action, caption, heading, literal_caption};
 use boxcraft_engine::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, DataDisk, Definition, DiskController,
     DisplayAdapter, Firmware, GuestReset, Machine, MachineId, Network, NetworkCard, Place, Processor, SecureBoot,
@@ -2739,15 +2739,13 @@ fn render_node_disabled_reason(node: &boxcraft_engine::RenderNode) -> Option<Str
         let drv = node.driver.as_deref().unwrap_or(boxcraft_i18n::tr("software"));
         Some(boxcraft_i18n::tf!(
             "Software or non-3D driver ({drv}) cannot provide hardware 3D acceleration.",
-            "软件或非 3D 驱动（{drv}）无法提供硬件 3D 加速。",
-            drv
+            "软件或非 3D 驱动（{drv}）无法提供硬件 3D 加速。"
         ))
     } else if node.egl_ready == Some(false) {
         let why = boxcraft_i18n::tr_str(node.egl_error.as_deref().unwrap_or("EGL initialization failed"));
         Some(boxcraft_i18n::tf!(
             "QEMU egl-headless failed on this node: {why}",
-            "QEMU egl-headless 在此节点上失败：{why}",
-            why
+            "QEMU egl-headless 在此节点上失败：{why}"
         ))
     } else {
         None

@@ -4,7 +4,7 @@ use boxcraft_engine::{GUEST_PACKAGES, GUEST_TOOLS_SCOPE, NO_GUEST_AGENT, guest_t
 
 fn format_agent_status(info: &boxcraft_engine::GuestInfo) -> String {
     match info.agent_version.as_deref() {
-        Some(version) => boxcraft_i18n::tf!("Detected (v{version})", "已检测到（v{version}）", version),
+        Some(version) => boxcraft_i18n::tf!("Detected (v{version})", "已检测到（v{version}）"),
         None => boxcraft_i18n::tr("Detected").to_owned(),
     }
 }

@@ -127,7 +127,6 @@ fn offered_architectures(found: &Existing) -> &'static [Architecture] {
         &[Architecture::X86, Architecture::X86_64, Architecture::Aarch64]
     }
 }
-}
 
 impl Review {
     fn new(path: PathBuf, found: Existing) -> Self {

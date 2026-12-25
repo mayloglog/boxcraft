@@ -268,6 +268,13 @@ impl Host {
         let (backend, status) = platform::probe();
         Self { fallback_reason, ..Self::with(backend, status, fallback) }
     }
+    /// Re-run the platform probe so cached diagnostics use the active locale after a language change.
+    pub fn refresh_diagnostics(&mut self) {
+        if matches!(self.status, Status::Unavailable { .. }) {
+            let (_, status) = platform::probe();
+            self.status = status;
+        }
+    }
     fn with(backend: &'static str, status: Status, fallback: Option<String>) -> Self {
         let qemu = Qemu::probe();
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

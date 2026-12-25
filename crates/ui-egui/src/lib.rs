@@ -556,7 +556,8 @@ impl Desktop {
                 Row::Machine(id) => {
                     let Some(machine) = visible.iter().find(|m| m.id == *id) else { return ListRow::spacer() };
                     let cfg = &machine.config;
-                    let status = self.status(machine.id);
+                    let status_key = self.status_key(machine.id);
+                    let status = boxcraft_i18n::tr(status_key);
                     let row = ListRow::new(cfg.name.clone()).depth(usize::from(!cfg.group.is_empty()));
                     let row = if cfg.favorite {
                         row.trailing_icon(IconId::new("star"), boxcraft_i18n::tr("Favorite"))
@@ -566,7 +567,7 @@ impl Desktop {
                     row.detail(format!("{}   ·   {status}", cfg.guest))
                         .icon({
                             let icon = guest_icons::icon(&cfg.guest);
-                            match status {
+                            match status_key {
                                 "Running" | "In background" => icon.badge(dot(Tone::Good)),
                                 "Working" | "Paused" => icon.badge(dot(Tone::Warn)),
                                 _ => icon,
@@ -1558,8 +1559,7 @@ fn section(ui: &mut Ui, value: &'static str) {
 }
 
 fn heading(ui: &mut Ui, value: &str) {
-    Text::new(boxcraft_i18n::tr_str(value).to_owned()).role(TypeRole::PageTitle).show(ui);
-    ui.add_space(4.);
+    literal_heading(ui, boxcraft_i18n::tr_str(value));
 }
 
 /// A user-defined page heading, never looked up in the translation catalog.

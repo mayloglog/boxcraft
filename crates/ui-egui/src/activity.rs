@@ -188,16 +188,15 @@ fn disk_series(ui: &mut Ui, direction: &'static str, samples: impl Iterator<Item
     let samples: Vec<_> = samples.collect();
     let Some(current) = samples.last() else { return };
     let label = boxcraft_i18n::tr(direction);
-    Text::new(boxcraft_i18n::tf!("{direction}: {}/s", "{direction}：{}/s", label, bytes(*current))).show(ui);
+    Text::new(boxcraft_i18n::tf!("{label}: {}/s", "{label}：{}/s", bytes(*current))).show(ui);
     if samples.len() > 1 {
         graph(
             ui,
             samples.iter().map(|&rate| rate as f32 / peak as f32),
             samples.len(),
             &boxcraft_i18n::tf!(
-                "Disk {direction} history, from 0 to {}/s",
-                "磁盘{direction}历史，从 0 到 {}/s",
-                label,
+                "Disk {label} history, from 0 to {}/s",
+                "磁盘{label}历史，从 0 到 {}/s",
                 bytes(peak)
             ),
         );
@@ -205,10 +204,8 @@ fn disk_series(ui: &mut Ui, direction: &'static str, samples: impl Iterator<Item
         caption(
             ui,
             &boxcraft_i18n::tf!(
-                "{direction} samples, oldest first: {values}",
-                "{direction}采样（从旧到新）：{values}",
-                label,
-                values
+                "{label} samples, oldest first: {values}",
+                "{label}采样（从旧到新）：{values}"
             ),
         );
     }

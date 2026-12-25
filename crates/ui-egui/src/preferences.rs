@@ -774,6 +774,8 @@ impl Desktop {
             && self.preferences.try_language(language)
         {
             boxcraft_i18n::init(language.as_str());
+            // Cached probe diagnostics were formatted in the old locale; rebuild them now.
+            self.host.refresh_diagnostics();
             // The options are rebuilt in the newly active locale; refresh the bound label too.
             self.preferences.language_text = language_label(language).to_owned();
             crate::install_host(ui.ctx());

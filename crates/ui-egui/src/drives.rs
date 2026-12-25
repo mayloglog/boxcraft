@@ -494,20 +494,25 @@ impl Desktop {
             || self.existing.is_some()
     }
 
-    pub(super) fn status(&self, id: MachineId) -> &'static str {
+    /// The untranslated machine state, for selecting status badges independently of the active locale.
+    pub(super) fn status_key(&self, id: MachineId) -> &'static str {
         if let Some(r) = self.guest(id) {
-            return r.status();
+            return r.status_key();
         }
         if self.job.as_ref().is_some_and(|job| job.machine.id == id) {
-            return boxcraft_i18n::tr("Working");
+            return "Working";
         }
         if !self.background.contains(&id) {
-            if self.suspended.contains(&id) { boxcraft_i18n::tr("Suspended") } else { boxcraft_i18n::tr("Powered off") }
+            if self.suspended.contains(&id) { "Suspended" } else { "Powered off" }
         } else if self.paused(id) {
-            boxcraft_i18n::tr("Paused")
+            "Paused"
         } else {
-            boxcraft_i18n::tr("In background")
+            "In background"
         }
+    }
+
+    pub(super) fn status(&self, id: MachineId) -> &'static str {
+        boxcraft_i18n::tr(self.status_key(id))
     }
 
     pub(super) fn review(&mut self, id: MachineId) {

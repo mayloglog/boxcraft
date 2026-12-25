@@ -309,8 +309,13 @@ impl Running {
             self.traffic.1 = manager.captures(self.id).ok().and_then(|all| all.into_iter().find(|c| c.recording));
         }
     }
+    /// The untranslated machine state, used to select status badges without depending on the locale.
+    pub fn status_key(&self) -> &'static str {
+        self.status
+    }
+
     pub fn status(&self) -> &'static str {
-        boxcraft_i18n::tr_str(self.status)
+        boxcraft_i18n::tr_str(self.status_key())
     }
     /// Let the window close without the question. A persistent guest outlives it.
     pub fn keep_running(&mut self) {
@@ -1090,7 +1095,7 @@ impl Running {
             return;
         }
         let (library, id) = (library.to_owned(), self.id);
-        let label = boxcraft_i18n::tf!("Copying {guest_path} from guest", "正在从客户机复制 {guest_path}", guest_path);
+        let label = boxcraft_i18n::tf!("Copying {guest_path} from guest", "正在从客户机复制 {guest_path}");
         self.active_transfer = Some(spawn_transfer_worker(label, ctx, move |progress| {
             run_fetch_transfer(library, id, &guest_path, &dest, progress)
         }));
@@ -1195,11 +1200,6 @@ impl Running {
                 match start_typing_from_clipboard(&self.clipboard_gate, host_clipboard().read_text()) {
                     Ok(typing) => self.typing = Some(typing),
                     Err(e) => self.info = e,
-                }
-                    Err(e) => {
-                        self.info =
-                            boxcraft_i18n::tf!("Cannot read the host clipboard ({e})", "无法读取主机剪贴板 ({e})")
-                    }
                 }
             }
             Choice::FetchFile => {
@@ -3037,20 +3037,17 @@ fn send_prompt_text(name: &str, kind: TransferKind, windows: bool) -> String {
     if kind == TransferKind::Directory {
         boxcraft_i18n::tf!(
             "Send folder {name} (up to 64 MiB, 256 files, no symbolic links) to a POSIX folder in the guest. The guest must run qemu-guest-agent.",
-            "将文件夹 {name}（最多 64 MiB、256 个文件、不含符号链接）发送到客户机中的 POSIX 文件夹。客户机需运行 qemu-guest-agent。",
-            name
+            "将文件夹 {name}（最多 64 MiB、256 个文件、不含符号链接）发送到客户机中的 POSIX 文件夹。客户机需运行 qemu-guest-agent。"
         )
     } else if windows {
         boxcraft_i18n::tf!(
             "Send {name} to a new path in the guest. The guest must run Hyper-V's file copy daemon, and the file keeps its name.",
-            "将 {name} 发送到客户机中的新路径。客户机需运行 Hyper-V 的文件复制守护进程，文件保留原名称。",
-            name
+            "将 {name} 发送到客户机中的新路径。客户机需运行 Hyper-V 的文件复制守护进程，文件保留原名称。"
         )
     } else {
         boxcraft_i18n::tf!(
             "Send {name} to a new path in the guest. The guest must run qemu-guest-agent.",
-            "将 {name} 发送到客户机中的新路径。客户机需运行 qemu-guest-agent。",
-            name
+            "将 {name} 发送到客户机中的新路径。客户机需运行 qemu-guest-agent。"
         )
     }
 }
@@ -3059,12 +3056,10 @@ fn transfer_label(name: &str, guest_path: &str, kind: TransferKind) -> String {
     if kind == TransferKind::Directory {
         boxcraft_i18n::tf!(
             "Sending folder {name} to {guest_path}",
-            "正在将文件夹 {name} 发送到 {guest_path}",
-            name,
-            guest_path
+            "正在将文件夹 {name} 发送到 {guest_path}"
         )
     } else {
-        boxcraft_i18n::tf!("Sending {name} to {guest_path}", "正在将 {name} 发送到 {guest_path}", name, guest_path)
+        boxcraft_i18n::tf!("Sending {name} to {guest_path}", "正在将 {name} 发送到 {guest_path}")
     }
 }
 
@@ -3209,7 +3204,7 @@ fn guest_transfer_available(is_qemu_host: bool, persistent: bool, disk: bool, in
 
 fn classify_dropped_path(path: &Path) -> Result<TransferKind, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        boxcraft_i18n::tf!("Cannot read {}: {e}", "无法读取 {}：{e}", path.display(), e)
+        boxcraft_i18n::tf!("Cannot read {}: {e}", "无法读取 {}：{e}", path.display())
     })?;
     if meta.file_type().is_symlink() {
         return match std::fs::metadata(path) {
@@ -3254,7 +3249,7 @@ fn validate_fetch_guest_path(guest_path: &str) -> Result<String, String> {
 
 fn transfer_progress_line(label: &str, done: u64, total: u64, cancelling: bool) -> String {
     if cancelling {
-        return boxcraft_i18n::tf!("Cancelling: {label}…", "正在取消：{label}…", label);
+        return boxcraft_i18n::tf!("Cancelling: {label}…", "正在取消：{label}…");
     }
     if total > 0 {
         let clamped = done.min(total);
@@ -3263,8 +3258,7 @@ fn transfer_progress_line(label: &str, done: u64, total: u64, cancelling: bool) 
             "{label} · {} of {} ({pct}%)",
             "{label} · {} / {}（{pct}%）",
             activity::bytes(clamped),
-            activity::bytes(total),
-            pct
+            activity::bytes(total)
         )
     } else if done > 0 {
         boxcraft_i18n::tf!("{label} · {}", "{label} · {}", activity::bytes(done))
@@ -3278,9 +3272,7 @@ fn format_send_file_result(name: &str, guest_path: &str, result: Result<u64, Str
         Ok(bytes) => boxcraft_i18n::tf!(
             "Sent {name} ({}) to {guest_path}.",
             "已将 {name}（{}）发送到 {guest_path}。",
-            name,
-            activity::bytes(bytes),
-            guest_path
+            activity::bytes(bytes)
         ),
         Err(err) => err,
     }
@@ -3302,11 +3294,7 @@ fn format_send_dir_result(
             if summary.directories == 0 {
                 boxcraft_i18n::tf!(
                     "Sent folder {name} ({files}, {bytes}) to {guest_path}.",
-                    "已将文件夹 {name}（{files}，{bytes}）发送到 {guest_path}。",
-                    name,
-                    files,
-                    bytes,
-                    guest_path
+                    "已将文件夹 {name}（{files}，{bytes}）发送到 {guest_path}。"
                 )
             } else {
                 let folders = if summary.directories == 1 {
@@ -3316,12 +3304,7 @@ fn format_send_dir_result(
                 };
                 boxcraft_i18n::tf!(
                     "Sent folder {name} ({files}, {folders}, {bytes}) to {guest_path}.",
-                    "已将文件夹 {name}（{files}，{folders}，{bytes}）发送到 {guest_path}。",
-                    name,
-                    files,
-                    folders,
-                    bytes,
-                    guest_path
+                    "已将文件夹 {name}（{files}，{folders}，{bytes}）发送到 {guest_path}。"
                 )
             }
         }
@@ -3334,7 +3317,6 @@ fn format_fetch_file_result(guest_path: &str, dest: &Path, result: Result<u64, S
         Ok(bytes) => boxcraft_i18n::tf!(
             "Copied {guest_path} ({}) to {}.",
             "已将 {guest_path}（{}）复制到 {}。",
-            guest_path,
             activity::bytes(bytes),
             dest.display()
         ),
@@ -3381,7 +3363,7 @@ fn start_typing_from_clipboard<E: std::fmt::Display>(
             gate.observe(Observed::Text(text.clone()));
             Typing::new(&text.unwrap_or_default())
         }
-        Err(e) => Err(boxcraft_i18n::tf!("Cannot read the host clipboard ({e})", "无法读取主机剪贴板 ({e})", e)),
+        Err(e) => Err(boxcraft_i18n::tf!("Cannot read the host clipboard ({e})", "无法读取主机剪贴板 ({e})")),
     }
 }
 
