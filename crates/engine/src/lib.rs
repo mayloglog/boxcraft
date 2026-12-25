@@ -1,4 +1,11 @@
 //! Shared operations for interactive and headless clients.
+
+/// The packaged nightly version or the workspace version for other builds.
+pub const BUILD_VERSION: &str = env!("BOXCRAFT_ENGINE_BUILD_VERSION");
+
+/// The version reported by --version, with the local build label where present.
+pub const DISPLAY_VERSION: &str = env!("BOXCRAFT_ENGINE_DISPLAY_VERSION");
+
 mod existing;
 mod export;
 mod guest_tools;
@@ -48,8 +55,9 @@ pub use terminal::SerialTerminal;
 mod wait;
 pub use wait::{DisplayWait, DisplayWaited, MAX_DISPLAY_QUIET, MAX_DISPLAY_WAIT, default_display_threshold};
 pub mod third_party;
+pub use boxcraft_host::init_sandbox_trampoline;
 pub use boxcraft_io::storage::{
-    DeletedFolder, DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
+    CloneMode, DeletedFolder, DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
 };
 pub use boxcraft_model::tools::bundled_drivers;
 pub use boxcraft_model::{DataDisk, Disk, Forward, Share, Transport};
@@ -253,6 +261,9 @@ impl Manager {
     /// stays beside the library, with its size, for the client to tell the user. None when the
     /// machine had no folder.
     pub fn remove(&mut self, id: MachineId) -> Result<Option<KeptDisk>, Error> {
+        // An interrupted CLI can leave the files of a stopped disposable session behind. Cleaning them
+        // goes through the disk's own lease, so run before the removal hold below takes the same lock.
+        self.finish_disposable(id);
         // Not a lease: removing needs neither the firmware nor the image, only that nothing uses the disk.
         let _held = self.removal_guard(id)?;
         // An interrupted CLI can leave the files of a stopped live session behind.

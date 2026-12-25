@@ -74,17 +74,26 @@ impl View {
                 self.ascending = key.default_ascending();
             }
             // The icon marks this as the control that turns the order round, not a caption.
-            let (order, icon) =
-                if self.ascending { (boxcraft_i18n::tr("Ascending"), "sort_ascending") } else { (boxcraft_i18n::tr("Descending"), "sort_descending") };
+            let (order, icon) = if self.ascending {
+                (boxcraft_i18n::tr("Ascending"), "sort_ascending")
+            } else {
+                (boxcraft_i18n::tr("Descending"), "sort_descending")
+            };
             if Button::new(order).icon(IconId::new(icon)).variant(Variant::GHOST).show(ui).clicked() {
                 self.ascending = !self.ascending;
             }
         });
         ui.add_space(4.);
         table(7).show(ui, |ui, _| {
-            for title in
-                [boxcraft_i18n::tr("Name"), boxcraft_i18n::tr("Merged PRs"), boxcraft_i18n::tr("Commits"), boxcraft_i18n::tr("Lines added"), boxcraft_i18n::tr("Lines deleted"), boxcraft_i18n::tr("First commit"), boxcraft_i18n::tr("Last commit")]
-            {
+            for title in [
+                boxcraft_i18n::tr("Name"),
+                boxcraft_i18n::tr("Merged PRs"),
+                boxcraft_i18n::tr("Commits"),
+                boxcraft_i18n::tr("Lines added"),
+                boxcraft_i18n::tr("Lines deleted"),
+                boxcraft_i18n::tr("First commit"),
+                boxcraft_i18n::tr("Last commit"),
+            ] {
                 caption(ui, title);
             }
             for person in sorted(all, self.names, self.key, self.ascending) {
@@ -118,7 +127,13 @@ fn models(ui: &mut Ui) {
     }
     caption(ui, boxcraft_i18n::tr("Named in the Co-Authored-By lines of commits."));
     table(5).show(ui, |ui, _| {
-        for title in [boxcraft_i18n::tr("Company"), boxcraft_i18n::tr("Model"), boxcraft_i18n::tr("Version"), boxcraft_i18n::tr("Commits"), boxcraft_i18n::tr("Share of commits")] {
+        for title in [
+            boxcraft_i18n::tr("Company"),
+            boxcraft_i18n::tr("Model"),
+            boxcraft_i18n::tr("Version"),
+            boxcraft_i18n::tr("Commits"),
+            boxcraft_i18n::tr("Share of commits"),
+        ] {
             caption(ui, title);
         }
         for model in MODELS {

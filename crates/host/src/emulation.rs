@@ -78,7 +78,7 @@ pub fn find_qemu_for(config: &Definition) -> Result<PathBuf, String> {
 /// A live ISO under QEMU in BoxCraft's own console, for the desktop: emulated x86, or Arm64 on the hypervisor.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) fn console(config: &Definition, iso: &Path) -> Result<LiveSession, String> {
-    let mut session = crate::console::qemu::launch(prepare(config, iso, &find_qemu_for(config)?, true)?)
+    let mut session = crate::console::qemu::launch(prepare(config, iso, &find_qemu_for(config)?, true)?, None)
         .map_err(|error| format!("Cannot start QEMU ({error})"))?;
     session.emulated = emulates(config);
     session.hypervisor = !session.emulated;
@@ -95,6 +95,16 @@ pub(crate) fn x86_64_cpu(model: CpuModel) -> &'static str {
 
 /// The checked command. `headless` leaves the display to the caller's private sockets.
 pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bool) -> Result<Command, String> {
+    prepare_with_available(config, iso, qemu, headless, crate::memory().available_mib)
+}
+
+fn prepare_with_available(
+    config: &Definition,
+    iso: &Path,
+    qemu: &Path,
+    headless: bool,
+    available_mib: Option<u64>,
+) -> Result<Command, String> {
     config.validate().map_err(|error| error.to_string())?;
     crate::cpus_fit(config)?;
     crate::memory_exists(config)?;
@@ -122,6 +132,7 @@ pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bo
     if config.cpus > 16 || config.memory_mib > 16 * 1024 {
         return Err("Software emulation supports up to 16 vCPUs and 16 GiB of RAM for live previews".into());
     }
+    crate::memory_free(config, available_mib)?;
     // Never accept QEMU's default display here: a headless build may fall back to a VNC listener.
     let display = match std::env::consts::OS {
         _ if headless => "none",
@@ -171,6 +182,9 @@ pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bo
     }
     if headless {
         cmd.args(crate::tablet(machine == "pc"));
+    }
+    if let Some(sandbox) = crate::sandbox::args(cmd.get_program(), false, false) {
+        cmd.args(sandbox);
     }
     Ok(cmd)
 }
@@ -408,5 +422,20 @@ mod tests {
         config.architecture = Architecture::X86;
         config.firmware = Firmware::Uefi;
         assert!(matches!(boot_emulated(&config, missing, missing), Err(error) if error.contains("BIOS media")));
+    }
+
+    #[test]
+    fn software_emulation_checks_free_host_memory_unless_overcommit_is_allowed() {
+        let home = tempfile::tempdir().unwrap();
+        let (iso, qemu) = (home.path().join("a.iso"), home.path().join("qemu"));
+        std::fs::write(&iso, "").unwrap();
+        std::fs::write(&qemu, "").unwrap();
+        let mut config =
+            Definition { name: "Test".into(), architecture: Architecture::X86, memory_mib: 512, ..Default::default() };
+        let refused = prepare_with_available(&config, &iso, &qemu, true, Some(256)).unwrap_err();
+        assert!(refused.contains("512 MiB") && refused.contains("256 MiB available"), "{refused}");
+        assert!(prepare_with_available(&config, &iso, &qemu, true, Some(512)).is_ok());
+        config.overcommit = true;
+        assert!(prepare_with_available(&config, &iso, &qemu, true, Some(256)).is_ok());
     }
 }

@@ -31,7 +31,12 @@ impl Target {
             Some("ova") => Kind::Ova,
             Some("ovf") => Kind::LooseOvf,
             Some("vdi" | "vhd" | "vmdk") => Kind::Disk,
-            _ => return Err(boxcraft_i18n::tr("End the file name in .ova, .ovf, .vdi, .vhd or .vmdk to choose the format.").into()),
+            _ => {
+                return Err(boxcraft_i18n::tr(
+                    "End the file name in .ova, .ovf, .vdi, .vhd or .vmdk to choose the format.",
+                )
+                .into());
+            }
         };
         // The engine writes a loose appliance as a new folder holding the descriptor and its disk.
         let path = if kind == Kind::LooseOvf { path.with_extension("") } else { path };
@@ -47,14 +52,17 @@ impl Target {
     fn describe(&self) -> &'static str {
         match self.kind {
             Kind::Ova => boxcraft_i18n::tr("One appliance file holding the disk and the basic hardware."),
-            Kind::LooseOvf => boxcraft_i18n::tr("A new folder with this name, holding appliance.ovf and its disk, disk.vmdk."),
+            Kind::LooseOvf => {
+                boxcraft_i18n::tr("A new folder with this name, holding appliance.ovf and its disk, disk.vmdk.")
+            }
             Kind::Disk => boxcraft_i18n::tr("A standalone disk file with no machine settings."),
         }
     }
 
     /// Run the export and say what was written, or return the engine's refusal.
     pub(super) fn run(self, manager: &Manager, id: MachineId) -> Result<String, String> {
-        self.write(manager, id).map_err(|reason| boxcraft_i18n::tf!("The export did not finish. {reason}", "导出未完成。{reason}"))
+        self.write(manager, id)
+            .map_err(|reason| boxcraft_i18n::tf!("The export did not finish. {reason}", "导出未完成。{reason}"))
     }
 
     fn write(self, manager: &Manager, id: MachineId) -> Result<String, String> {
@@ -65,10 +73,15 @@ impl Target {
         };
         // The page listed what is left out in full. The status line repeats it in short.
         let config = &manager.get(id).map_err(|error| error.to_string())?.config;
-        let mut left =
-            vec![if self.kind == Kind::Disk { boxcraft_i18n::tr("machine settings, snapshots") } else { boxcraft_i18n::tr("snapshots, network settings") }];
+        let mut left = vec![if self.kind == Kind::Disk {
+            boxcraft_i18n::tr("machine settings, snapshots")
+        } else {
+            boxcraft_i18n::tr("snapshots, network settings")
+        }];
         if config.firmware == boxcraft_engine::Firmware::Uefi {
-            left.push(boxcraft_i18n::tr("the UEFI variables (a copy starts through the fallback loader on the disk only)"));
+            left.push(boxcraft_i18n::tr(
+                "the UEFI variables (a copy starts through the fallback loader on the disk only)",
+            ));
         }
         if config.tpm {
             left.push(boxcraft_i18n::tr("the TPM and its state"));
@@ -130,14 +143,24 @@ impl Form {
         heading(ui, &boxcraft_i18n::tf!("Export   ·   {}", "导出 · {}", machine.config.name));
         caption(
             ui,
-            boxcraft_i18n::tr("Write a copy of this powered-off machine for another program or computer. The machine and its disk stay as they are."),
+            boxcraft_i18n::tr(
+                "Write a copy of this powered-off machine for another program or computer. The machine and its disk stay as they are.",
+            ),
         );
         ui.add_space(12.);
         section(ui, boxcraft_i18n::tr("Formats"));
         for (extension, about) in [
-            (".ova", boxcraft_i18n::tr("An appliance in one file: the disk, the architecture, the firmware and the basic hardware.")),
+            (
+                ".ova",
+                boxcraft_i18n::tr(
+                    "An appliance in one file: the disk, the architecture, the firmware and the basic hardware.",
+                ),
+            ),
             (".ovf", boxcraft_i18n::tr("The same appliance as a new folder holding the descriptor and its disk file.")),
-            (".vdi  .vhd  .vmdk", boxcraft_i18n::tr("The disk alone, for a machine you set up yourself in the other program.")),
+            (
+                ".vdi  .vhd  .vmdk",
+                boxcraft_i18n::tr("The disk alone, for a machine you set up yourself in the other program."),
+            ),
         ] {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -152,7 +175,14 @@ impl Form {
         // The engine's own account of this machine, for the format chosen so far.
         let appliance = self.target.as_ref().is_none_or(|target| target.kind != Kind::Disk);
         let (carried, left) = export_notes(&machine.config, appliance);
-        section(ui, if appliance { boxcraft_i18n::tr("In an appliance of this machine") } else { boxcraft_i18n::tr("In a disk file of this machine") });
+        section(
+            ui,
+            if appliance {
+                boxcraft_i18n::tr("In an appliance of this machine")
+            } else {
+                boxcraft_i18n::tr("In a disk file of this machine")
+            },
+        );
         for line in carried {
             Text::new(line).show(ui);
         }
@@ -187,10 +217,14 @@ impl Form {
         let tpm = machine.config.tpm;
         if tpm {
             ui.add_space(8.);
-            Checkbox::new(Bind::bound(&mut self.without_tpm)).label(boxcraft_i18n::tr("Export without the TPM and its state")).show(ui);
+            Checkbox::new(Bind::bound(&mut self.without_tpm))
+                .label(boxcraft_i18n::tr("Export without the TPM and its state"))
+                .show(ui);
             caption(
                 ui,
-                boxcraft_i18n::tr("TPM state is never exported, so this machine is exported only with this ticked. The copy arrives with the TPM off and its guest loses what is listed above. This machine keeps its TPM."),
+                boxcraft_i18n::tr(
+                    "TPM state is never exported, so this machine is exported only with this ticked. The copy arrives with the TPM off and its guest loses what is listed above. This machine keeps its TPM.",
+                ),
             );
         }
         ui.add_space(8.);

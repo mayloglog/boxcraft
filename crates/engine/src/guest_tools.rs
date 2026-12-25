@@ -152,7 +152,8 @@ pub fn guest_tools(guest: &str) -> Option<&'static GuestTools> {
 }
 
 fn tools_from(families: &'static [(&[&str], GuestTools)], guest: &str) -> Option<&'static GuestTools> {
-    let label = guest.to_lowercase();
+    // An architecture in the label is not the distribution it contains the name of.
+    let label = guest.to_lowercase().replace("aarch64", "");
     let (_, tools) = families.iter().find(|(keys, _)| keys.iter().any(|key| label.contains(key)))?;
     (!tools.commands.is_empty()).then_some(tools)
 }
@@ -189,6 +190,8 @@ mod tests {
             ("Fedora", "Fedora and RHEL family", "dnf install"),
             ("Rocky Linux", "Fedora and RHEL family", "dnf install"),
             ("Arch Linux", "Arch Linux", "pacman -S"),
+            ("Arch Linux ARM aarch64", "Arch Linux", "pacman -S"),
+            ("openSUSE aarch64", "openSUSE", "zypper install"),
             ("Alpine Linux", "Alpine Linux", "apk add"),
             ("openSUSE Tumbleweed", "openSUSE", "zypper install"),
             ("Windows 11", "Windows", "virtio-win-guest-tools.exe"),
@@ -198,7 +201,7 @@ mod tests {
             assert!(tools.commands.contains(command), "{label}");
         }
         // No guessing: unknown, generic and image-based labels get no commands.
-        for label in ["Other", "Linux", "FreeBSD", "FreeDOS", "Fedora Silverblue", "NixOS", ""] {
+        for label in ["Other", "Linux", "Void Linux aarch64", "FreeBSD", "FreeDOS", "Fedora Silverblue", "NixOS", ""] {
             assert_eq!(tools_from(FAMILIES, label), None, "{label}");
             assert_eq!(tools_from(HYPERV_FAMILIES, label), None, "{label}");
         }

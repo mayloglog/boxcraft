@@ -366,6 +366,40 @@ fn disk_engine_is_refused_by_name_where_it_cannot_run_the_machine() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn catalog_and_plan_distinguish_guided_recipes_from_manual_and_foreign_media() {
+    let run = |args: &[&str]| -> Value {
+        let output = boxcraft().args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let catalog = run(&["catalog"]);
+    let rows = catalog.as_array().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (id, recipe, here) in
+        [("alpine-extended", true, true), ("alpine", false, false), ("debian", true, true), ("debian-arm", true, false)]
+    {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        // A sparse placeholder exercises the size-based hint, not integrity or guest setup.
+        let path = dir.path().join(row["filename"].as_str().unwrap());
+        std::fs::File::create(&path).unwrap().set_len(row["iso_size"].as_u64().unwrap()).unwrap();
+        let plan = run(&["plan", path.to_str().unwrap()]);
+        assert_eq!(row["guided_recipe"], recipe, "catalog recipe for {id}");
+        assert_eq!(row["guided_here"], here, "catalog host support for {id}");
+        assert_eq!(plan["guided_recipe"], recipe, "plan recipe for {id}");
+        assert_eq!(plan["guided_here"], here, "plan host support for {id}");
+        let hint = plan["guidance"].as_str().unwrap();
+        if here {
+            assert!(hint.contains("size") && hint.contains("digest"), "{id}: {hint}");
+        } else if !recipe {
+            assert!(hint.contains("manual install"), "{id}: {hint}");
+        } else {
+            assert!(hint.contains("Arm64"), "{id}: {hint}");
+        }
+    }
+}
+
 #[test]
 fn firmware_boot_menu_can_be_saved_and_reset_without_baking_in_the_default() {
     let dir = tempfile::tempdir().unwrap();
@@ -388,6 +422,26 @@ fn firmware_boot_menu_can_be_saved_and_reset_without_baking_in_the_default() {
             .any(|row| row["setting"] == "config.boot_menu" && row["value"] == "Hide")
     );
     assert!(json(&["edit", id, "--boot-menu", "default"])["config"].get("boot_menu").is_none());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let cli = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+    let made = cli(&["create", "Lab", "--architecture", "x86_64", "--firmware", "uefi"]);
+    let made: Value = serde_json::from_slice(&made.stdout).unwrap();
+    let id = made["id"].as_str().unwrap();
+    // The entry of a disk is enough: neither QEMU nor its files are needed to be refused.
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&library).unwrap()).unwrap();
+    saved["library"]["machines"][0]["disk"] =
+        serde_json::json!({"id": id, "gib": made["config"]["disk_gib"], "architecture": "x86_64", "firmware": "uefi"});
+    std::fs::write(&library, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let refused = cli(&["edit", id, "--notes", "Added", "--secure-boot", "capable"]);
+    assert!(!refused.status.success());
+    let listed: Value = serde_json::from_slice(&cli(&["list"]).stdout).unwrap();
+    assert!(listed[0]["config"]["notes"].is_null(), "{}", String::from_utf8_lossy(&refused.stderr));
 }
 
 #[test]
@@ -444,5 +498,199 @@ fn inspect_reports_a_standalone_raw_disk_without_creating_a_library() {
     }
 }
 
+#[test]
+fn start_disposable_refuses_installer_and_diskless_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let created = boxcraft().args(["--library", library.to_str().unwrap(), "create", "Disp"]).output().unwrap();
+    assert!(created.status.success());
+    let id = serde_json::from_slice::<Value>(&created.stdout).unwrap()["id"].as_str().unwrap().to_owned();
+    let iso = dir.path().join("disc.iso");
+    std::fs::write(&iso, b"iso").unwrap();
+
+    let combo = boxcraft()
+        .args([
+            "--library",
+            library.to_str().unwrap(),
+            "start",
+            &id,
+            "--disposable",
+            "--installer",
+            iso.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!combo.status.success());
+    assert!(String::from_utf8_lossy(&combo.stderr).contains("installer"));
+
+    let no_disk =
+        boxcraft().args(["--library", library.to_str().unwrap(), "start", &id, "--disposable"]).output().unwrap();
+    assert!(!no_disk.status.success());
+    let no_disk_err = String::from_utf8_lossy(&no_disk.stderr);
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
+    const EXPECTED_NO_DISK: &str = "No disk";
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    const EXPECTED_NO_DISK: &str = "this host does not run";
+    assert!(no_disk_err.contains(EXPECTED_NO_DISK), "{no_disk_err}");
+
+    let status = boxcraft().args(["--library", library.to_str().unwrap(), "status", &id]).output().unwrap();
+    assert!(status.status.success());
+    let parsed: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(parsed["state"], "off");
+    assert!(parsed.get("disposable").is_none());
+}
+
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+mod clone_history;
 #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
 mod vbox_snapshots;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn host_reports_the_selected_qemu_vnc_support_without_starting_a_guest() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let qemu = dir.path().join("qemu-system-x86_64");
+    let launch = dir.path().join("launched");
+    for (options, expected) in [
+        ("printf '%s\\n' '-machine type' '-display type' '-vnc display'", Value::Bool(true)),
+        ("printf '%s\\n' '-machine type' '-display type'", Value::Bool(false)),
+        ("exit 1", Value::Null),
+    ] {
+        std::fs::write(
+            &qemu,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n --version) echo 'QEMU emulator version 11.1.3' ;;\n -help) {options} ;;\n -no-user-config) case \"$*\" in *\"-machine none\"*\"-sandbox \"*) cat >/dev/null; exit 0 ;; *) : > \"$QEMU_LAUNCH_SENTINEL\"; exit 99 ;; esac ;;\n *) : > \"$QEMU_LAUNCH_SENTINEL\"; exit 99 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&qemu, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output =
+            boxcraft().env("PATH", dir.path()).env("QEMU_LAUNCH_SENTINEL", &launch).arg("host").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let host: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(host["qemu"]["path"], qemu.to_str().unwrap());
+        assert_eq!(host["qemu"]["seccomp_sandbox"], Value::Bool(true));
+        assert_eq!(host["qemu_vnc"], expected);
+        assert!(!launch.exists(), "host started the fake guest");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_trampoline_confines_filesystem_access_and_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = dir.path().join("vm-dir");
+    let secret_dir = dir.path().join("sibling-secret");
+    let ro_file = dir.path().join("readonly.iso");
+    std::fs::create_dir(&allowed).unwrap();
+    std::fs::create_dir(&secret_dir).unwrap();
+    let secret = secret_dir.join("key.txt");
+    std::fs::write(&secret, "top-secret").unwrap();
+    std::fs::write(&ro_file, "public-iso").unwrap();
+
+    // Missing separator or invalid policy must fail closed without executing any target binary.
+    let bad_sep = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", "{}")
+        .args(["__boxcraft-landlock-exec", "/bin/true"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_sep.status.code(), Some(126));
+
+    let bad_json = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", "not-json")
+        .args(["__boxcraft-landlock-exec", "--", "/bin/true"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_json.status.code(), Some(126));
+
+    let missing_prog =
+        boxcraft().env("BOXCRAFT_LANDLOCK_POLICY", "{}").args(["__boxcraft-landlock-exec", "--"]).output().unwrap();
+    assert_eq!(missing_prog.status.code(), Some(126));
+
+    // Only assert kernel enforcement when the running kernel enables Landlock LSM.
+    let host_out = boxcraft().arg("host").output().unwrap();
+    assert!(host_out.status.success());
+    let host: Value = serde_json::from_slice(&host_out.stdout).unwrap();
+    if host["qemu"]["landlock_sandbox"] != Value::Bool(true) {
+        return;
+    }
+
+    let missing_required = serde_json::json!({
+        "read_exec": ["/usr", "/lib", "/lib64", "/bin"],
+        "system_read_only": ["/etc"],
+        "read_only": [dir.path().join("does-not-exist.iso")],
+        "read_write": [allowed],
+        "devices": ["/dev/null"]
+    });
+    let bad_req = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", missing_required.to_string())
+        .args(["__boxcraft-landlock-exec", "--", "/bin/true"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_req.status.code(), Some(126));
+
+    let policy = serde_json::json!({
+        "read_exec": ["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin"],
+        "system_read_only": ["/etc", "/proc", "/sys"],
+        "read_only": [ro_file],
+        "read_write": [allowed],
+        "devices": ["/dev/null", "/dev/zero", "/dev/urandom"]
+    });
+    let policy_str = policy.to_string();
+
+    // Allowed read-only file succeeds, allowed read-write dir creates & reads, and policy env is stripped.
+    let script = format!(
+        "set -e; test -z \"$BOXCRAFT_LANDLOCK_POLICY\"; cat '{}'; echo ok > '{}/ok.txt'; cat '{}/ok.txt'",
+        ro_file.display(),
+        allowed.display(),
+        allowed.display()
+    );
+    let ok = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", &policy_str)
+        .args(["__boxcraft-landlock-exec", "--", "/bin/sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("public-iso") && stdout.contains("ok"), "{stdout}");
+
+    // Writing to the read-only ISO is refused by the kernel.
+    let write_ro = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", &policy_str)
+        .args(["__boxcraft-landlock-exec", "--", "/bin/sh", "-c", &format!("echo x >> '{}'", ro_file.display())])
+        .output()
+        .unwrap();
+    assert!(!write_ro.status.success());
+
+    // Reading or writing outside allowed directories (sibling secret) is refused by the kernel.
+    let read_secret = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", &policy_str)
+        .args(["__boxcraft-landlock-exec", "--", "/bin/sh", "-c", &format!("cat '{}'", secret.display())])
+        .output()
+        .unwrap();
+    assert!(!read_secret.status.success());
+    assert!(!String::from_utf8_lossy(&read_secret.stdout).contains("top-secret"));
+
+    let write_secret = boxcraft()
+        .env("BOXCRAFT_LANDLOCK_POLICY", &policy_str)
+        .args([
+            "__boxcraft-landlock-exec",
+            "--",
+            "/bin/sh",
+            "-c",
+            &format!("echo pwn > '{}/pwn.txt'", secret_dir.display()),
+        ])
+        .output()
+        .unwrap();
+    assert!(!write_secret.status.success());
+    assert!(!secret_dir.join("pwn.txt").exists());
+}

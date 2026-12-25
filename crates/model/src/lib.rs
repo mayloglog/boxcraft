@@ -412,7 +412,7 @@ pub struct Definition {
     pub auto_snapshots: u8,
     #[serde(default, skip_serializing_if = "Processor::is_default")]
     pub processor: Processor,
-    /// A playback-only sound card on a Linux disk boot. The guest never gets a microphone.
+    /// A playback-only sound card on a QEMU disk boot (Linux and macOS). The guest never gets a microphone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sound: bool,
     /// A virtio memory balloon on a Linux disk boot, so the guest's memory can be lowered while it runs.

@@ -152,6 +152,7 @@ pub struct Desktop {
     #[cfg(target_os = "macos")]
     native_menu: Option<craft_menu::NativeMenu>,
     nightly: Option<NightlyConfig>,
+    display_version: &'static str,
     manager: Manager,
     host: Host,
     remote: remote::Page,
@@ -267,6 +268,12 @@ impl Desktop {
         Self::with_profile(ctx, manager, installer, preferences, note, None)
     }
 
+    /// Set the stable About version shown by the packaged desktop.
+    pub fn with_display_version(mut self, version: &'static str) -> Self {
+        self.display_version = version;
+        self
+    }
+
     /// A desktop configured for either stable or an isolated nightly profile.
     pub fn with_profile(
         ctx: &Context,
@@ -318,6 +325,7 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             native_menu: Self::install_native_menu(&ctx, nightly.is_some()),
             nightly,
+            display_version: env!("CARGO_PKG_VERSION"),
             starts: manager.last_starts(),
             manager,
             host: Host::probe(),
@@ -1071,7 +1079,7 @@ impl Desktop {
                     Text::new(boxcraft_i18n::tf!(
                         "Version {}   ·   Experimental build",
                         "版本 {}   ·   实验性构建",
-                        env!("CARGO_PKG_VERSION")
+                        self.display_version
                     ))
                     .show(ui);
                 }
@@ -1295,6 +1303,8 @@ impl Desktop {
                     }
                 } else if self.manager.is_suspended(active.id) {
                     boxcraft_i18n::tr(drives::SUSPENDED).into()
+                } else if active.session.disposable() {
+                    boxcraft_i18n::tr(disposable_end_message(self.manager.finish_disposable(active.id))).into()
                 } else if active.session.has_disk() {
                     boxcraft_i18n::tr("Machine powered off. Changes are saved on the virtual disk.").into()
                 } else {
@@ -1302,10 +1312,12 @@ impl Desktop {
                 }
             }
             Ok(Some(status)) => {
-                self.message = match active.start_error() {
+                let cleaned = !active.session.disposable() || self.manager.finish_disposable(active.id);
+                let base = match active.start_error() {
                     Some(reason) => reason.to_owned(),
                     None => format!("Console ended ({status}). Check firmware, device access and media."),
-                }
+                };
+                self.message = disposable_error_message(base, cleaned);
             }
             Err(err) => self.message = err.to_string(),
         }
@@ -1550,6 +1562,33 @@ struct RemoveWhenOff {
 
 /// How long a disk to be trashed may stay held after its guest has stopped before the removal is given up.
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
+
+fn disposable_end_message(cleaned: bool) -> &'static str {
+    if cleaned {
+        "Disposable session ended. Disk, UEFI and TPM changes were discarded."
+    } else {
+        "Disposable session ended. Its temporary files could not be deleted yet. The machine's disks are unchanged, and the next start deletes them."
+    }
+}
+
+fn disposable_error_message(base: String, cleaned: bool) -> String {
+    if cleaned {
+        base
+    } else {
+        format!(
+            "{base} Temporary disposable files could not be deleted yet. The machine's disks are unchanged, and the next start deletes them."
+        )
+    }
+}
+
+#[test]
+fn disposable_end_message_distinguishes_confirmed_cleanup_from_leftovers() {
+    assert!(disposable_end_message(true).contains("discarded"));
+    assert!(disposable_end_message(false).contains("could not be deleted yet"));
+    assert_eq!(disposable_error_message("boom".into(), true), "boom");
+    let kept = disposable_error_message("boom".into(), false);
+    assert!(kept.starts_with("boom ") && kept.contains("could not be deleted yet"), "{kept}");
+}
 
 fn action(ui: &mut Ui, text: &'static str, icon: &'static str, variant: Variant) -> bool {
     Button::new(boxcraft_i18n::tr(text)).icon(IconId::new(icon)).variant(variant).show(ui).clicked()

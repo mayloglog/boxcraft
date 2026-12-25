@@ -101,12 +101,18 @@ impl View {
             .collect();
         // Key presses, not clipboard sharing: nothing in the guest takes part.
         if options.type_text {
-            keys.push(Entry::new("boxcraft.keys.type-clipboard", boxcraft_i18n::tr("Type clipboard text"), Choice::TypeText, live));
+            keys.push(Entry::new(
+                "boxcraft.keys.type-clipboard",
+                boxcraft_i18n::tr("Type clipboard text"),
+                Choice::TypeText,
+                live,
+            ));
         }
         let mut view = vec![
             Entry::new("boxcraft.view.fit", boxcraft_i18n::tr("Fit to window"), Choice::Fit, true)
                 .mark(Mark::Radio(!self.actual && !self.follow)),
-            Entry::new("boxcraft.view.actual", boxcraft_i18n::tr("Actual size"), Choice::Actual, true).mark(Mark::Radio(self.actual)),
+            Entry::new("boxcraft.view.actual", boxcraft_i18n::tr("Actual size"), Choice::Actual, true)
+                .mark(Mark::Radio(self.actual)),
         ];
         // QEMU's display and Apple's framework take a size request. Hyper-V shares this console.
         if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -138,21 +144,32 @@ impl View {
             );
         }
         if let Some(shown) = options.monitor {
-            for (head, (id, label)) in
-                [("boxcraft.view.monitor-1", boxcraft_i18n::tr("Monitor 1")), ("boxcraft.view.monitor-2", boxcraft_i18n::tr("Monitor 2"))]
-                    .into_iter()
-                    .enumerate()
+            for (head, (id, label)) in [
+                ("boxcraft.view.monitor-1", boxcraft_i18n::tr("Monitor 1")),
+                ("boxcraft.view.monitor-2", boxcraft_i18n::tr("Monitor 2")),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 view.push(
                     Entry::new(id, label, Choice::Monitor(head), !options.blocked).mark(Mark::Radio(shown == head)),
                 );
             }
         }
-        let mut menus = vec![(boxcraft_i18n::tr("&Console"), console.collect()), (boxcraft_i18n::tr("Keys"), keys), (boxcraft_i18n::tr("View"), view)];
+        let mut menus = vec![
+            (boxcraft_i18n::tr("&Console"), console.collect()),
+            (boxcraft_i18n::tr("Keys"), keys),
+            (boxcraft_i18n::tr("View"), view),
+        ];
         if options.optical || options.floppy || options.network || options.balloon || options.paste || options.copy {
             let mut devices = Vec::new();
             if options.optical {
-                devices.push(Entry::new("boxcraft.devices.eject", boxcraft_i18n::tr("Eject installer ISO"), Choice::Eject, live));
+                devices.push(Entry::new(
+                    "boxcraft.devices.eject",
+                    boxcraft_i18n::tr("Eject installer ISO"),
+                    Choice::Eject,
+                    live,
+                ));
             }
             if options.floppy {
                 devices.push(Entry::new(
@@ -183,7 +200,11 @@ impl View {
                 ));
             }
             if let Some(recording) = options.traffic {
-                let label = if recording { boxcraft_i18n::tr("Stop traffic capture") } else { boxcraft_i18n::tr("Start traffic capture") };
+                let label = if recording {
+                    boxcraft_i18n::tr("Stop traffic capture")
+                } else {
+                    boxcraft_i18n::tr("Start traffic capture")
+                };
                 devices.push(Entry::new(
                     "boxcraft.devices.traffic",
                     label,
@@ -244,7 +265,9 @@ impl View {
                                 item = item.shortcut(commands::host_keys(chord));
                             }
                             if let Some(reason) = cmd.unavailable(options) {
-                                item = item.tooltip(TooltipSpec::new(entry.label).disabled_text(boxcraft_i18n::tr_str(reason)));
+                                item = item.tooltip(
+                                    TooltipSpec::new(entry.label).disabled_text(boxcraft_i18n::tr_str(reason)),
+                                );
                             }
                         }
                         if item.show(ui).ran {
@@ -255,7 +278,8 @@ impl View {
             })
             .collect();
         // Keep Alt and F10 available to firmware and guest applications during capture.
-        let menu = MenuBar::new(boxcraft_i18n::tr("Console menu"), titles).in_view(true).keyboard(!options.captured).show(ui);
+        let menu =
+            MenuBar::new(boxcraft_i18n::tr("Console menu"), titles).in_view(true).keyboard(!options.captured).show(ui);
         (menu.open || menu.opened, pick.get())
     }
 

@@ -87,7 +87,7 @@ fn os_name(os: &Value, clean: impl Fn(&Value) -> String) -> String {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Instance {
     #[serde(skip)]
     dir: PathBuf,
@@ -106,6 +106,9 @@ pub struct Instance {
     /// A disposable ISO session with no disk.
     #[serde(default)]
     pub live: bool,
+    /// A disposable disk session running against temporary disk, UEFI and TPM overlays.
+    #[serde(default)]
+    pub disposable: bool,
     #[serde(default)]
     pub emulated: bool,
     /// This QEMU process has a memory balloon device.
@@ -525,20 +528,20 @@ impl Instance {
     fn name(&self) -> String {
         format!("BoxCraft-{}", self.token)
     }
+    fn pid(&self) -> Option<u32> {
+        let path = self.dir.join("qemu.pid");
+        regular(&path).ok()?;
+        fs::read_to_string(path).ok()?.trim().parse::<u32>().ok().filter(|pid| *pid > 0)
+    }
     pub fn running(&self) -> bool {
-        let pid = self.dir.join("qemu.pid");
-        if regular(&pid).is_err() {
-            return false;
-        }
-        let Some(pid) = fs::read_to_string(pid).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
         // Windows shows no other process's arguments. QEMU answering on this private folder's display
         // socket shows it runs, and every control request then checks the session name over QMP.
         #[cfg(windows)]
-        return pid > 0 && socket(&self.dir, "display").is_ok();
+        return self.pid().is_some() && socket(&self.dir, "display").is_ok();
         #[cfg(unix)]
         {
             let name = self.name();
-            arguments(pid).is_some_and(|args| args.iter().any(|arg| arg == name.as_bytes()))
+            self.pid().and_then(arguments).is_some_and(|args| args.iter().any(|arg| arg == name.as_bytes()))
         }
     }
     pub fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
@@ -762,6 +765,11 @@ impl Instance {
         };
         let mut activity = sample(self.network, &status, &cpus, &memory, &blocks, &counters, balloon.as_ref())?;
         activity.remote_display = remote.map(|address| address.to_string());
+        #[cfg(target_os = "linux")]
+        if activity.state == "running" {
+            activity.vcpu_time_ns = self.pid().and_then(|pid| linux_vcpu_time(Path::new("/proc"), pid, &cpus));
+            activity.vcpu_session = activity.vcpu_time_ns.map(|_| self.token);
+        }
         Ok(activity)
     }
     /// Ask the guest's balloon driver to leave the guest `mib` MiB. Returns what the guest holds right
@@ -1361,9 +1369,15 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
     // by `unavailable_here`, which has the plan.
     if !cfg!(target_os = "linux") {
-        // Windows has no free memory check yet.
+        crate::memory_free(cfg, crate::memory().available_mib)?;
         if cfg!(target_os = "macos") {
-            crate::memory_free(cfg, crate::memory().available_mib)?;
+            preflight_coreaudio(guided, cfg, |tool| {
+                tools::command(tool)
+                    .args(["-audiodev", "help"])
+                    .output()
+                    .ok()
+                    .map(|out| String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+            })?;
         }
         if guided {
             return Ok(());
@@ -1435,13 +1449,49 @@ fn the_sound_server_of_the_environment_is_named_to_qemu() {
     assert_eq!(audiodev(Some("a,b")), "pa,id=sound,in.voices=0,server=a,,b");
 }
 
-/// Why a guest with sound cannot start. `drivers` is the output of `qemu-system-x86_64 -audiodev help`.
+/// The `-audiodev` option of a QEMU disk boot: CoreAudio on a Mac and PulseAudio (or PipeWire's
+/// PulseAudio socket) elsewhere, always playback-only with `in.voices=0`.
+fn sound_arg(server: Option<&str>) -> String {
+    sound_arg_for(cfg!(target_os = "macos"), server)
+}
+
+fn sound_arg_for(macos: bool, server: Option<&str>) -> String {
+    if macos { "coreaudio,id=sound,in.voices=0".into() } else { audiodev(server) }
+}
+
+fn preflight_coreaudio(
+    guided: bool,
+    cfg: &Definition,
+    probe: impl FnOnce(Tool) -> Option<String>,
+) -> Result<(), String> {
+    if guided || !cfg.sound {
+        return Ok(());
+    }
+    let tool = match cfg.architecture.resolved() {
+        Architecture::Aarch64 => Tool::QemuAarch64,
+        _ => Tool::QemuX86_64,
+    };
+    if let Some(drivers) = probe(tool) {
+        coreaudio_backend(&drivers)?;
+    }
+    Ok(())
+}
+
+/// Why a guest with sound cannot start on Linux. `drivers` is the output of `qemu-system-x86_64 -audiodev help`.
 fn sound_backend(drivers: &str, server: bool) -> Result<(), String> {
     if !drivers.lines().any(|line| line.trim() == "pa") {
         return Err("Sound is unavailable: this QEMU has no PulseAudio output. Install QEMU's PulseAudio audio module, or turn Sound off in Settings → Sound.".into());
     }
     if !server {
         return Err("Sound is unavailable: no PulseAudio or PipeWire sound server is running for this user. Start pipewire-pulse or PulseAudio, or turn Sound off in Settings → Sound.".into());
+    }
+    Ok(())
+}
+
+/// Why a guest with sound cannot start on a Mac. `drivers` is the output of `qemu-system-* -audiodev help`.
+fn coreaudio_backend(drivers: &str) -> Result<(), String> {
+    if !drivers.lines().any(|line| line.trim() == "coreaudio") {
+        return Err("Sound is unavailable: this QEMU has no CoreAudio output. Install a QEMU built with CoreAudio, or turn Sound off in Settings → Sound.".into());
     }
     Ok(())
 }
@@ -1454,6 +1504,36 @@ fn sound_preflight_names_the_missing_backend() {
     assert!(
         sound_backend("Available audio drivers:\nnone\nspa\nalsa\n", true).unwrap_err().contains("PulseAudio output")
     );
+    assert_eq!(coreaudio_backend("Available audio drivers:\nnone\ncoreaudio\nwav\n"), Ok(()));
+    assert!(coreaudio_backend("Available audio drivers:\nnone\nwav\n").unwrap_err().contains("CoreAudio output"));
+    assert_eq!(sound_arg_for(true, Some("unix:/tmp/pulse")), "coreaudio,id=sound,in.voices=0");
+    assert_eq!(sound_arg_for(false, None), "pa,id=sound,in.voices=0");
+    assert_eq!(sound_arg(None), sound_arg_for(cfg!(target_os = "macos"), None));
+
+    let arm_sound = Definition { architecture: Architecture::Aarch64, sound: true, ..Default::default() };
+    let x86_sound = Definition { architecture: Architecture::X86_64, sound: true, ..Default::default() };
+    assert_eq!(preflight_coreaudio(true, &arm_sound, |_| panic!("guided skips probe")), Ok(()));
+    assert_eq!(preflight_coreaudio(false, &Definition::default(), |_| panic!("sound off skips probe")), Ok(()));
+    assert_eq!(
+        preflight_coreaudio(false, &arm_sound, |tool| {
+            assert_eq!(tool, Tool::QemuAarch64);
+            Some("none\ncoreaudio\n".into())
+        }),
+        Ok(())
+    );
+    assert!(
+        preflight_coreaudio(false, &x86_sound, |tool| {
+            assert_eq!(tool, Tool::QemuX86_64);
+            Some("none\nwav\n".into())
+        })
+        .unwrap_err()
+        .contains("CoreAudio output")
+    );
+    assert_eq!(preflight_coreaudio(false, &x86_sound, |_| None), Ok(()));
+    assert!(unsupported_sound(false, false, true).unwrap().1.contains("Linux or macOS host"));
+    assert!(unsupported_sound(false, true, true).is_none());
+    assert!(unsupported_sound(true, false, true).is_none());
+    assert!(unsupported_sound(false, false, false).is_none());
 }
 
 /// The resolved path of a floppy image. Only its size is read.
@@ -1475,6 +1555,17 @@ fn floppy_image(path: &Path) -> Result<String, String> {
         return Err("Choose a raw floppy image of a standard size, from 160 KB to 2.88 MB".into());
     }
     Ok(file.to_str().ok_or("Use UTF-8 paths")?.to_owned())
+}
+
+/// The driver disc of guided Windows setup on a PC: a USB drive, which Windows and its Setup read, as
+/// its disc drives and disks can fill the IDE ports. It has no boot index, so firmware never tries it.
+fn driver_drive(cmd: &mut Command, path: &Path) -> Result<(), String> {
+    let mut disc = Command::new("");
+    optical(&mut disc, path, 4, Some((4, true)))?;
+    for arg in disc.get_args() {
+        cmd.arg(arg.to_string_lossy().trim_end_matches(",bootindex=4"));
+    }
+    Ok(())
 }
 
 /// `scsi` is the boot index of a disc on the Arm board, with the device that carries it: a drive on the
@@ -1515,7 +1606,29 @@ pub mod serial;
 pub mod suspend;
 
 pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
-    begin(plan, None)
+    begin(plan, None, None)
+}
+
+fn disposable_notice(shares: &[Share]) -> &'static str {
+    // A share the guest may write to is the one thing a disposable session still changes on this computer.
+    if shares.iter().any(|share| !share.read_only) {
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer."
+    } else {
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops."
+    }
+}
+
+/// Start a QEMU disk guest against temporary per-run overlays (`plan.image`, `plan.data`, `plan.efi`)
+/// backed read-only by `backing_image` and `backing_data`.
+pub fn start_disposable<'a>(
+    plan: Boot<'a>,
+    backing_image: &'a Path,
+    backing_data: &'a [PathBuf],
+) -> Result<LiveSession, String> {
+    let notice = disposable_notice(plan.shares);
+    let mut session = begin(plan, None, Some((backing_image, backing_data)))?;
+    session.notice = Some(notice);
+    Ok(session)
 }
 
 /// Start a suspended guest from its saved state. It gets the disc it was started with, whatever
@@ -1529,13 +1642,21 @@ pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
         disc_prompt: saved.launch.disc_prompt,
         ..plan
     };
-    begin(plan, Some(&saved))
+    begin(plan, Some(&saved), None)
 }
 
-fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, String> {
+fn begin<'a>(
+    plan: Boot<'a>,
+    saved: Option<&suspend::Saved>,
+    backing: Option<(&'a Path, &'a [PathBuf])>,
+) -> Result<LiveSession, String> {
     let (dir, cfg) = (plan.dir, plan.config);
     let mut known = vec![plan.image];
     known.extend(plan.data.iter().map(PathBuf::as_path));
+    if let Some((base, base_data)) = backing {
+        known.push(base);
+        known.extend(base_data.iter().map(PathBuf::as_path));
+    }
     known.extend(plan.optical);
     known.extend(plan.shares.iter().map(|share| Path::new(&share.path)));
     known.extend(plan.efi.iter().flat_map(|(code, vars)| [code.as_path(), vars.as_path()]));
@@ -1544,7 +1665,7 @@ fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, 
         log::note_stop(dir, &run);
     }
     let summary = format!(
-        "Start requested. {} CPUs, {} MiB, {:?} {:?}, {:?} network, {}{}.",
+        "Start requested. {} CPUs, {} MiB, {:?} {:?}, {:?} network, {}{}{}.",
         cfg.cpus,
         cfg.memory_mib,
         cfg.architecture.resolved(),
@@ -1559,13 +1680,14 @@ fn begin(plan: Boot<'_>, saved: Option<&suspend::Saved>) -> Result<LiveSession, 
             Some(setup) if setup.online => ", guided setup with NAT and no port forwards",
             Some(_) => ", guided setup",
             None => "",
-        }
+        },
+        if backing.is_some() { ", disposable overlay" } else { "" }
     );
     log::record(dir, &known, &summary);
     if saved.is_some() {
         log::record(dir, &known, "Resuming from the saved state.");
     }
-    let result = launch(plan, &known, saved);
+    let result = launch(plan, &known, saved, backing);
     if let Err(error) = &result {
         log::record(dir, &known, &format!("Start failed. {error}"));
     }
@@ -1616,6 +1738,16 @@ fn mac_qemu_disk_selects_the_saved_cpu_model_only_for_x86_64() {
     assert_eq!(args(Architecture::Aarch64, CpuModel::Baseline), ("hvf", "host".into()));
 }
 
+fn unsupported_sound(linux: bool, macos: bool, sound: bool) -> Option<(&'static str, String)> {
+    (sound && !linux && !macos).then(|| {
+        (
+            "sound",
+            "Sound for a QEMU disk guest needs a Linux or macOS host so far. Turn Sound off in Settings → Sound."
+                .into(),
+        )
+    })
+}
+
 /// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
 /// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
 /// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
@@ -1630,12 +1762,9 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
     if cfg!(target_os = "linux") {
         return refused;
     }
-    // Sound has no checked backend off Linux yet.
-    if cfg.sound {
-        refused.push((
-            "sound",
-            "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into(),
-        ));
+    // Sound has no checked backend on Windows QEMU yet.
+    if let Some(entry) = unsupported_sound(false, cfg!(target_os = "macos"), cfg.sound) {
+        refused.push(entry);
     }
     let linux_only = [
         (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
@@ -1646,6 +1775,7 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
         (cfg.remote_display.is_some() && !cfg!(target_os = "macos"), "remote_display", "The remote display"),
         // A Mac has the FIFO and the Unix socket the port writes to. QEMU for Windows has not been checked.
         (cfg.serial != Default::default() && !cfg!(target_os = "macos"), "serial", "A serial port"),
+        // QEMU's multicast socket binds the group address; XNU refuses sendto() from it with EADDRNOTAVAIL.
         (cfg.network == Network::Internal, "network", "The Internal network"),
         (cfg.network_delay_ms > 0, "network_delay_ms", "A network delay"),
     ];
@@ -1946,6 +2076,14 @@ impl LinuxOnly {
 
 /// The QEMU invocation for a plan. Building it starts nothing and writes nothing.
 fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
+    command_with_backing(plan, run, None)
+}
+
+fn command_with_backing(
+    plan: &Boot<'_>,
+    run: &Instance,
+    backing: Option<(&Path, &[PathBuf])>,
+) -> Result<Command, String> {
     let cfg = plan.config;
     let arm = cfg.architecture.resolved() == Architecture::Aarch64;
     let windows_arm = windows_arm(cfg);
@@ -2047,7 +2185,14 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         }
         Ok(file)
     };
-    let mut system = json!({"driver":"qcow2","node-name":"system","backing":null,"file":file(plan.image)?});
+    let backing_node = |base: &Path| -> Result<Value, String> {
+        Ok(json!({"driver":"qcow2","read-only":true,"backing":null,"file":file(base)?}))
+    };
+    let system_backing = match backing {
+        Some((base, _)) => backing_node(base)?,
+        None => Value::Null,
+    };
+    let mut system = json!({"driver":"qcow2","node-name":"system","backing":system_backing,"file":file(plan.image)?});
     if plan.key.is_some() {
         // The arguments only name the secret. `launch` writes the passphrase to standard input.
         cmd.args(["-object", "secret,id=disk-key,file=/dev/stdin"]);
@@ -2062,10 +2207,19 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
     if plan.data.len() > slots.len() {
         return Err("This machine has more data disks than free drive slots".into());
     }
+    if let Some((_, base_data)) = backing
+        && base_data.len() != plan.data.len()
+    {
+        return Err("Disposable data disk overlays do not match attached data disks".into());
+    }
     for (index, (image, &slot)) in plan.data.iter().zip(slots).enumerate() {
+        let data_backing = match backing {
+            Some((_, base_data)) => backing_node(&base_data[index])?,
+            None => Value::Null,
+        };
         cmd.arg("-blockdev")
             .arg(
-                json!({"driver":"qcow2","node-name":format!("data{index}"),"backing":null,"file":file(image)?})
+                json!({"driver":"qcow2","node-name":format!("data{index}"),"backing":data_backing,"file":file(image)?})
                     .to_string(),
             )
             .arg("-device")
@@ -2117,11 +2271,12 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(tpm_args(arm));
     }
     if cfg.sound && plan.setup.is_none() {
-        cmd.arg("-audiodev").arg(audiodev(std::env::var("PULSE_SERVER").ok().as_deref())).args(SOUND);
+        cmd.arg("-audiodev").arg(sound_arg(std::env::var("PULSE_SERVER").ok().as_deref())).args(SOUND);
     }
     if run.balloon {
         cmd.args(BALLOON);
     }
+    let mut uses_bridge_helper = false;
     if run.network {
         let netdev = match (plan.setup.is_some(), cfg.network) {
             (true, _) => nat(&[], false)?,
@@ -2131,6 +2286,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
             (false, Network::Bridged) => bridged(cfg)?,
             (false, Network::Disconnected) => return Err("A disconnected guest has no network adapter".into()),
         };
+        uses_bridge_helper = netdev.starts_with("bridge,");
         let (model, _) = network_card(cfg);
         cmd.args(["-netdev", &netdev, "-device"])
             .arg(format!("{model},id=nic0,netdev=nat0,mac={}", super::live::mac(run.id)));
@@ -2139,6 +2295,13 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         }
     } else {
         cmd.args(["-nic", "none"]);
+    }
+    // `-sandbox on` sets PR_SET_NO_NEW_PRIVS, which prevents QEMU from running setuid
+    // `qemu-bridge-helper`; skip seccomp only for bridge-helper networking (TAP keeps it).
+    if !uses_bridge_helper
+        && let Some(sandbox) = crate::sandbox::args(cmd.get_program(), true, plan.devices.gpu.is_some())
+    {
+        cmd.args(sandbox);
     }
     if plan.setup.is_none() {
         cmd.args(serial::args(serial_port(plan)));
@@ -2159,16 +2322,20 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
             optical(&mut cmd, seed, 3, arm.then_some((3, windows_arm)))?;
         }
         if let Some(drivers) = setup.drivers {
-            if !windows_arm {
-                return Err("A driver disc is attached only for Windows on an Arm64 machine.".into());
+            if arm && !windows_arm {
+                return Err("A driver disc is attached only for Windows.".into());
             }
-            optical(&mut cmd, drivers, 4, Some((4, true)))?;
-            // Windows reports the end of setup here once the disc's VirtIO serial driver is in it.
-            if !cmd.get_args().any(|arg| arg == "virtio-serial-pci") {
-                cmd.args(["-device", "virtio-serial-pci"]);
+            if arm {
+                optical(&mut cmd, drivers, 4, Some((4, true)))?;
+                // Windows reports the end of setup here once the disc's VirtIO serial driver is in it.
+                if !cmd.get_args().any(|arg| arg == "virtio-serial-pci") {
+                    cmd.args(["-device", "virtio-serial-pci"]);
+                }
+                cmd.args(["-chardev", &format!("file,id=installport,path={INSTALL_PORT_LOG}")]);
+                cmd.args(["-device", &format!("virtserialport,chardev=installport,name={INSTALL_PORT}")]);
+            } else {
+                driver_drive(&mut cmd, drivers)?;
             }
-            cmd.args(["-chardev", &format!("file,id=installport,path={INSTALL_PORT_LOG}")]);
-            cmd.args(["-device", &format!("virtserialport,chardev=installport,name={INSTALL_PORT}")]);
         }
         cmd.args(["-serial", "file:install.log"]);
         if let (Some(kernel), Some(initrd)) = (setup.kernel, setup.initrd) {
@@ -2187,7 +2354,28 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
 /// The arguments `start` would pass for the saved definition, without installer media or
 /// passthrough devices. The session token in `-name` is new on every start, so it is a placeholder.
 pub fn preview(plan: &Boot<'_>) -> Result<Vec<String>, String> {
-    let run = Instance {
+    let run = unstarted(plan);
+    let cmd = command(plan, &run)?;
+    let token = run.name();
+    Ok(std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|arg| arg.to_string_lossy().replace(&token, "BoxCraft-SESSION"))
+        .collect())
+}
+
+/// Whether `start` would refuse this plan of a saved machine before it runs QEMU. Nothing is created or started.
+pub fn check(plan: &Boot<'_>) -> Result<(), String> {
+    preflight(plan.config, false)?;
+    let run = unstarted(plan);
+    if !cfg!(target_os = "linux") {
+        unavailable_here(plan, &run)?;
+    }
+    command(plan, &run).map(drop)
+}
+
+/// The session `plan` would start, without a token of its own.
+fn unstarted(plan: &Boot<'_>) -> Instance {
+    Instance {
         dir: plan.dir.into(),
         token: MachineId::nil(),
         id: plan.id,
@@ -2197,18 +2385,53 @@ pub fn preview(plan: &Boot<'_>) -> Result<Vec<String>, String> {
         network: wants_network(plan.config, None),
         clipboard: plan.config.clipboard,
         live: false,
+        disposable: false,
         emulated: false,
         balloon: plan.config.balloon,
-    };
-    let cmd = command(plan, &run)?;
-    let token = run.name();
-    Ok(std::iter::once(cmd.get_program())
-        .chain(cmd.get_args())
-        .map(|arg| arg.to_string_lossy().replace(&token, "BoxCraft-SESSION"))
-        .collect())
+    }
 }
 
-fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Result<LiveSession, String> {
+#[cfg(target_os = "linux")]
+fn managed_fs_policy(plan: &Boot<'_>, run: &Instance, cmd: &Command) -> Option<crate::sandbox::FsPolicy> {
+    let cfg = plan.config;
+    let uses_bridge_helper = cmd.get_args().any(|arg| arg.to_str().is_some_and(|text| text.starts_with("bridge,")));
+    let tap_bridged = run.network && plan.setup.is_none() && cfg.network == Network::Bridged && !uses_bridge_helper;
+    if !crate::sandbox::managed_fs_eligible(
+        uses_bridge_helper,
+        run.floppy,
+        !plan.devices.is_empty(),
+        cfg.sound && plan.setup.is_none(),
+        cfg.display.is_3d(),
+    ) {
+        return None;
+    }
+    let mut setup_files: Vec<&Path> = Vec::new();
+    if let Some(setup) = &plan.setup {
+        setup_files.extend(setup.seed);
+        setup_files.extend(setup.drivers);
+        setup_files.extend(setup.kernel);
+        setup_files.extend(setup.initrd);
+    }
+    let data_paths: Vec<&Path> = plan.data.iter().map(PathBuf::as_path).collect();
+    Some(crate::sandbox::FsPolicy::for_managed(
+        Path::new(cmd.get_program()),
+        plan.dir,
+        plan.image,
+        &data_paths,
+        plan.efi.map(|(code, vars)| (code.as_path(), vars.as_path())),
+        plan.optical,
+        if plan.setup.is_none() { plan.shares } else { &[] },
+        &setup_files,
+        tap_bridged,
+    ))
+}
+
+fn launch(
+    plan: Boot<'_>,
+    known: &[&Path],
+    saved: Option<&suspend::Saved>,
+    backing: Option<(&Path, &[PathBuf])>,
+) -> Result<LiveSession, String> {
     let cfg = plan.config;
     preflight(cfg, plan.setup.is_some())?;
     if Instance::load(plan.dir, plan.id).is_ok_and(|run| run.running()) {
@@ -2224,6 +2447,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         network: wants_network(cfg, plan.setup.as_ref()),
         clipboard: if plan.setup.is_some() { Clipboard::default() } else { cfg.clipboard },
         live: false,
+        disposable: backing.is_some(),
         // An x86 disk guest on an Apple silicon Mac. Saved with the session, so a client that reconnects says so too.
         emulated: crate::emulates(cfg),
         balloon: cfg.balloon && plan.setup.is_none(),
@@ -2231,7 +2455,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
     if !cfg!(target_os = "linux") {
         unavailable_here(&plan, &run)?;
     }
-    let mut cmd = command(&plan, &run)?;
+    let mut cmd = command_with_backing(&plan, &run, backing)?;
     let record = suspend::Launch::new(&plan, &run, &cmd);
     if let Some(saved) = saved {
         saved.fits(&record, &suspend::written(plan.image, plan.data, plan.efi))?;
@@ -2241,10 +2465,17 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         checked_path(plan.dir, INSTALL_LOG, false).map_err(text)?;
         checked_path(plan.dir, INSTALL_PORT_LOG, false).map_err(text)?;
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    crate::vnc_probe::require(cmd.get_program())?;
+    #[cfg(target_os = "linux")]
+    let mut cmd = match managed_fs_policy(&plan, &run, &cmd) {
+        Some(policy) => crate::sandbox::wrap_command(cmd, &policy, Some(plan.dir))?,
+        None => cmd,
+    };
     let _guard = register(&run)?;
     let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
-        start_tpm(plan.dir)?;
+        start_tpm_in(plan.dir, if run.disposable { DISPOSABLE_TPM_STATE } else { TPM_STATE })?;
     }
     #[cfg(windows)]
     let output = owned(&mut cmd, &run);
@@ -2372,6 +2603,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             Definition { remote_display: Some(RemoteDisplay { port: 5901, address: None }), ..x86() },
         ),
         (LinuxOnly::Serial, Definition { serial: Serial::Log, ..x86() }),
+        (LinuxOnly::Sound, Definition { sound: true, ..x86() }),
         (LinuxOnly::InternalNetwork, Definition { network: Network::Internal, ..x86() }),
         (LinuxOnly::NetworkDelay, Definition { network_delay_ms: 20, ..x86() }),
     ];
@@ -2403,6 +2635,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             network: wants_network(config, None),
             clipboard: config.clipboard,
             live: false,
+            disposable: false,
             emulated: false,
             balloon: config.balloon,
         };
@@ -2536,6 +2769,7 @@ const VDAGENT: [&str; 4] = [
 
 /// The folder in a machine directory where swtpm keeps the TPM's keys and counters.
 pub const TPM_STATE: &str = "tpm";
+const DISPOSABLE_TPM_STATE: &str = "disposable-tpm";
 const TPM_SOCKET: &str = "tpm.sock";
 // QEMU hands swtpm the data channel over this control socket, so nothing else listens.
 /// The PC has the TPM on its ISA bus. The Arm board has none, so its TPM is a platform device. That
@@ -2554,15 +2788,20 @@ fn wants_tpm(plan: &Boot<'_>) -> bool {
 }
 
 #[cfg(windows)]
-fn start_tpm(_: &Path) -> Result<(), String> {
+fn start_tpm_in(_: &Path, _: &str) -> Result<(), String> {
     crate::tpm_available()
+}
+
+#[cfg(all(unix, test))]
+fn start_tpm(dir: &Path) -> Result<(), String> {
+    start_tpm_in(dir, TPM_STATE)
 }
 
 /// Run swtpm in the machine folder on a private control socket. It creates its state on first
 /// use, locks it, and exits when QEMU closes the socket. The caller holds the startup lease.
 #[cfg(unix)]
-fn start_tpm(dir: &Path) -> Result<(), String> {
-    let state = dir.join(TPM_STATE);
+fn start_tpm_in(dir: &Path, state_dir: &str) -> Result<(), String> {
+    let state = dir.join(state_dir);
     match fs::DirBuilder::new().mode(0o700).create(&state) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(text(e)),
         _ => {}
@@ -2575,7 +2814,7 @@ fn start_tpm(dir: &Path) -> Result<(), String> {
     let output = tools::command(Tool::Swtpm)
         .current_dir(dir)
         .args(["socket", "--tpm2", "--daemon", "--tpmstate"])
-        .arg(format!("dir={TPM_STATE},mode=0600"))
+        .arg(format!("dir={state_dir},mode=0600"))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={TPM_SOCKET},mode=0600,terminate"))
         .stdin(Stdio::null())
@@ -2710,7 +2949,13 @@ fn session_args(cmd: &mut Command, run: &Instance) {
 /// Run a disposable guest as a child of this process, with no window and no console attached here.
 /// It ends with the caller's terminal session, unlike a detached disk guest. `cmd` holds the
 /// machine and media; `dir` is a private folder for this machine's live session.
-pub(crate) fn headless(mut cmd: Command, dir: &Path, id: MachineId, emulated: bool) -> Result<LiveSession, String> {
+pub(crate) fn headless(
+    mut cmd: Command,
+    dir: &Path,
+    id: MachineId,
+    emulated: bool,
+    fs_policy: Option<&crate::sandbox::FsPolicy>,
+) -> Result<LiveSession, String> {
     if Instance::load(dir, id).is_ok_and(|run| run.running()) {
         return Err("This machine already has a live session. Reconnect to its console or power it off.".into());
     }
@@ -2724,10 +2969,18 @@ pub(crate) fn headless(mut cmd: Command, dir: &Path, id: MachineId, emulated: bo
         network: false,
         clipboard: Default::default(),
         live: true,
+        disposable: false,
         emulated,
         balloon: false,
     };
     session_args(&mut cmd, &run);
+    #[cfg(target_os = "linux")]
+    if let Some(policy) = fs_policy {
+        cmd = crate::sandbox::wrap_command(cmd, policy, Some(dir))?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = fs_policy;
     let _guard = register(&run)?;
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, crate::windows::CREATE_NO_WINDOW);
@@ -3053,6 +3306,36 @@ fn live_snapshot_list_reads_only_the_system_disk_and_marks_saved_memory() {
     assert!(snapshot_list(&json!([{"node-name":"system","image":{"snapshots":[{"name":"Odd"}]}}])).is_err());
 }
 
+// schedstat's first field is CPU execution time in nanoseconds. Read only threads of this
+// QEMU process, listed by its checked command channel, and never invent a zero if one disappears.
+#[cfg(target_os = "linux")]
+fn linux_vcpu_time(proc: &Path, pid: u32, cpus: &Value) -> Option<u64> {
+    let tasks = proc.join(pid.to_string()).join("task");
+    let cpus = cpus.as_array().filter(|cpus| !cpus.is_empty())?;
+    let mut seen = std::collections::BTreeSet::new();
+    cpus.iter().try_fold(0u64, |total, cpu| {
+        let thread = cpu["thread-id"].as_u64().filter(|&id| id != 0 && seen.insert(id))?;
+        let data = fs::read_to_string(tasks.join(thread.to_string()).join("schedstat")).ok()?;
+        total.checked_add(data.split_whitespace().next()?.parse().ok()?)
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn vcpu_time_counts_only_complete_distinct_guest_threads() {
+    let proc = tempfile::tempdir().unwrap();
+    for (tid, ns) in [(7, 250), (8, 350), (9, 888)] {
+        let task = proc.path().join(format!("4/task/{tid}"));
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("schedstat"), format!("{ns} 20 1\n")).unwrap();
+    }
+    let cpu = |tid| json!({"thread-id": tid});
+    let time = |first, second| linux_vcpu_time(proc.path(), 4, &json!([cpu(first), cpu(second)]));
+    assert_eq!(time(7, 8), Some(600));
+    assert_eq!(time(7, 7), None);
+    assert_eq!(time(7, 10), None);
+}
+
 fn sample(
     nat: bool,
     status: &Value,
@@ -3071,6 +3354,8 @@ fn sample(
     Ok(crate::Activity {
         state: status["status"].as_str().ok_or(invalid)?.to_owned(),
         cpus: cpus.as_array().ok_or(invalid)?.len(),
+        vcpu_time_ns: None,
+        vcpu_session: None,
         memory_bytes: memory["base-memory"].as_u64().ok_or(invalid)?,
         balloon_bytes: balloon.map(|(size, _)| size["actual"].as_u64().ok_or(invalid)).transpose()?,
         // QEMU reports all ones until the guest's driver sends its first statistics.
@@ -3155,14 +3440,14 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
     let run: Instance =
         serde_json::from_value(json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":true,"optical":true}))
             .unwrap();
-    let args = |kernel: Option<&Path>, restarts: bool| {
+    let with = |kernel: Option<&Path>, restarts: bool, drivers: Option<&Path>| {
         let setup = Setup {
             kernel,
             initrd: kernel,
             restarts,
             append: "quiet ---",
             seed: Some(&seed),
-            drivers: None,
+            drivers,
             online: false,
             tpm: false,
         };
@@ -3186,6 +3471,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
         let cmd = command(&plan, &run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
+    let args = |kernel, restarts| with(kernel, restarts, None);
     let has = |args: &[String], part: &str| args.iter().any(|arg| arg.contains(part));
     let disc = args(None, true);
     assert!(!has(&disc, "-kernel") && !has(&disc, "-initrd") && !has(&disc, "-no-reboot") && !has(&disc, "quiet"));
@@ -3200,6 +3486,14 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
     assert!(has(&direct, "-kernel") && has(&direct, "-no-reboot") && has(&direct, "file:install.log"));
     // The marker file is the only serial port of an install, whatever the machine's own setting.
     assert!(!has(&disc, "serial0") && !has(&direct, "serial0"));
+    // Windows' driver disc is one more drive, on USB, and nothing the firmware would start.
+    let drivers = file("drivers.iso");
+    let windows = with(None, true, Some(&drivers));
+    assert!(windows.iter().any(|arg| arg == "usb-storage,drive=optical4,bus=pointer.0,removable=on"), "{windows:?}");
+    assert!(has(&windows, "qemu-xhci,id=pointer") && has(&windows, "drivers.iso") && !has(&windows, "index=4"));
+    assert!(!has(&windows, "boxcraft.install") && !has(&disc, "optical4"));
+    // Without a boot index of its own the order stays: the installer once, then the disk.
+    assert!(has(&windows, "order=c,once=d"));
 }
 
 #[test]
@@ -3471,6 +3765,71 @@ fn virtio_and_nvme_disks_and_the_random_number_generator_keep_their_pci_slots() 
 // The definitions here take this computer's architecture and check the PC's devices.
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn disposable_command_wires_read_only_backing_nodes_and_notice() {
+    assert!(!disposable_notice(&[]).contains("Shared folders"));
+    assert!(
+        !disposable_notice(&[Share { tag: "docs".into(), path: "/tmp".into(), read_only: true }])
+            .contains("Shared folders")
+    );
+    assert!(
+        disposable_notice(&[Share { tag: "docs".into(), path: "/tmp".into(), read_only: false }])
+            .contains("Shared folders")
+    );
+
+    let cfg = Definition { name: "Disp".into(), architecture: Architecture::X86_64, ..Default::default() };
+    let dir = Path::new("/tmp/vm");
+    let overlay_sys = Path::new("/tmp/vm/disposable-system.qcow2");
+    let base_sys = Path::new("/tmp/vm/disk.qcow2");
+    let overlay_data = [PathBuf::from("/tmp/vm/disposable-data-0.qcow2")];
+    let base_data = [PathBuf::from("/tmp/vm/data-0.qcow2")];
+    let devices = Passthrough::default();
+    let run = Instance {
+        dir: dir.into(),
+        token: MachineId::nil(),
+        id: MachineId::nil(),
+        guided: false,
+        optical: false,
+        floppy: false,
+        network: false,
+        clipboard: Default::default(),
+        live: false,
+        disposable: true,
+        emulated: false,
+        balloon: false,
+    };
+    let plan = Boot {
+        id: MachineId::new_v4(),
+        config: &cfg,
+        dir,
+        image: overlay_sys,
+        key: None,
+        data: &overlay_data,
+        forwards: &[],
+        shares: &[],
+        efi: None,
+        devices: &devices,
+        optical: None,
+        installer: false,
+        disc_prompt: false,
+        floppy: None,
+        setup: None,
+    };
+    let cmd = command_with_backing(&plan, &run, Some((base_sys, &base_data))).unwrap();
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let blockdevs: Vec<&String> = args.windows(2).filter(|pair| pair[0] == "-blockdev").map(|pair| &pair[1]).collect();
+    assert!(blockdevs.iter().any(|b| b.contains("\"node-name\":\"system\"")
+        && b.contains("\"read-only\":true")
+        && b.contains("disk.qcow2")));
+    assert!(blockdevs.iter().any(|b| b.contains("\"node-name\":\"data0\"")
+        && b.contains("\"read-only\":true")
+        && b.contains("data-0.qcow2")));
+
+    let err = command_with_backing(&plan, &run, Some((base_sys, &[]))).unwrap_err();
+    assert!(err.contains("do not match"), "{err}");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards_ports() {
     let devices = Passthrough::default();
     let forwards = [Forward { protocol: boxcraft_model::Transport::Tcp, host_port: 2222, guest_port: 22 }];
@@ -3507,6 +3866,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             network,
             clipboard: Default::default(),
             live: false,
+            disposable: false,
             emulated: false,
             balloon: setup.is_none(),
         };
@@ -3545,9 +3905,9 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
     // A host-local clock is asked for by name.
     assert!(has(&disk, "-rtc", "base=localtime"));
     // A disk boot with sound plays through an output-only codec and opens no capture stream. An install has no card.
+    let expected_sound = sound_arg(None);
     assert!(
-        disk.iter().any(|arg| arg.starts_with("pa,id=sound,in.voices=0"))
-            && has(&disk, "-device", "hda-output,audiodev=sound")
+        disk.iter().any(|arg| arg.starts_with(&expected_sound)) && has(&disk, "-device", "hda-output,audiodev=sound")
     );
     assert!(!disk.iter().any(|arg| arg.contains("hda-duplex") || arg.contains("hda-micro")));
     assert!(!argv(Network::Nat, Some(true)).iter().any(|arg| arg.contains("audiodev") || arg.contains("hda")));
@@ -3841,7 +4201,11 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
             "The memory balloon for a QEMU disk guest",
             cfg!(not(target_os = "linux")),
         ),
-        (Definition { sound: true, ..config.clone() }, "Sound for a QEMU disk guest", cfg!(not(target_os = "linux"))),
+        (
+            Definition { sound: true, ..config.clone() },
+            "Sound for a QEMU disk guest",
+            cfg!(not(any(target_os = "linux", target_os = "macos"))),
+        ),
         (
             Definition { serial: boxcraft_model::Serial::Log, ..config.clone() },
             "A serial port for a QEMU disk guest",
@@ -3924,4 +4288,77 @@ fn a_windows_guest_is_named_by_its_version_not_its_registry_name() {
     let linux = json!({"pretty-name":"Windows 10 lookalike","version-id":"11","id":"fedora"});
     assert_eq!(os_name(&linux, clean), "Windows 10 lookalike");
     assert_eq!(os_name(&json!({"name":"Alpine Linux","version":"3.25"}), clean), "Alpine Linux 3.25");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_fs_policy_covers_setup_shares_tap_and_opts_out_incompatible_modes() {
+    let dir = Path::new("/tmp/vm-dir");
+    let image = dir.join("disk.qcow2");
+    let extra = [PathBuf::from("/tmp/extra-data.qcow2")];
+    let efi = (PathBuf::from("/usr/share/OVMF/OVMF_CODE.fd"), dir.join("vars.fd"));
+    let shares = [
+        Share { tag: "ro".into(), path: "/srv/ro".into(), read_only: true },
+        Share { tag: "rw".into(), path: "/srv/rw".into(), read_only: false },
+    ];
+    let cfg = Definition { network: Network::Bridged, ..Default::default() };
+    let run = Instance {
+        dir: dir.to_path_buf(),
+        token: MachineId::nil(),
+        id: MachineId::nil(),
+        guided: false,
+        optical: true,
+        floppy: false,
+        network: true,
+        clipboard: Default::default(),
+        live: false,
+        disposable: false,
+        emulated: false,
+        balloon: false,
+    };
+    let plan = Boot {
+        id: MachineId::nil(),
+        config: &cfg,
+        dir,
+        image: &image,
+        data: &extra,
+        efi: Some(&efi),
+        optical: Some(Path::new("/srv/boot.iso")),
+        floppy: None,
+        installer: false,
+        disc_prompt: false,
+        forwards: &[],
+        shares: &shares,
+        devices: &Passthrough::default(),
+        setup: None,
+        key: None,
+    };
+    let mut tap_cmd = Command::new("/usr/bin/qemu-system-x86_64");
+    tap_cmd.args(["-netdev", "tap,id=nat0,ifname=tap0"]);
+    let tap_policy = managed_fs_policy(&plan, &run, &tap_cmd).unwrap();
+    assert!(tap_policy.devices.contains(&PathBuf::from("/dev/net/tun")));
+    assert!(tap_policy.read_only.contains(&PathBuf::from("/srv/ro")));
+    assert!(tap_policy.read_write.contains(&PathBuf::from("/srv/rw")));
+    assert!(tap_policy.read_write.contains(&PathBuf::from("/tmp/extra-data.qcow2")));
+
+    let mut helper_cmd = Command::new("/usr/bin/qemu-system-x86_64");
+    helper_cmd.args(["-netdev", "bridge,id=nat0,br=br0"]);
+    assert!(managed_fs_policy(&plan, &run, &helper_cmd).is_none());
+
+    let setup = Setup {
+        seed: Some(Path::new("/dev/shm/seed.iso")),
+        drivers: Some(Path::new("/var/tmp/drivers.iso")),
+        kernel: Some(Path::new("/var/tmp/vmlinuz")),
+        initrd: Some(Path::new("/var/tmp/initrd")),
+        append: "console=ttyS0",
+        online: false,
+        restarts: false,
+        tpm: false,
+    };
+    let mut setup_plan = plan;
+    setup_plan.setup = Some(setup);
+    let setup_policy = managed_fs_policy(&setup_plan, &run, &tap_cmd).unwrap();
+    assert!(setup_policy.read_only.contains(&PathBuf::from("/dev/shm/seed.iso")));
+    assert!(setup_policy.read_only.contains(&PathBuf::from("/var/tmp/vmlinuz")));
+    assert!(!setup_policy.read_only.contains(&PathBuf::from("/srv/ro")));
 }

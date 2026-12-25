@@ -48,6 +48,17 @@ fn with_id(name: &str, prefix: &str, suffix: &str) -> bool {
         .is_some()
 }
 
+/// A staging file `craft_atomic::atomic_write` creates beside `snapshots.json`:
+/// `.snapshots.json.<pid>-<n>.craft_tmp`, where `<pid>` and `<n>` are canonical decimal integers.
+pub(super) fn is_snapshots_craft_tmp(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    let Some(tail) = name.strip_prefix(".snapshots.json.").and_then(|rest| rest.strip_suffix(".craft_tmp")) else {
+        return false;
+    };
+    let Some((pid, n)) = tail.split_once('-') else { return false };
+    digits(pid) && digits(n) && pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok()
+}
+
 /// Whether BoxCraft puts an entry of this name and kind in a machine folder whose disk `engine` runs.
 /// `efi` is a QEMU disk with UEFI firmware, whose variables live beside it.
 pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
@@ -86,23 +97,43 @@ pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
                             | "snapshot-tx.json"
                             | "restored-meta.json"
                             | "tx-system.qcow2"
+                            | "tx-stage-system.qcow2"
                             | "tx-save-meta.json"
+                            | "tx-save-meta.tmp"
+                            | "tx-restored-meta.tmp"
+                            | "tx-journal.tmp"
+                            | "tx-copy.tmp"
+                            | "tx-spec.json.tmp"
+                            | "tx-encrypt.qcow2"
+                            | "tx-alloc-data.qcow2"
+                            | "disposable-system.qcow2"
+                            | "disposable-data-0.qcow2"
+                            | "disposable-data-1.qcow2"
+                            | "disposable-data-2.qcow2"
                     ) || with_id(name, "data-", ".qcow2")
                         || with_id(name, "tx-data-", ".qcow2")
+                        || with_id(name, "tx-stage-data-", ".qcow2")
+                        || is_snapshots_craft_tmp(name)
                         || efi
                             && matches!(
                                 name,
                                 "vars.fd"
+                                    | "disposable-vars.fd"
                                     | "vars.fd.restoring"
                                     | "restore.json"
                                     | "tx-vars.fd"
                                     | "tx-save-vars.fd"
+                                    | "tx-vars-stage.fd"
+                                    | "tx-vars-aside.fd"
                                     | "vars.fd.before-secure-boot"
                                     | "vars.fd.without-keys"
                                     | "vars.fd.with-keys"
                             )
                 }
-                Folder => matches!(name, "tpm" | "captures" | "snapshot-meta") || efi && name == "snapshot-vars",
+                Folder => {
+                    matches!(name, "tpm" | "disposable-tpm" | "disposable-staging" | "captures" | "snapshot-meta")
+                        || efi && name == "snapshot-vars"
+                }
                 Socket => {
                     matches!(name, "display" | "display2" | "monitor" | "commands" | "agent" | "tpm.sock" | "serial")
                 }
@@ -294,9 +325,20 @@ mod tests {
             (Engine::Qemu, "disk.qcow2", Kind::File),
             (Engine::Qemu, &*format!("data-{id}.qcow2"), Kind::File),
             (Engine::Qemu, &*format!("tx-data-{id}.qcow2"), Kind::File),
+            (Engine::Qemu, &*format!("tx-stage-data-{id}.qcow2"), Kind::File),
             (Engine::Qemu, "snapshot-tx.json", Kind::File),
             (Engine::Qemu, "restored-meta.json", Kind::File),
             (Engine::Qemu, "tx-system.qcow2", Kind::File),
+            (Engine::Qemu, "tx-stage-system.qcow2", Kind::File),
+            (Engine::Qemu, "tx-save-meta.json", Kind::File),
+            (Engine::Qemu, "tx-save-meta.tmp", Kind::File),
+            (Engine::Qemu, "tx-restored-meta.tmp", Kind::File),
+            (Engine::Qemu, "tx-journal.tmp", Kind::File),
+            (Engine::Qemu, "tx-copy.tmp", Kind::File),
+            (Engine::Qemu, "tx-spec.json.tmp", Kind::File),
+            (Engine::Qemu, "tx-encrypt.qcow2", Kind::File),
+            (Engine::Qemu, "tx-alloc-data.qcow2", Kind::File),
+            (Engine::Qemu, ".snapshots.json.12345-0.craft_tmp", Kind::File),
             (Engine::Qemu, "snapshot-meta", Kind::Folder),
             (Engine::Qemu, "tpm", Kind::Folder),
             (Engine::Qemu, "monitor", Kind::Socket),
@@ -312,10 +354,19 @@ mod tests {
         }
         let foreign = [
             (Engine::Qemu, "notes.txt", Kind::File),
+            (Engine::Qemu, "snapshot-unfinished", Kind::File),
+            (Engine::Qemu, "snapshot-6bWjYF", Kind::File),
+            (Engine::Qemu, "meta-abcdef", Kind::File),
+            (Engine::Qemu, "tx-journal-abcdef", Kind::File),
+            (Engine::Qemu, ".notes.12345-0.craft_tmp", Kind::File),
+            (Engine::Qemu, ".snapshots.json.01-0.craft_tmp", Kind::File),
+            (Engine::Qemu, ".snapshots.json.abc-0.craft_tmp", Kind::File),
             (Engine::Qemu, "disk.raw", Kind::File),
             (Engine::Qemu, "disk.qcow2", Kind::Folder),
             (Engine::Qemu, "monitor", Kind::File),
             (Engine::Qemu, "vars.fd", Kind::File),
+            (Engine::Qemu, "tx-vars-stage.fd", Kind::File),
+            (Engine::Qemu, "tx-vars-aside.fd", Kind::File),
             (Engine::Qemu, "qemu.pid", Kind::File),
             (Engine::Qemu, "data-1.qcow2", Kind::File),
             (Engine::Apple, "disk.qcow2", Kind::File),
@@ -329,5 +380,7 @@ mod tests {
             assert!(!ours(engine, name, kind, false), "{engine:?} {name}");
         }
         assert!(ours(Engine::Qemu, "vars.fd", Kind::File, true), "a UEFI disk keeps its variables");
+        assert!(ours(Engine::Qemu, "tx-vars-stage.fd", Kind::File, true));
+        assert!(ours(Engine::Qemu, "tx-vars-aside.fd", Kind::File, true));
     }
 }

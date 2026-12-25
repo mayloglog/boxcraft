@@ -72,15 +72,21 @@ pub enum Runner {
 impl Runner {
     /// The runner of a machine by its definition alone: what a new disk for it would get here.
     pub fn of(config: &boxcraft_model::Definition) -> Self {
-        if cfg!(target_os = "linux") {
-            return Self::Linux;
-        }
         #[cfg(qemu_host)]
-        if boxcraft_host::qemu_disk(config).is_ok() {
-            return Self::Qemu;
+        let qemu_ok = || boxcraft_host::qemu_disk(config).is_ok();
+        #[cfg(not(qemu_host))]
+        let qemu_ok = || false;
+        Self::select(cfg!(target_os = "linux"), config, qemu_ok)
+    }
+
+    fn select(is_linux: bool, config: &boxcraft_model::Definition, qemu_ok: impl FnOnce() -> bool) -> Self {
+        if is_linux {
+            Self::Linux
+        } else if !crate::is_macos(config) && qemu_ok() {
+            Self::Qemu
+        } else {
+            Self::Native
         }
-        let _ = config;
-        Self::Native
     }
 }
 
@@ -167,12 +173,16 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         "config.processor.model" => !model,
         "config.processor.nested" => !nested,
         "config.processor.sockets" => !sockets,
-        // The desktop starts marked machines, and checks free memory before a start, on Linux only.
-        "config.autostart" | "config.overcommit" => true,
+        // The desktop starts marked machines on Linux only.
+        "config.autostart" => true,
         "data_disks" => machine.data_disks.is_empty(),
         _ => false,
     };
     if unused { Here::Unused } else { Here::Used }
+}
+
+fn native_sound_used(is_apple_silicon: bool, config: &boxcraft_model::Definition) -> bool {
+    is_apple_silicon && crate::is_macos(config)
 }
 
 fn reads(machine: &Machine, runner: Runner, key: &str, linux_only: bool) -> Here {
@@ -180,7 +190,13 @@ fn reads(machine: &Machine, runner: Runner, key: &str, linux_only: bool) -> Here
     if runner != Runner::Native {
         return qemu_reads(machine, runner == Runner::Linux, key);
     }
-    let _ = machine;
+    // A macOS guest on Apple Virtualization attaches a playback-only VirtIO sound device when sound is on.
+    if key == "config.sound"
+        && runner == Runner::Native
+        && native_sound_used(cfg!(all(target_os = "macos", target_arch = "aarch64")), &machine.config)
+    {
+        return Here::Used;
+    }
     // Hyper-V has no clipboard channel here, so a clipboard choice saved on
     // another computer does nothing. Apple's framework reads the directions.
     if key.starts_with("config.clipboard") && runner == Runner::Native && !cfg!(target_os = "macos") {
@@ -488,7 +504,7 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             allowed(c.overcommit),
             "Whether the machine may start when this computer has less free memory than the guest is given.",
             System,
-            true,
+            false,
         ),
         row(
             "config.tpm",
@@ -799,23 +815,46 @@ mod tests {
             assert!(matches!(disk(&old), Here::Instead(_)));
             assert!(matches!(here(&arm, runner, "config.network_card"), Here::Instead(_)));
             assert_eq!(here(&pc, runner, "config.network_card"), Here::Used);
-            for key in ["config.guest_agent", "config.clock", "config.display", "forwards", "config.name"] {
+            for key in
+                ["config.guest_agent", "config.clock", "config.display", "config.overcommit", "forwards", "config.name"]
+            {
                 assert_eq!(here(&arm, runner, key), Here::Used, "{key}");
             }
         }
         // Another engine reads none of QEMU's settings, and the board's devices are not claimed for it.
+        let mac_guest = machine(json!({"guest": "macOS 27", "sound": true}));
+        assert_eq!(
+            Runner::of(&mac_guest.config),
+            if cfg!(target_os = "linux") { Runner::Linux } else { Runner::Native }
+        );
+        assert_eq!(Runner::select(false, &mac_guest.config, || true), Runner::Native);
+        assert_eq!(Runner::select(false, &pc.config, || true), Runner::Qemu);
+        assert_eq!(Runner::select(false, &pc.config, || false), Runner::Native);
+        assert!(native_sound_used(true, &mac_guest.config));
+        assert!(!native_sound_used(true, &arm.config));
+        assert!(!native_sound_used(false, &mac_guest.config));
+        let native_mac_sound =
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) { Here::Used } else { Here::Unused };
+        assert_eq!(here(&mac_guest, Runner::Native, "config.sound"), native_mac_sound);
+        assert_eq!(here(&arm, Runner::Native, "config.sound"), Here::Unused);
         for key in ["config.guest_agent", "config.disk_controller", "config.network_card", "config.balloon"] {
             assert_eq!(here(&arm, Runner::Native, key), Here::Unused, "{key}");
         }
         assert_eq!(here(&arm, Runner::Native, "config.name"), Here::Used);
+        assert_eq!(here(&arm, Runner::Native, "config.overcommit"), Here::Used);
+        // Host-only is read by QEMU on every host where QEMU runs disks.
+        assert_eq!(here(&machine(json!({"network": "host-only"})), Runner::Qemu, "config.network"), Here::Used);
         // What only Linux gives a QEMU guest so far: unused while off, and in the way of a start while on.
         let balloon = machine(json!({"architecture": "x86_64", "balloon": true}));
         assert_eq!(here(&balloon, Runner::Linux, "config.balloon"), Here::Used);
+        let shared = machine(json!({"clipboard": {"to_guest": true, "to_host": false}, "sound": true}));
+        let sound_on_qemu =
+            if cfg!(any(target_os = "linux", target_os = "macos")) { Here::Used } else { Here::Refused };
+        assert_eq!(here(&shared, Runner::Qemu, "config.sound"), sound_on_qemu);
         if cfg!(not(target_os = "linux")) {
             assert_eq!(here(&balloon, Runner::Qemu, "config.balloon"), Here::Refused);
             assert_eq!(here(&pc, Runner::Qemu, "config.balloon"), Here::Unused);
             // The clipboard members belong to the one feature, which a Mac's QEMU also gives.
-            let shared = machine(json!({"clipboard": {"to_guest": true, "to_host": false}}));
             let clipboard = if cfg!(target_os = "macos") { Here::Used } else { Here::Refused };
             assert_eq!(here(&shared, Runner::Qemu, "config.clipboard.to_host"), clipboard);
             // NAT is read. Only the Internal network is missing.

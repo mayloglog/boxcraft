@@ -26,7 +26,11 @@ impl MacosPlan {
         let image = &self.image;
         let source = match (&self.ipsw, self.size) {
             (Some(file), _) => file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            (None, Some(bytes)) => boxcraft_i18n::tf!("Apple's latest for this Mac · {} download", "此 Mac 的最新版本 · {} 下载", gigabytes(bytes)),
+            (None, Some(bytes)) => boxcraft_i18n::tf!(
+                "Apple's latest for this Mac · {} download",
+                "此 Mac 的最新版本 · {} 下载",
+                gigabytes(bytes)
+            ),
             (None, None) => boxcraft_i18n::tr("Apple's latest for this Mac").into(),
         };
         let needs = if image.supported {
@@ -141,9 +145,10 @@ impl Review {
                     return Err(boxcraft_i18n::tr("Passwords do not match. Enter the same password twice.").into());
                 }
                 if !answers.license {
-                    return Err(
-                        boxcraft_i18n::tr("Accept Apple's licence above, or choose Setup Assistant to read it in the console.").into()
-                    );
+                    return Err(boxcraft_i18n::tr(
+                        "Accept Apple's licence above, or choose Setup Assistant to read it in the console.",
+                    )
+                    .into());
                 }
                 self.repeat.zeroize();
                 Some(std::mem::take(&mut self.answers))
@@ -204,7 +209,9 @@ impl Review {
                     (Some(_), _) => {
                         caption(
                             ui,
-                            boxcraft_i18n::tr("Apple's installer reads this file. BoxCraft cannot check its digest: use a file you got from Apple."),
+                            boxcraft_i18n::tr(
+                                "Apple's installer reads this file. BoxCraft cannot check its digest: use a file you got from Apple.",
+                            ),
                         );
                         false
                     }
@@ -214,23 +221,35 @@ impl Review {
         section(ui, boxcraft_i18n::tr("Graphics"));
         Text::new(boxcraft_i18n::tr("Apple's paravirtualized GPU: macOS in the guest draws with Metal, accelerated by this Mac's GPU. One display of 1920 × 1200.")).show(ui);
         section(ui, boxcraft_i18n::tr("First boot"));
-        let entries =
-            [Entry::new(Setup::Assistant, boxcraft_i18n::tr("Setup Assistant")), Entry::new(Setup::Unattended, boxcraft_i18n::tr("Unattended setup"))];
+        let entries = [
+            Entry::new(Setup::Assistant, boxcraft_i18n::tr("Setup Assistant")),
+            Entry::new(Setup::Unattended, boxcraft_i18n::tr("Unattended setup")),
+        ];
         let mut picked = self.setup;
         Segmented::new(boxcraft_i18n::tr("First boot"), Bind::bound(&mut picked), &entries).show(ui);
         self.choose(picked);
         match self.setup {
             Setup::Assistant => caption(
                 ui,
-                boxcraft_i18n::tr("On the first boot you answer Setup Assistant in BoxCraft's console: language, Apple's licence and your account."),
+                boxcraft_i18n::tr(
+                    "On the first boot you answer Setup Assistant in BoxCraft's console: language, Apple's licence and your account.",
+                ),
             ),
             Setup::Unattended => {
                 caption(ui, MACOS_SETUP_NOTE);
-                field(ui, boxcraft_i18n::tr("Account name"), &mut self.answers.user, boxcraft_i18n::tr("Lowercase, such as ada"), false);
+                field(
+                    ui,
+                    boxcraft_i18n::tr("Account name"),
+                    &mut self.answers.user,
+                    boxcraft_i18n::tr("Lowercase, such as ada"),
+                    false,
+                );
                 field(ui, "Full name", &mut self.answers.full_name, boxcraft_i18n::tr("Such as Ada Lovelace"), false);
                 field(ui, "Password", &mut self.answers.password, boxcraft_i18n::tr("Up to 128 characters"), true);
                 field(ui, boxcraft_i18n::tr("Confirm"), &mut self.repeat, boxcraft_i18n::tr("Repeat password"), true);
-                Checkbox::new(Bind::bound(&mut self.answers.autologin)).label(boxcraft_i18n::tr("Log in automatically")).show(ui);
+                Checkbox::new(Bind::bound(&mut self.answers.autologin))
+                    .label(boxcraft_i18n::tr("Log in automatically"))
+                    .show(ui);
                 Checkbox::new(Bind::bound(&mut self.answers.remote_login))
                     .label(boxcraft_i18n::tr("Turn on Remote Login (SSH) in the guest"))
                     .show(ui);
@@ -248,7 +267,16 @@ impl Review {
             cfg.network.label()
         ))
         .show(ui);
-        caption(ui, &boxcraft_i18n::tf!("{} {}   ·   {} MiB memory", "{} {} · {} MiB 内存", cfg.cpus, super::virtual_cpus(cfg.cpus), cfg.memory_mib));
+        caption(
+            ui,
+            &boxcraft_i18n::tf!(
+                "{} {}   ·   {} MiB memory",
+                "{} {} · {} MiB 内存",
+                cfg.cpus,
+                super::virtual_cpus(cfg.cpus),
+                cfg.memory_mib
+            ),
+        );
         let mut directory = library.as_os_str().to_os_string();
         directory.push(".machines");
         caption(

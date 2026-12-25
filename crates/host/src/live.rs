@@ -180,6 +180,16 @@ impl LiveSession {
             Process::Managed(runtime) => runtime.live,
         }
     }
+    /// A disposable QEMU disk session whose disk, UEFI and TPM writes are discarded when it stops.
+    pub fn disposable(&self) -> bool {
+        match &self.process {
+            Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
+            #[cfg(qemu_host)]
+            Process::Managed(runtime) => runtime.disposable,
+        }
+    }
     /// Software CPU emulation instead of the host's hypervisor.
     pub fn emulated(&self) -> bool {
         match &self.process {
@@ -381,11 +391,21 @@ fn boot(config: &Definition, iso: &Path, devices: &Passthrough, embedded: bool) 
     launch(config, &iso, firmware, devices, embedded)
 }
 fn checked(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<(std::path::PathBuf, Firmware), String> {
+    checked_with_available(config, iso, devices, crate::memory().available_mib)
+}
+
+fn checked_with_available(
+    config: &Definition,
+    iso: &Path,
+    devices: &Passthrough,
+    available_mib: Option<u64>,
+) -> Result<(std::path::PathBuf, Firmware), String> {
     config.validate().map_err(|e| e.to_string())?;
     crate::cpus_fit(config)?;
     crate::memory_exists(config)?;
     crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
+    crate::memory_free(config, available_mib)?;
     let iso = iso.canonicalize().map_err(|e| format!("Cannot locate ISO ({e})"))?;
     if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
         return Err("Choose a regular .iso file".into());
@@ -397,6 +417,30 @@ fn checked(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<(st
 }
 
 /// A live boot for a client with no window. QEMU runs headless as a child of this process and
+#[cfg(target_os = "linux")]
+fn live_fs_policy(
+    program: &std::ffi::OsStr,
+    session_dir: Option<&Path>,
+    iso: &Path,
+    config: &Definition,
+    firmware: Firmware,
+    devices: &Passthrough,
+) -> Option<crate::sandbox::FsPolicy> {
+    if !devices.is_empty() || config.display.is_3d() {
+        return None;
+    }
+    let iso_path = iso.canonicalize().unwrap_or_else(|_| iso.to_path_buf());
+    let efi = (firmware == Firmware::Uefi)
+        .then(|| boxcraft_model::firmware::pick(boxcraft_model::SecureBoot::Off).ok())
+        .flatten();
+    Some(crate::sandbox::FsPolicy::for_live(
+        Path::new(program),
+        session_dir,
+        &iso_path,
+        efi.as_ref().map(|pair| (pair.code.as_path(), pair.vars.as_path())),
+    ))
+}
+
 /// keeps a disk guest's private display and control sockets in `dir`, so capture, named keys,
 /// power requests and the desktop console all reach it. `emulator` selects software emulation.
 #[cfg(qemu_host)]
@@ -419,9 +463,13 @@ pub fn boot_headless(
             prepare(config, &iso, firmware, devices)?
         }
     };
+    #[cfg(target_os = "linux")]
+    let fs_policy = live_fs_policy(cmd.get_program(), Some(dir), iso, config, config.firmware, devices);
+    #[cfg(not(target_os = "linux"))]
+    let fs_policy: Option<crate::sandbox::FsPolicy> = None;
     // An Arm64 guest under QEMU on a Mac runs on the hypervisor and is not emulated.
     let emulated = emulator.is_some() && config.architecture.resolved() != Architecture::Aarch64;
-    let mut session = super::managed::headless(cmd, dir, id, emulated)?;
+    let mut session = super::managed::headless(cmd, dir, id, emulated, fs_policy.as_ref())?;
     session.hypervisor = emulator.is_some() && !emulated;
     Ok(session)
 }
@@ -439,7 +487,7 @@ fn launch(
     // Windows on Arm has no QEMU path yet, so `compatibility` refuses its live boots before this point.
     #[cfg(all(target_os = "windows", qemu_host))]
     if embedded && super::windows::ready().is_ok() {
-        return super::console::qemu::launch(prepare(config, iso, firmware, _devices)?)
+        return super::console::qemu::launch(prepare(config, iso, firmware, _devices)?, None)
             .map_err(|e| format!("Cannot start QEMU ({e})"));
     }
     let path = iso.to_str().ok_or("Expected a Unicode image path")?;
@@ -497,6 +545,7 @@ pub fn boot_hyperv_disk(
     crate::cpus_fit(config)?;
     crate::memory_exists(config)?;
     let firmware = compatibility(config)?;
+    crate::memory_free(config, crate::memory().available_mib)?;
     // Hyper-V gives a UEFI disk guest the saved TPM and Secure Boot. Anything it cannot do is refused here.
     let security = crate::hyperv_security::plan(config, firmware)?;
     let local = |path: &Path| {
@@ -869,8 +918,9 @@ fn launch(
         // QEMU never gets a window of its own. A client without one uses `boot_headless`.
         return Err("A live guest on Linux needs a BoxCraft console or a session folder".into());
     }
-    super::console::qemu::launch(prepare(config, iso, firmware, devices)?)
-        .map_err(|e| format!("Cannot start embedded QEMU ({e})"))
+    let cmd = prepare(config, iso, firmware, devices)?;
+    let fs_policy = live_fs_policy(cmd.get_program(), None, iso, config, firmware, devices);
+    super::console::qemu::launch(cmd, fs_policy).map_err(|e| format!("Cannot start embedded QEMU ({e})"))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -907,6 +957,9 @@ fn prepare(
         crate::devices::locked_memory_fits(Path::new("/"), config.memory_mib)?;
     }
     add_devices(&mut cmd, devices)?;
+    if let Some(sandbox) = crate::sandbox::args(cmd.get_program(), false, devices.gpu.is_some()) {
+        cmd.args(sandbox);
+    }
     cmd.args(crate::tablet(config.architecture.resolved() == Architecture::X86));
     Ok(cmd)
 }
@@ -1116,6 +1169,21 @@ fn firmware_and_architecture_match_the_linux_guest() {
     assert!(compatibility(&config).is_err());
 }
 
+#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64")))]
+#[test]
+fn live_iso_checks_free_host_memory_unless_overcommit_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let iso = dir.path().join("live.iso");
+    std::fs::write(&iso, "").unwrap();
+    let arch = Architecture::Native.resolved();
+    let mut config = Definition { name: "Live".into(), architecture: arch, memory_mib: 512, ..Default::default() };
+    let refused = checked_with_available(&config, &iso, &Passthrough::default(), Some(256)).unwrap_err();
+    assert!(refused.contains("512 MiB") && refused.contains("256 MiB available"), "{refused}");
+    assert!(checked_with_available(&config, &iso, &Passthrough::default(), Some(512)).is_ok());
+    config.overcommit = true;
+    assert!(checked_with_available(&config, &iso, &Passthrough::default(), Some(256)).is_ok());
+}
+
 #[cfg(qemu_host)]
 pub(crate) fn add_devices(cmd: &mut std::process::Command, devices: &Passthrough) -> Result<(), String> {
     add_devices_at(Path::new("/"), cmd, devices)
@@ -1140,4 +1208,53 @@ pub(crate) fn add_devices_at(
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_fs_policy_scopes_iso_session_dir_and_skips_3d_or_passthrough() {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+    let dir = tempfile::tempdir().unwrap();
+    let iso = dir.path().join("live.iso");
+    std::fs::write(&iso, b"iso").unwrap();
+    let base = Definition::default();
+    let policy = live_fs_policy(
+        OsStr::new("/usr/bin/qemu-system-x86_64"),
+        Some(dir.path()),
+        &iso,
+        &base,
+        Firmware::Bios,
+        &Passthrough::default(),
+    )
+    .unwrap();
+    assert!(policy.read_write.contains(&dir.path().to_path_buf()));
+    assert!(policy.read_only.contains(&iso.canonicalize().unwrap()));
+    let _uefi = live_fs_policy(
+        OsStr::new("/usr/bin/qemu-system-x86_64"),
+        None,
+        &iso,
+        &base,
+        Firmware::Uefi,
+        &Passthrough::default(),
+    )
+    .unwrap();
+    let with_usb = Passthrough { usb: Some("1:2:0001:0002".into()), gpu: None };
+    assert!(
+        live_fs_policy(OsStr::new("/usr/bin/qemu-system-x86_64"), None, &iso, &base, Firmware::Bios, &with_usb)
+            .is_none()
+    );
+    let gl = Definition { display: boxcraft_model::DisplayAdapter::Virgl, ..Default::default() };
+    assert!(
+        live_fs_policy(
+            OsStr::new("/usr/bin/qemu-system-x86_64"),
+            None,
+            &iso,
+            &gl,
+            Firmware::Bios,
+            &Passthrough::default()
+        )
+        .is_none()
+    );
+    assert!(!policy.read_write.contains(&PathBuf::from("/tmp")));
 }

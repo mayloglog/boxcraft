@@ -3,6 +3,7 @@ use super::*;
 use crate::install::{Account, Review};
 use boxcraft_engine::{LiveSession, Machine, SnapshotAction, SnapshotRow, SnapshotTree};
 use craft_behavior::{DisplayOrder, ItemSource, Selection};
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::ShowCollection as _;
 use craft_ui::list::{List, ListRow};
 use std::sync::{
@@ -22,7 +23,10 @@ pub(super) enum Page {
     /// Recorded traffic files, with their summaries.
     Captures(Captures),
     Snapshots(Snapshots),
-    Clone(String),
+    Clone {
+        name: String,
+        with_snapshots: bool,
+    },
     Encryption(crate::encryption::Form),
     Log(Result<String, String>),
     /// What the guest wrote to its serial port. Reached from the troubleshooting log.
@@ -36,12 +40,19 @@ pub(super) enum Request {
     /// Create an empty disk for the engine picked on the review page.
     Allocate(boxcraft_engine::EngineChoice),
     Recover,
-    Clone(String),
+    Clone {
+        name: String,
+        with_snapshots: bool,
+    },
     Start {
         installer: Option<PathBuf>,
         devices: Passthrough,
         /// The engine of the disk this start creates first, for a machine that has none.
         engine: boxcraft_engine::EngineChoice,
+    },
+    /// Start a QEMU disk guest against temporary overlays that are discarded when it stops.
+    StartDisposable {
+        devices: Passthrough,
     },
     /// Start from disk as `boxcraft-cli start` does. The guest runs with no console in this window.
     StartBackground {
@@ -144,8 +155,12 @@ impl Job {
                 boxcraft_i18n::tr("Rewriting and verifying the virtual disk. Large disks may take a few minutes.")
             }
             Request::Recover => boxcraft_i18n::tr("Checking the disk before recovery…"),
-            Request::Clone(_) => boxcraft_i18n::tr("Copying the virtual disk. Large disks may take a few minutes."),
+            Request::Clone { with_snapshots: true, .. } => boxcraft_i18n::tr(
+                "Copying the virtual disks and offline snapshot history. Large disks may take a few minutes.",
+            ),
+            Request::Clone { .. } => boxcraft_i18n::tr("Copying the virtual disk. Large disks may take a few minutes."),
             Request::Start { .. } | Request::Unlock { .. } => boxcraft_i18n::tr("Starting the machine…"),
+            Request::StartDisposable { .. } => boxcraft_i18n::tr("Starting a disposable session…"),
             Request::StartBackground { .. } => boxcraft_i18n::tr("Starting the machine in the background…"),
             Request::Install { .. } | Request::InstallWindows { .. } => boxcraft_i18n::tr("Preparing guided setup…"),
             Request::InstallMacos { .. } => boxcraft_i18n::tr("Preparing the macOS install…"),
@@ -158,7 +173,9 @@ impl Job {
             Request::AddDataDisk(_) => boxcraft_i18n::tr("Creating a data disk…"),
             Request::RemoveDataDisk(_) => boxcraft_i18n::tr("Removing the data disk…"),
             Request::Export(_) => boxcraft_i18n::tr("Exporting the virtual disk. Large disks may take a few minutes."),
-            Request::GpuDrivers => boxcraft_i18n::tr("Copying the GPU driver into the guest. This may take a few minutes."),
+            Request::GpuDrivers => {
+                boxcraft_i18n::tr("Copying the GPU driver into the guest. This may take a few minutes.")
+            }
         };
         let phase = Arc::new(Mutex::new(text.to_owned()));
         // A Windows install may first download the driver disc, which can be cancelled like a recipe's preparation.
@@ -166,7 +183,7 @@ impl Job {
             matches!(request, Request::Install { .. } | Request::InstallWindows { .. } | Request::InstallMacos { .. })
                 .then(|| Arc::new(AtomicBool::new(false)));
         let macos = matches!(request, Request::InstallMacos { .. });
-        let start = matches!(request, Request::Start { .. });
+        let start = matches!(request, Request::Start { .. } | Request::StartDisposable { .. });
         let (sender, result) = mpsc::channel();
         let message = Arc::clone(&phase);
         let stop = cancel.clone();
@@ -201,13 +218,19 @@ impl Job {
                 caption(
                     ui,
                     if self.macos {
-                        boxcraft_i18n::tr("You can cancel the download or the install. A cancelled install leaves a disk with no macOS, which the next install uses.")
+                        boxcraft_i18n::tr(
+                            "You can cancel the download or the install. A cancelled install leaves a disk with no macOS, which the next install uses.",
+                        )
                     } else {
                         boxcraft_i18n::tr("You can cancel preparation before the installer starts.")
                     },
                 );
-                if action(ui, if self.macos { boxcraft_i18n::tr("Cancel") } else { boxcraft_i18n::tr("Cancel preparation") }, "x_circle", Variant::SECONDARY)
-                {
+                if action(
+                    ui,
+                    if self.macos { boxcraft_i18n::tr("Cancel") } else { boxcraft_i18n::tr("Cancel preparation") },
+                    "x_circle",
+                    Variant::SECONDARY,
+                ) {
                     flag.store(true, Ordering::Release);
                 }
             }
@@ -262,7 +285,14 @@ fn run(
                 })
             }),
         Request::Recover => manager.recover_disk(id).map(|_| Outcome::Recovered),
-        Request::Clone(name) => manager.clone_machine(id, name).map(Outcome::Cloned),
+        Request::Clone { name, with_snapshots } => {
+            let mode = if with_snapshots {
+                boxcraft_engine::CloneMode::FullHistory
+            } else {
+                boxcraft_engine::CloneMode::CurrentState
+            };
+            manager.clone_machine_with_mode(id, name, mode).map(Outcome::Cloned)
+        }
         Request::Start { installer, devices, engine } => {
             if expected.disk.is_none() {
                 let iso = installer.as_ref().ok_or(boxcraft_i18n::tr("Select installer media first."))?;
@@ -273,6 +303,7 @@ fn run(
             }
             manager.start_desktop(id, installer.as_deref(), &devices).map(Outcome::Console)
         }
+        Request::StartDisposable { devices } => manager.start_desktop_disposable(id, &devices).map(Outcome::Console),
         Request::Install { iso, account, online } => {
             let account = boxcraft_engine::guided::Account {
                 user: &account.user,
@@ -282,8 +313,8 @@ fn run(
             manager.install(id, &iso, &account, online, progress).map(Outcome::Console)
         }
         Request::InstallWindows { iso, account, answers } => {
-            // A machine whose network adapter Windows has no driver for gets the VirtIO driver disc by
-            // itself, as `boxcraft-cli install` does: made from the drivers this package carries, or
+            // The machine gets the VirtIO driver disc, with the guest agent, by itself, as
+            // `boxcraft-cli install` does: made from the drivers this package carries, or
             // downloaded once into the Media folder. The review page said which before Install was pressed.
             let drivers = if manager.windows_wants_drivers(id) {
                 let mut last = String::new();
@@ -437,9 +468,9 @@ fn background_started(resumed: bool, reconnect: bool) -> &'static str {
         (false, true) => boxcraft_i18n::tr("Machine started in the background. Reconnect opens its console."),
         (true, true) => boxcraft_i18n::tr("Machine resumed in the background. Reconnect opens its console."),
         // A guest of the host's own engine that runs detached has a control channel and no console.
-        (_, false) => {
-            boxcraft_i18n::tr("Machine started in the background. This window cannot open its console: the preview shows its screen and its power buttons work. To use it here, shut it down and choose Start VM.")
-        }
+        (_, false) => boxcraft_i18n::tr(
+            "Machine started in the background. This window cannot open its console: the preview shows its screen and its power buttons work. To use it here, shut it down and choose Start VM.",
+        ),
     }
 }
 
@@ -544,7 +575,7 @@ impl Desktop {
             Some(Page::InstallMacos(review)) => review.show(ui, m, &self.manager),
             Some(Page::Captures(captures)) => captures.show(ui, &m.config.name),
             Some(Page::Snapshots(view)) => view.show(ui, m),
-            Some(Page::Clone(name)) => clone_view(ui, name, m, &self.manager),
+            Some(Page::Clone { name, with_snapshots }) => clone_view(ui, name, with_snapshots, m, &self.manager),
             Some(Page::Encryption(form)) => form.show(ui, m, &mut self.message),
             Some(Page::Log(log)) => {
                 log_view(ui, log, &m.config.name, Some(m.config.serial == boxcraft_engine::Serial::Log))
@@ -568,15 +599,22 @@ impl Desktop {
                 Ok(()) => {
                     self.page = None;
                     self.refresh_settings(id);
-                    self.message = boxcraft_i18n::tr("Shared folders saved. Mount them from inside the guest after it starts.").into();
+                    self.message =
+                        boxcraft_i18n::tr("Shared folders saved. Mount them from inside the guest after it starts.")
+                            .into();
                 }
                 Err(error) => self.message = error.to_string(),
             },
             Response::SaveAuto(keep) => {
                 self.message = match self.manager.set_auto_snapshots(id, keep) {
-                    Ok(()) if keep == 0 => boxcraft_i18n::tr("Automatic snapshots are off. Existing ones were kept.").into(),
+                    Ok(()) if keep == 0 => {
+                        boxcraft_i18n::tr("Automatic snapshots are off. Existing ones were kept.").into()
+                    }
                     Ok(()) => {
-                        boxcraft_i18n::tf!("The newest {keep} automatic snapshots will be kept, one taken before each start.", "最新的 {keep} 个自动快照将被保留，每次启动前都会拍摄一个。")
+                        boxcraft_i18n::tf!(
+                            "The newest {keep} automatic snapshots will be kept, one taken before each start.",
+                            "最新的 {keep} 个自动快照将被保留，每次启动前都会拍摄一个。"
+                        )
                     }
                     Err(error) => error,
                 }
@@ -595,9 +633,10 @@ impl Desktop {
                     self.reveal(dir);
                 }
             }
-            Response::ChooseFolder => {
-                self.dialogs.ask(FileDialog::folder().title(boxcraft_i18n::tr("Choose a host folder to share")), Pick::SharedFolder)
-            }
+            Response::ChooseFolder => self.dialogs.ask(
+                FileDialog::folder().title(boxcraft_i18n::tr("Choose a host folder to share")),
+                Pick::SharedFolder,
+            ),
             Response::SaveRaw(json) => match (self.manager.set_raw_config(id, &json), &mut self.page) {
                 (Ok(()), _) => {
                     self.select(Some(id));
@@ -609,7 +648,9 @@ impl Desktop {
             Response::SaveLog => {
                 if let Some(Page::Log(Ok(text)) | Page::Serial(Ok(text))) = &self.page {
                     let (title, suffix) = match self.page {
-                        Some(Page::Serial(_)) => (boxcraft_i18n::tr("Save serial log"), boxcraft_i18n::tr("serial log")),
+                        Some(Page::Serial(_)) => {
+                            (boxcraft_i18n::tr("Save serial log"), boxcraft_i18n::tr("serial log"))
+                        }
                         _ => (boxcraft_i18n::tr("Save troubleshooting log"), "log"),
                     };
                     let name = format!("{} {suffix}.txt", m.config.name);
@@ -686,7 +727,8 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(100));
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.message = boxcraft_i18n::tr("Wait for the current operation or cancel preparation before closing.").into();
+                self.message =
+                    boxcraft_i18n::tr("Wait for the current operation or cancel preparation before closing.").into();
             }
             let outcome = match job.result.try_recv() {
                 Err(TryRecvError::Empty) => return,
@@ -707,10 +749,17 @@ impl Desktop {
                 Ok(Outcome::Allocated) if self.media.contains_key(&id) => {
                     boxcraft_i18n::tr("Disk created. Choose Boot installer to install an operating system.").into()
                 }
-                Ok(Outcome::Allocated) => boxcraft_i18n::tr("Disk created. Choose an ISO to install an operating system.").into(),
-                Ok(Outcome::Recovered) => boxcraft_i18n::tr("Existing disk recovered. The machine is powered off.").into(),
+                Ok(Outcome::Allocated) => {
+                    boxcraft_i18n::tr("Disk created. Choose an ISO to install an operating system.").into()
+                }
+                Ok(Outcome::Recovered) => {
+                    boxcraft_i18n::tr("Existing disk recovered. The machine is powered off.").into()
+                }
                 Ok(Outcome::Resized(gib)) => {
-                    boxcraft_i18n::tf!("Disk resized to {gib} GiB. Extend the partitions and filesystems inside the guest.", "磁盘已调整大小到 {gib} GiB。请扩展虚拟机内的分区和文件系统。")
+                    boxcraft_i18n::tf!(
+                        "Disk resized to {gib} GiB. Extend the partitions and filesystems inside the guest.",
+                        "磁盘已调整大小到 {gib} GiB。请扩展虚拟机内的分区和文件系统。"
+                    )
                 }
                 Ok(Outcome::DataDisks(text) | Outcome::Encryption(text)) => text.into(),
                 Ok(Outcome::Exported(text) | Outcome::Done(text)) => text,
@@ -786,7 +835,9 @@ impl Desktop {
                         _ if discarded => boxcraft_i18n::tr("Saved state discarded. The machine starts from its disk."),
                         Control::Pause => boxcraft_i18n::tr("Machine paused. It keeps its memory and its disk open."),
                         Control::Resume => boxcraft_i18n::tr("Machine resumed."),
-                        Control::Shutdown => boxcraft_i18n::tr("Shutdown requested. The guest decides when to power off."),
+                        Control::Shutdown => {
+                            boxcraft_i18n::tr("Shutdown requested. The guest decides when to power off.")
+                        }
                         Control::Reset => boxcraft_i18n::tr("Machine reset."),
                         _ => boxcraft_i18n::tr("Machine powered off."),
                     };
@@ -813,7 +864,8 @@ impl Desktop {
             }
             self.refresh_settings(id);
             if let Err(error) = reload {
-                self.message = boxcraft_i18n::tf!("{}  Reload failed. {error}", "{} 重新加载失败。{error}", self.message);
+                self.message =
+                    boxcraft_i18n::tf!("{}  Reload failed. {error}", "{} 重新加载失败。{error}", self.message);
             } else if self.manager.get(id).is_err() {
                 self.page = None;
                 self.selection = self.manager.machines().first().map(|m| m.id);
@@ -892,11 +944,17 @@ impl Snapshots {
         caption(
             ui,
             if HYPERV_MANAGED_HOST {
-                boxcraft_i18n::tr("A snapshot is a full copy of the powered-off disk, kept in the machine's folder. Each one takes as much space as the disk file, and large disks take a few minutes to copy.")
+                boxcraft_i18n::tr(
+                    "A snapshot is a full copy of the powered-off disk, kept in the machine's folder. Each one takes as much space as the disk file, and large disks take a few minutes to copy.",
+                )
             } else if APPLE_MANAGED_HOST {
-                boxcraft_i18n::tr("A snapshot records the system disk, attached data disks, UEFI variables and hardware settings of a powered-off guest. Power the guest off to take, restore or list snapshots: only a Linux host snapshots a running one.")
+                boxcraft_i18n::tr(
+                    "A snapshot records the system disk, attached data disks, UEFI variables and hardware settings of a powered-off guest. Power the guest off to take, restore or list snapshots: only a Linux host snapshots a running one.",
+                )
             } else {
-                boxcraft_i18n::tr("A snapshot of a powered-off guest records its system disk, attached data disks, UEFI variables and hardware settings. One taken while a single-disk BIOS guest runs in the background also records memory and devices, and restoring it there resumes from that moment.")
+                boxcraft_i18n::tr(
+                    "A snapshot of a powered-off guest records its system disk, attached data disks, UEFI variables and hardware settings. One taken while a single-disk BIOS guest runs in the background also records memory and devices, and restoring it there resumes from that moment.",
+                )
             },
         );
         ui.add_space(12.);
@@ -909,7 +967,10 @@ impl Snapshots {
                     name = name
                 )
             } else {
-                boxcraft_i18n::tf!("Delete “{name}”? This snapshot cannot be recovered. The current disk stays unchanged.", "删除“{name}”？此快照不可恢复。当前磁盘保持不变。")
+                boxcraft_i18n::tf!(
+                    "Delete “{name}”? This snapshot cannot be recovered. The current disk stays unchanged.",
+                    "删除“{name}”？此快照不可恢复。当前磁盘保持不变。"
+                )
             };
             Text::new(prompt).show(ui);
             let mut result = Response::None;
@@ -917,8 +978,12 @@ impl Snapshots {
                 if super::cancel(ui) {
                     self.confirm = None;
                 }
-                if action(ui, if restore { boxcraft_i18n::tr("Restore") } else { boxcraft_i18n::tr("Delete snapshot") }, "warning", Variant::DANGER)
-                    && let Some((op, name)) = self.confirm.take()
+                if action(
+                    ui,
+                    if restore { boxcraft_i18n::tr("Restore") } else { boxcraft_i18n::tr("Delete snapshot") },
+                    "warning",
+                    Variant::DANGER,
+                ) && let Some((op, name)) = self.confirm.take()
                 {
                     result = Response::Run(Request::Snapshot(op, name));
                 }
@@ -926,19 +991,31 @@ impl Snapshots {
             return result;
         }
         if let Some((from, to)) = &mut self.rename {
-            Text::new(boxcraft_i18n::tf!("Rename “{from}”. Its saved disk contents and the current disk stay unchanged.", "重命名“{from}”。已保存的磁盘内容和当前磁盘保持不变。"))
-                .show(ui);
+            Text::new(boxcraft_i18n::tf!(
+                "Rename “{from}”. Its saved disk contents and the current disk stay unchanged.",
+                "重命名“{from}”。已保存的磁盘内容和当前磁盘保持不变。"
+            ))
+            .show(ui);
             ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
                 TextField::new(boxcraft_i18n::tr("New snapshot name"), Bind::bound(to)).sizing(Sizing::Fill).show(ui);
             });
-            caption(ui, boxcraft_i18n::tr("Start with a letter. Use up to 64 letters, numbers, spaces, dots, dashes or underscores."));
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Start with a letter. Use up to 64 letters, numbers, spaces, dots, dashes or underscores.",
+                ),
+            );
             let ready = !to.trim().is_empty() && to.trim() != from;
             let mut result = Response::None;
             ui.horizontal_wrapped(|ui| {
                 if super::cancel(ui) {
                     self.rename = None;
                 }
-                if Button::new(boxcraft_i18n::tr("Rename snapshot")).variant(Variant::PRIMARY).enabled(ready).show(ui).clicked()
+                if Button::new(boxcraft_i18n::tr("Rename snapshot"))
+                    .variant(Variant::PRIMARY)
+                    .enabled(ready)
+                    .show(ui)
+                    .clicked()
                     && let Some((from, to)) = self.rename.take()
                 {
                     result = Response::Run(Request::Rename(from, to.trim().to_owned()));
@@ -976,14 +1053,21 @@ impl Snapshots {
         });
         caption(
             ui,
-            boxcraft_i18n::tr("The snapshot records the current state and becomes its parent. Start with a letter. Use up to 64 letters, numbers, spaces, dots, dashes or underscores."),
+            boxcraft_i18n::tr(
+                "The snapshot records the current state and becomes its parent. Start with a letter. Use up to 64 letters, numbers, spaces, dots, dashes or underscores.",
+            ),
         );
         // Windows snapshots are full disk copies, so the policy is for the QEMU disks of Linux and a Mac.
         if PERSISTENT_HOST || APPLE_MANAGED_HOST {
             ui.add_space(12.);
             section(ui, boxcraft_i18n::tr("Automatic snapshots"));
             ui.horizontal_wrapped(|ui| {
-                for (label, count) in [(boxcraft_i18n::tr("Off"), 0), (boxcraft_i18n::tr("Keep 3"), 3), (boxcraft_i18n::tr("Keep 5"), 5), (boxcraft_i18n::tr("Keep 10"), 10)] {
+                for (label, count) in [
+                    (boxcraft_i18n::tr("Off"), 0),
+                    (boxcraft_i18n::tr("Keep 3"), 3),
+                    (boxcraft_i18n::tr("Keep 5"), 5),
+                    (boxcraft_i18n::tr("Keep 10"), 10),
+                ] {
                     let variant = if count == keep { Variant::PRIMARY } else { Variant::SECONDARY };
                     if Button::new(label).variant(variant).show(ui).clicked() && count != keep {
                         result = Response::SaveAuto(count);
@@ -995,7 +1079,9 @@ impl Snapshots {
             }
             caption(
                 ui,
-                boxcraft_i18n::tr("When on, BoxCraft saves the powered-off disk before each start from disk, named “Auto” with the date and time in UTC, and deletes the oldest automatic snapshots beyond the number kept. Snapshots you create or rename are never deleted. If space is low or the snapshot fails, the guest still starts and the troubleshooting log says why. Nothing is saved while the guest runs. Change this while the guest is powered off."),
+                boxcraft_i18n::tr(
+                    "When on, BoxCraft saves the powered-off disk before each start from disk, named “Auto” with the date and time in UTC, and deletes the oldest automatic snapshots beyond the number kept. Snapshots you create or rename are never deleted. If space is low or the snapshot fails, the guest still starts and the troubleshooting log says why. Nothing is saved while the guest runs. Change this while the guest is powered off.",
+                ),
             );
         }
         ui.add_space(12.);
@@ -1012,7 +1098,9 @@ impl Snapshots {
         }
         caption(
             ui,
-            boxcraft_i18n::tr("Each snapshot sits below the one it was taken from, and “Current state” below the snapshot it is based on. Restoring a snapshot replaces the current state: the current state is discarded unless you snapshot it first."),
+            boxcraft_i18n::tr(
+                "Each snapshot sits below the one it was taken from, and “Current state” below the snapshot it is based on. Restoring a snapshot replaces the current state: the current state is discarded unless you snapshot it first.",
+            ),
         );
         ui.add_space(gaps(ui).inline);
         let rows = self.tree.rows();
@@ -1089,14 +1177,20 @@ impl Snapshots {
             ui,
             &match &chosen {
                 Some(name) if tree.node(name).is_some_and(|node| node.automatic) => {
-                    boxcraft_i18n::tf!("Selected: {name}. It is automatic: rename it to keep it from being replaced.", "已选择: {name}。它是自动的：重命名它以防止被替换。")
+                    boxcraft_i18n::tf!(
+                        "Selected: {name}. It is automatic: rename it to keep it from being replaced.",
+                        "已选择: {name}。它是自动的：重命名它以防止被替换。"
+                    )
                 }
                 Some(name) => boxcraft_i18n::tf!("Selected: {name}.", "已选择: {name}。"),
-                None if self.selection.items.is_empty() => {
-                    boxcraft_i18n::tr("Select a snapshot to restore, rename or delete it. The arrow keys move through the tree.")
-                        .to_owned()
-                }
-                None => boxcraft_i18n::tr("The current state is what the disk holds now. Create a snapshot above to keep it.").to_owned(),
+                None if self.selection.items.is_empty() => boxcraft_i18n::tr(
+                    "Select a snapshot to restore, rename or delete it. The arrow keys move through the tree.",
+                )
+                .to_owned(),
+                None => boxcraft_i18n::tr(
+                    "The current state is what the disk holds now. Create a snapshot above to keep it.",
+                )
+                .to_owned(),
             },
         );
         result
@@ -1143,12 +1237,20 @@ impl DisplayOrder<String> for TreeRows<'_> {
 impl ItemSource<String> for TreeRows<'_> {}
 
 fn taken(secs: Option<u64>) -> String {
-    secs.map_or_else(|| boxcraft_i18n::tr("Time unknown").to_owned(), |secs| boxcraft_i18n::tf!("Taken {}", "已占用 {}", boxcraft_engine::local_label(secs)))
+    secs.map_or_else(
+        || boxcraft_i18n::tr("Time unknown").to_owned(),
+        |secs| boxcraft_i18n::tf!("Taken {}", "已占用 {}", boxcraft_engine::local_label(secs)),
+    )
 }
 
 /// What a screen reader says for a snapshot's row. It starts with the name the row shows.
 fn snapshot_name(node: &boxcraft_engine::SnapshotNode) -> String {
-    let mut name = boxcraft_i18n::tf!("{}, snapshot, {}", "{}, 快照, {}", node.name, taken(node.taken).to_lowercase().replace("utc", "UTC"));
+    let mut name = boxcraft_i18n::tf!(
+        "{}, snapshot, {}",
+        "{}, 快照, {}",
+        node.name,
+        taken(node.taken).to_lowercase().replace("utc", "UTC")
+    );
     name.push_str(&match (&node.parent, node.parent_known) {
         (Some(parent), _) => boxcraft_i18n::tf!(", child of {parent}", ", {parent} 的子项"),
         (None, true) => boxcraft_i18n::tr(", no parent").to_owned(),
@@ -1186,13 +1288,23 @@ pub(super) fn clone_supported(engine: Option<boxcraft_engine::DiskEngine>) -> bo
 
 /// `serial` is None on the serial log page, and otherwise says whether to offer that page.
 fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Option<bool>) -> Response {
-    heading(ui, &format!("{}   ·   {machine}", if serial.is_some() { boxcraft_i18n::tr("Troubleshooting log") } else { boxcraft_i18n::tr("Serial log") }));
+    heading(
+        ui,
+        &format!(
+            "{}   ·   {machine}",
+            if serial.is_some() { boxcraft_i18n::tr("Troubleshooting log") } else { boxcraft_i18n::tr("Serial log") }
+        ),
+    );
     caption(
         ui,
         if serial.is_none() {
-            boxcraft_i18n::tr("The last 64 KiB this VM's guest wrote to its serial port, with the end of the previous boot first. The guest chooses this text, so it can contain passwords or keys. Read it before you copy or save it. Kept in the VM's folder, up to 2 MiB. Open this page again to refresh it.")
+            boxcraft_i18n::tr(
+                "The last 64 KiB this VM's guest wrote to its serial port, with the end of the previous boot first. The guest chooses this text, so it can contain passwords or keys. Read it before you copy or save it. Kept in the VM's folder, up to 2 MiB. Open this page again to refresh it.",
+            )
         } else {
-            boxcraft_i18n::tr("Records when this VM was started, asked to stop or failed to start, and what QEMU printed while starting. Host paths outside the VM's folder are hidden. The guest screen, keystrokes and passwords are never recorded. Kept in the VM's folder, up to 128 KiB.")
+            boxcraft_i18n::tr(
+                "Records when this VM was started, asked to stop or failed to start, and what QEMU printed while starting. Host paths outside the VM's folder are hidden. The guest screen, keystrokes and passwords are never recorded. Kept in the VM's folder, up to 128 KiB.",
+            )
         },
     );
     ui.add_space(12.);
@@ -1207,7 +1319,9 @@ fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Op
         {
             ui.ctx().copy_text(text.clone());
         }
-        if log.as_ref().is_ok_and(|text| !text.is_empty()) && action(ui, boxcraft_i18n::tr("Save log…"), "save", Variant::SECONDARY) {
+        if log.as_ref().is_ok_and(|text| !text.is_empty())
+            && action(ui, boxcraft_i18n::tr("Save log…"), "save", Variant::SECONDARY)
+        {
             result = Response::SaveLog;
         }
         if serial == Some(true) && action(ui, boxcraft_i18n::tr("Serial log"), "file", Variant::SECONDARY) {
@@ -1219,7 +1333,9 @@ fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Op
         Ok(text) if text.is_empty() && serial.is_none() => {
             caption(ui, boxcraft_i18n::tr("The guest has written nothing to its serial port yet."))
         }
-        Ok(text) if text.is_empty() => caption(ui, boxcraft_i18n::tr("Nothing recorded yet. Entries appear after the next start.")),
+        Ok(text) if text.is_empty() => {
+            caption(ui, boxcraft_i18n::tr("Nothing recorded yet. Entries appear after the next start."))
+        }
         Ok(text) => {
             let label = if serial.is_some() { boxcraft_i18n::tr("Troubleshooting log") } else { "Serial log" };
             drop(SelectableText::new(label, text).mono().multiline().show(ui))
@@ -1355,9 +1471,16 @@ impl Captures {
 fn capture_summary(summary: &boxcraft_engine::CaptureSummary) -> String {
     // RFC 3339 to the second, in UTC.
     let time = |stamp: &Option<String>| {
-        stamp.as_deref().and_then(|s| s.get(..19)).map(|s| boxcraft_i18n::tf!("{} UTC", "{} 世界协调时间", s.replacen('T', " ", 1)))
+        stamp
+            .as_deref()
+            .and_then(|s| s.get(..19))
+            .map(|s| boxcraft_i18n::tf!("{} UTC", "{} 世界协调时间", s.replacen('T', " ", 1)))
     };
-    let frames = if summary.frames == 1 { boxcraft_i18n::tr("1 frame").to_owned() } else { format!("{} frames", summary.frames) };
+    let frames = if summary.frames == 1 {
+        boxcraft_i18n::tr("1 frame").to_owned()
+    } else {
+        format!("{} frames", summary.frames)
+    };
     let mut parts = vec![frames, boxcraft_i18n::tf!("{} on the wire", "{} 在电线上", activity::bytes(summary.bytes))];
     match (time(&summary.first_frame), time(&summary.last_frame)) {
         (Some(first), Some(last)) if first == last => parts.push(first),
@@ -1371,35 +1494,87 @@ fn capture_summary(summary: &boxcraft_engine::CaptureSummary) -> String {
     parts.join("   ·   ")
 }
 
-fn clone_view(ui: &mut Ui, name: &mut String, source: &Machine, manager: &Manager) -> Response {
+fn clone_view(
+    ui: &mut Ui,
+    name: &mut String,
+    with_snapshots: &mut bool,
+    source: &Machine,
+    manager: &Manager,
+) -> Response {
+    clone_view_with_engine(ui, name, with_snapshots, source, manager, manager.disk_engine(source.id))
+}
+
+fn clone_view_with_engine(
+    ui: &mut Ui,
+    name: &mut String,
+    with_snapshots: &mut bool,
+    source: &Machine,
+    manager: &Manager,
+    engine: Option<boxcraft_engine::DiskEngine>,
+) -> Response {
+    let qemu_disk = engine == Some(boxcraft_engine::DiskEngine::Qemu);
+    if !qemu_disk {
+        *with_snapshots = false;
+    }
     heading(ui, &boxcraft_i18n::tf!("Clone   ·   {}", "克隆 · {}", source.config.name));
     caption(
         ui,
-        boxcraft_i18n::tr("Copy the current disk and machine settings. Snapshots and port forwarding rules stay with the original."),
+        boxcraft_i18n::tr(
+            "Copy the virtual disks and machine settings into an independent machine. Port forwarding rules, shared folders and TPM state stay with the original.",
+        ),
     );
     ui.add_space(12.);
     section(ui, boxcraft_i18n::tr("Name of copy"));
     // Opened from Clone or its shortcut, the page starts in its one field.
     let focus = super::opened(ui, ui.make_persistent_id(boxcraft_i18n::tr("clone opened")));
     ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
-        let field =
-            TextField::new("Name of copy", Bind::bound(name)).placeholder(boxcraft_i18n::tr("New machine name")).sizing(Sizing::Fill);
+        let field = TextField::new("Name of copy", Bind::bound(name))
+            .placeholder(boxcraft_i18n::tr("New machine name"))
+            .sizing(Sizing::Fill);
         if focus { field.request_focus(craft_ui::runtime::focus::FocusRequest::Take) } else { field }.show(ui);
     });
     ui.add_space(12.);
     section(ui, boxcraft_i18n::tr("Full clone"));
+    let extra = match source.data_disks.len() {
+        0 => String::new(),
+        1 => boxcraft_i18n::tf!(" + 1 data disk ({} GiB)", " + 1 个数据盘（{} GiB）", source.data_disks[0].gib),
+        n => {
+            let total: u32 = source.data_disks.iter().map(|d| d.gib).sum();
+            boxcraft_i18n::tf!(" + {n} data disks ({total} GiB total)", " + {n} 个数据盘（共 {total} GiB）")
+        }
+    };
     Text::new(format!(
-        "{} GiB {}   ·   {} MiB memory   ·   {} {}",
+        "{} GiB {}{extra}   ·   {} MiB memory   ·   {} {}",
         source.config.disk_gib,
-        super::disk_format(manager.disk_engine(source.id)),
+        super::disk_format(engine),
         source.config.memory_mib,
         source.config.cpus,
         super::virtual_cpus(source.config.cpus)
     ))
     .show(ui);
+    if qemu_disk {
+        ui.add_space(craft_ui::runtime::env::Env::of(ui).tokens.space.gap.inline);
+        Checkbox::new(Bind::bound(with_snapshots))
+            .label(boxcraft_i18n::tr("Include offline snapshot history"))
+            .show(ui);
+        caption(
+            ui,
+            if *with_snapshots {
+                boxcraft_i18n::tr(
+                    "Copies all attached QCOW2 disks together with their offline checkpoints, snapshot tree, saved UEFI variables and snapshot metadata. Live-memory snapshots are refused.",
+                )
+            } else {
+                boxcraft_i18n::tr(
+                    "Copies only the current state of the system and attached data disks; snapshot history stays with the original.",
+                )
+            },
+        );
+    }
     caption(
         ui,
-        boxcraft_i18n::tr("The copy receives a new machine ID. Guest accounts, passwords and hostnames are copied with the disk."),
+        boxcraft_i18n::tr(
+            "The copy receives a new machine ID and fresh disk IDs. Guest accounts, passwords and hostnames are copied with the disk.",
+        ),
     );
     let suggestion = name.trim();
     let duplicate = manager.machines().iter().any(|m| m.config.name.to_lowercase() == suggestion.to_lowercase());
@@ -1416,7 +1591,10 @@ fn clone_view(ui: &mut Ui, name: &mut String, source: &Machine, manager: &Manage
             .show(ui)
             .clicked()
         {
-            result = Response::Run(Request::Clone(suggestion.to_owned()));
+            result = Response::Run(Request::Clone {
+                name: suggestion.to_owned(),
+                with_snapshots: qemu_disk && *with_snapshots,
+            });
         }
         if super::cancel(ui) {
             result = Response::Back;
@@ -1447,5 +1625,94 @@ fn what_a_disk_offers_follows_its_engine_and_not_the_host() {
     assert!(!snapshots_supported(&none, Some(DiskEngine::Qemu)));
     assert!(
         clone_supported(Some(DiskEngine::Qemu)) && !clone_supported(Some(DiskEngine::Apple)) && !clone_supported(None)
+    );
+}
+
+#[test]
+fn clone_page_shows_data_disks_and_toggles_snapshot_history_for_qemu_disks() {
+    use boxcraft_engine::{Architecture, DataDisk, Definition, Disk, DiskEngine, Firmware};
+    use craft_ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("lab.json");
+    let mut manager = Manager::open(Some(library)).unwrap();
+    let id = manager.create(Definition { name: "Origin".into(), disk_gib: 8, ..Default::default() }).unwrap();
+    let mut source = manager.get(id).unwrap().clone();
+    source.disk =
+        Some(Disk { id: MachineId::new_v4(), gib: 8, firmware: Firmware::Bios, architecture: Architecture::X86_64 });
+    source.data_disks.push(DataDisk { id: MachineId::new_v4(), gib: 12 });
+
+    let name = Rc::new(RefCell::new("Origin copy".to_owned()));
+    let with_snapshots = Rc::new(RefCell::new(false));
+    let response = Rc::new(RefCell::new(Response::None));
+    let (name_c, snaps_c, resp_c) = (Rc::clone(&name), Rc::clone(&with_snapshots), Rc::clone(&response));
+    let source_q = source.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let r = clone_view_with_engine(
+            ui,
+            &mut name_c.borrow_mut(),
+            &mut snaps_c.borrow_mut(),
+            &source_q,
+            &manager,
+            Some(DiskEngine::Qemu),
+        );
+        if !matches!(r, Response::None) {
+            *resp_c.borrow_mut() = r;
+        }
+    });
+    fixture.room(egui::vec2(720., 540.)).settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("1 data disk (12 GiB)")), "{texts:?}");
+    let tree = fixture.tree();
+    let checkbox = tree
+        .keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Include offline snapshot history"))
+        .expect("snapshot history checkbox for QEMU disk");
+    let target = fixture.target(checkbox).unwrap();
+    fixture.click(&target);
+    fixture.settle();
+    assert!(*with_snapshots.borrow());
+    let submit = fixture
+        .tree()
+        .keys()
+        .into_iter()
+        .find(|key| fixture.tree().name_of(*key) == Some("Create full clone"))
+        .expect("Create full clone button");
+    let target = fixture.target(submit).unwrap();
+    fixture.click(&target);
+    fixture.settle();
+    assert!(matches!(
+        &*response.borrow(),
+        Response::Run(Request::Clone { name, with_snapshots: true }) if name == "Origin copy"
+    ));
+
+    // Non-QEMU disks (Hyper-V) do not offer offline snapshot history cloning and reset the flag.
+    let tmp2 = tempfile::tempdir().unwrap();
+    let mut hv_manager = Manager::open(Some(tmp2.path().join("hv.json"))).unwrap();
+    let hv_id = hv_manager.create(Definition { name: "HV".into(), disk_gib: 8, ..Default::default() }).unwrap();
+    let hv_source = hv_manager.get(hv_id).unwrap().clone();
+    let hv_name = Rc::new(RefCell::new("HV copy".to_owned()));
+    let hv_snaps = Rc::new(RefCell::new(true));
+    let (hv_n, hv_s) = (Rc::clone(&hv_name), Rc::clone(&hv_snaps));
+    let mut hv_fixture = Fixture::new(move |ui| {
+        let _ = clone_view_with_engine(
+            ui,
+            &mut hv_n.borrow_mut(),
+            &mut hv_s.borrow_mut(),
+            &hv_source,
+            &hv_manager,
+            Some(DiskEngine::HyperV),
+        );
+    });
+    hv_fixture.room(egui::vec2(720., 540.)).settle();
+    assert!(!*hv_snaps.borrow());
+    assert!(
+        hv_fixture
+            .tree()
+            .keys()
+            .into_iter()
+            .all(|key| hv_fixture.tree().name_of(key) != Some("Include offline snapshot history"))
     );
 }

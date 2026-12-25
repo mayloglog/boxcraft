@@ -354,6 +354,27 @@ pub(super) fn imported<'a>(
     Ok(())
 }
 
+/// Copy a reconciled snapshot tree record from `source_dir` into a freshly staged clone folder.
+/// Refuses an unreadable record so a full-history clone never drops parent relationships silently.
+#[cfg(qcow_store)]
+pub(super) fn copy_for_clone(source_dir: &Path, stage_dir: &Path, disk: &[String]) -> Result<(), super::Error> {
+    use std::io::Write;
+    if !source_dir.join(FILE).try_exists()? {
+        return Ok(());
+    }
+    let (mut record, unreadable) = load(source_dir);
+    if let Some(note) = unreadable {
+        return Err(super::Error::Disk(note));
+    }
+    record.reconcile(&disk.iter().map(String::as_str).collect());
+    record.version = 1;
+    record.restoring = None;
+    let mut file = super::os::create_new(&stage_dir.join(FILE))?;
+    file.write_all(&serde_json::to_vec_pretty(&record)?)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 /// Read the tree of the snapshots `disk` reports. Listing writes nothing, so read-only clients stay
 /// read-only: records of snapshots that are gone are left out here and removed by the next edit.
 pub fn list(dir: &Path, disk: &[OnDisk]) -> SnapshotTree {
@@ -464,6 +485,36 @@ mod tests {
         std::fs::write(dir.path().join(FILE), unreadable).unwrap();
         assert!(describe(dir.path(), &after, "Later", "leave the old record alone").is_err());
         assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), unreadable);
+    }
+
+    #[cfg(qcow_store)]
+    #[test]
+    fn copy_for_clone_preserves_reconciled_tree_and_refuses_corrupt_record() {
+        let mut src = Fixture::new();
+        src.create("Root");
+        src.create("BranchA");
+        src.restore("Root");
+        src.create("BranchB");
+        describe(src.path(), &src.disk, "BranchA", "Experiment A").unwrap();
+
+        // Copy valid branched tree with description intact.
+        let dst = tempfile::tempdir().unwrap();
+        copy_for_clone(src.path(), dst.path(), &src.disk).unwrap();
+        let on_disk: Vec<OnDisk> =
+            src.disk.iter().map(|name| OnDisk { name: name.clone(), ..Default::default() }).collect();
+        let cloned = list(dst.path(), &on_disk);
+        assert_eq!(cloned.current.parent.as_deref(), Some("BranchB"));
+        assert!(cloned.current.parent_known);
+        assert_eq!(cloned.node("BranchA").unwrap().parent.as_deref(), Some("Root"));
+        assert_eq!(cloned.node("BranchA").unwrap().description, "Experiment A");
+        assert_eq!(cloned.node("BranchB").unwrap().parent.as_deref(), Some("Root"));
+
+        // Corrupt source record fails closed rather than silently dropping parent history.
+        let corrupt = tempfile::tempdir().unwrap();
+        std::fs::write(corrupt.path().join(FILE), b"not json").unwrap();
+        let dst2 = tempfile::tempdir().unwrap();
+        assert!(copy_for_clone(corrupt.path(), dst2.path(), &src.disk).is_err());
+        assert!(!dst2.path().join(FILE).exists());
     }
 
     struct Fixture {

@@ -52,13 +52,20 @@ impl Page {
     fn read(&self) -> Result<RemoteDisplay, String> {
         let port = self.port.trim().parse().ok().filter(|port| *port >= 1024);
         let port = port.ok_or(boxcraft_i18n::tr("Enter a port from 1024 to 65535."))?;
-        let address = self.address().ok_or(boxcraft_i18n::tr("Enter an IP address such as 127.0.0.1. Host names are not accepted."))?;
+        let address = self
+            .address()
+            .ok_or(boxcraft_i18n::tr("Enter an IP address such as 127.0.0.1. Host names are not accepted."))?;
         let setting = RemoteDisplay { port, address: Some(address) };
         if setting.exposed() && !self.expose {
-            return Err(boxcraft_i18n::tr("Tick the box to accept that other computers can reach this address, or use 127.0.0.1.").into());
+            return Err(boxcraft_i18n::tr(
+                "Tick the box to accept that other computers can reach this address, or use 127.0.0.1.",
+            )
+            .into());
         }
         if self.running && self.password.is_empty() {
-            return Err(boxcraft_i18n::tr("Enter a password. BoxCraft never opens the remote display without one.").into());
+            return Err(
+                boxcraft_i18n::tr("Enter a password. BoxCraft never opens the remote display without one.").into()
+            );
         }
         Ok(setting)
     }
@@ -67,7 +74,9 @@ impl Page {
         heading(ui, &boxcraft_i18n::tf!("Remote display   ·   {}", "远程显示 · {}", machine.config.name));
         caption(
             ui,
-            boxcraft_i18n::tr("Lets another VNC client see this guest's screen and use its keyboard and mouse while it runs from disk. Off unless you turn it on here. Guided setup and live ISO sessions never listen."),
+            boxcraft_i18n::tr(
+                "Lets another VNC client see this guest's screen and use its keyboard and mouse while it runs from disk. Off unless you turn it on here. Guided setup and live ISO sessions never listen.",
+            ),
         );
         ui.add_space(8.);
         ui.horizontal(|ui| {
@@ -106,8 +115,19 @@ impl Page {
             self.expose = false;
         }
         if self.running {
-            crate::install::field(ui, boxcraft_i18n::tr("Password"), &mut self.password, boxcraft_i18n::tr("Exactly 8 letters, digits or symbols"), true);
-            caption(ui, boxcraft_i18n::tr("Never saved. BoxCraft asks for it again after each start. Use one you use nowhere else."));
+            crate::install::field(
+                ui,
+                boxcraft_i18n::tr("Password"),
+                &mut self.password,
+                boxcraft_i18n::tr("Exactly 8 letters, digits or symbols"),
+                true,
+            );
+            caption(
+                ui,
+                boxcraft_i18n::tr(
+                    "Never saved. BoxCraft asks for it again after each start. Use one you use nowhere else.",
+                ),
+            );
         }
         Divider::horizontal().show(ui);
         if !self.error.is_empty() {
@@ -137,8 +157,11 @@ impl Page {
             {
                 result = Response::RemoteDisplay(Action::Off);
             }
-            let back =
-                if self.at_start { Button::new(boxcraft_i18n::tr("Continue without it")).show(ui).clicked() } else { super::cancel(ui) };
+            let back = if self.at_start {
+                Button::new(boxcraft_i18n::tr("Continue without it")).show(ui).clicked()
+            } else {
+                super::cancel(ui)
+            };
             if back {
                 result = Response::Back;
             }

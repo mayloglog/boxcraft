@@ -48,7 +48,10 @@ impl Folders {
             .enumerate()
             .map(|(n, row)| {
                 let share = Share { path: row.share.path.trim().into(), ..row.share.clone() };
-                share.validate().map(|()| share).map_err(|e| boxcraft_i18n::tf!("Folder {}. {e}.", "文件夹 {}。{e}。", n + 1))
+                share
+                    .validate()
+                    .map(|()| share)
+                    .map_err(|e| boxcraft_i18n::tf!("Folder {}. {e}.", "文件夹 {}。{e}。", n + 1))
             })
             .collect()
     }
@@ -67,7 +70,9 @@ impl Folders {
         section(ui, boxcraft_i18n::tr("Host folder and guest tag"));
         caption(
             ui,
-            boxcraft_i18n::tr("Folders are read-only unless you clear the box. A writable folder lets the guest create, change and delete files there as your host account."),
+            boxcraft_i18n::tr(
+                "Folders are read-only unless you clear the box. A writable folder lets the guest create, change and delete files there as your host account.",
+            ),
         );
         Divider::horizontal().show(ui);
         let mut remove = None;
@@ -123,7 +128,10 @@ impl Row {
     fn show(&mut self, ui: &mut Ui, virtiofs: bool) -> bool {
         let share = &mut self.share;
         ui.horizontal_wrapped(|ui| {
-            for (label, text, width) in [(boxcraft_i18n::tr("Tag"), &mut share.tag, 140.), (boxcraft_i18n::tr("Host folder"), &mut share.path, 380.)] {
+            for (label, text, width) in [
+                (boxcraft_i18n::tr("Tag"), &mut share.tag, 140.),
+                (boxcraft_i18n::tr("Host folder"), &mut share.path, 380.),
+            ] {
                 ui.allocate_ui(egui::vec2(width, 30.), |ui| {
                     TextField::new(label, Bind::bound(text))
                         .id_salt(label)

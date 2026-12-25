@@ -242,7 +242,10 @@ pub(crate) fn evaluate(facts: Facts) -> Readiness3d {
             }
         }
         _ if report.render_nodes.is_empty() => Some(
-            boxcraft_i18n::tr("This computer has no GPU render node in /dev/dri. 3D needs a GPU with a Linux graphics driver.").to_owned(),
+            boxcraft_i18n::tr(
+                "This computer has no GPU render node in /dev/dri. 3D needs a GPU with a Linux graphics driver.",
+            )
+            .to_owned(),
         ),
         _ if report.default_node.is_none() => Some(boxcraft_i18n::tf!(
             "BoxCraft cannot open any render node ({}). Join the group that owns them, usually render: sudo usermod -aG render \"$USER\", then log out and in.",

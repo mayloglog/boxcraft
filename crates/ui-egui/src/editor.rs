@@ -269,8 +269,10 @@ pub struct Editor {
     /// The disk that exists belongs to QEMU: it can grow, and on a Mac shares no clipboard.
     pub qemu_disk: bool,
     /// QEMU runs this machine's disk on this computer, or would run the disk it gets, read when Settings
-    /// opens. Off Linux it decides the TPM.
+    /// opens. Off Linux it decides the TPM and the QEMU-only network modes.
     pub runs_on_qemu: bool,
+    /// Cached QEMU disk-availability check for a diskless draft on Apple silicon, keyed by `(architecture, firmware)`.
+    qemu_probe: Option<((Architecture, Firmware), bool)>,
     /// Why a start from this machine's disk has no serial port here, read when Settings opens. None where it has one.
     pub no_serial_port: Option<String>,
     /// Why this machine cannot have data disks here, read when Settings opens. None where it can.
@@ -397,6 +399,7 @@ impl Editor {
             running: false,
             qemu_disk: false,
             runs_on_qemu: false,
+            qemu_probe: None,
             // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
             no_serial_port: (!super::PERSISTENT_HOST).then(|| {
                 boxcraft_i18n::tr(
@@ -631,7 +634,8 @@ impl Editor {
     /// Take what a macOS restore image needs, keeping what the user changed, as [`Self::suggest`] does.
     fn suggest_macos(&mut self, plan: crate::macos::MacosPlan) {
         let old = self.suggested.clone();
-        let next = boxcraft_engine::suggest_macos(&plan.image, old.clone());
+        let base = Definition { network: self.network, ..old.clone() };
+        let next = boxcraft_engine::suggest_macos(&plan.image, base);
         if self.name.is_empty() || self.name == old.name {
             self.name.clone_from(&next.name);
         }
@@ -799,6 +803,7 @@ impl Editor {
     pub fn show(&mut self, ui: &mut Ui) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
+        self.normalize_network();
         // A page opened from New or Settings, by its button or its shortcut, starts with the focus in it.
         let focus = super::opened(ui, ui.make_persistent_id(boxcraft_i18n::tr("editor opened")));
         if new {
@@ -1044,27 +1049,7 @@ impl Editor {
             Category::System => self.system_page(ui),
             Category::Display => self.display_page(ui, event),
             Category::Storage => self.storage(ui, event),
-            Category::Sound => {
-                // Only the QEMU disk boot on Linux has a sound card.
-                if super::PERSISTENT_HOST {
-                    Checkbox::new(Bind::bound(&mut self.sound))
-                        .label(boxcraft_i18n::tr("Play guest sound on this computer"))
-                        .show(ui);
-                    caption(
-                        ui,
-                        boxcraft_i18n::tr(
-                            "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
-                        ),
-                    );
-                } else {
-                    elsewhere(
-                        ui,
-                        boxcraft_i18n::tr("Sound"),
-                        if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
-                        boxcraft_i18n::tr("Sound is"),
-                    );
-                }
-            }
+            Category::Sound => self.sound_page(ui),
             Category::Network => self.network_page(ui, event),
             Category::Ports => {
                 // Only a QEMU disk boot has the port, on Linux and on a Mac.
@@ -1298,27 +1283,18 @@ impl Editor {
 
     fn system_page(&mut self, ui: &mut Ui) {
         self.hardware(ui);
-        // A disk boot on Linux or a Mac has the host memory check. Only a QEMU disk boot on Linux has
+        // Every host checks free memory before starting a guest. Only a QEMU disk boot on Linux has
         // the balloon, and only QEMU reads the clock.
         if !super::PERSISTENT_HOST {
-            let offered = if cfg!(target_os = "macos") {
-                ui.add_space(super::gaps(ui).section);
-                super::section(ui, boxcraft_i18n::tr("Memory management"));
-                self.overcommit(ui);
-                boxcraft_i18n::tr(
-                    "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock",
-                )
-            } else {
-                boxcraft_i18n::tr(
-                    "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock",
-                )
-            };
+            ui.add_space(super::gaps(ui).section);
+            super::section(ui, boxcraft_i18n::tr("Memory management"));
+            self.overcommit(ui);
             ui.add_space(super::gaps(ui).section);
             caption(
                 ui,
                 &boxcraft_i18n::tf!(
-                    "{offered} are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
-                    "为 Linux x86-64 上的 QEMU 磁盘客户机提供的 {offered}。{elsewhere}",
+                    "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+                    "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化、内存气球和硬件时钟。{elsewhere}",
                     elsewhere = boxcraft_i18n::tr(ELSEWHERE)
                 ),
             );
@@ -2170,14 +2146,92 @@ impl Editor {
         }
     }
 
+    fn qemu_disk_available(architecture: Architecture, firmware: Firmware) -> bool {
+        let probe = Definition { architecture, firmware, ..Definition::default() };
+        boxcraft_engine::disk_engines(&probe)
+            .iter()
+            .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok())
+    }
+
+    fn qemu_network_modes_with(
+        &mut self,
+        apple_host: bool,
+        probe: impl FnOnce(Architecture, Firmware) -> bool,
+    ) -> bool {
+        if self.guest.trim().starts_with(boxcraft_engine::MACOS) {
+            return false;
+        }
+        if self.fixed_disk {
+            return self.runs_on_qemu;
+        }
+        let key = (self.architecture.resolved(), self.firmware);
+        if self.id.is_some()
+            && !self.suggested.guest.trim().starts_with(boxcraft_engine::MACOS)
+            && key == (self.suggested.architecture.resolved(), self.suggested.firmware)
+        {
+            return self.runs_on_qemu;
+        }
+        if !apple_host {
+            return false;
+        }
+        if let Some((cached, offered)) = self.qemu_probe
+            && cached == key
+        {
+            return offered;
+        }
+        let offered = probe(key.0, key.1);
+        self.qemu_probe = Some((key, offered));
+        offered
+    }
+
+    fn qemu_network_modes(&mut self) -> bool {
+        self.qemu_network_modes_with(super::APPLE_MANAGED_HOST, Self::qemu_disk_available)
+    }
+
+    fn normalize_network_on(
+        &mut self,
+        persistent_host: bool,
+        hyperv_host: bool,
+        disk_network_host: bool,
+        apple_host: bool,
+        qemu_modes: bool,
+    ) {
+        if !self.fixed_disk
+            && !network_offered_on(
+                persistent_host,
+                hyperv_host,
+                disk_network_host,
+                apple_host,
+                self.network,
+                qemu_modes,
+            )
+            && (self.id.is_none() || self.network != self.suggested.network)
+        {
+            self.network = Network::Nat;
+        }
+    }
+
+    fn normalize_network(&mut self) {
+        let qemu_modes = self.qemu_network_modes();
+        self.normalize_network_on(
+            super::PERSISTENT_HOST,
+            super::HYPERV_MANAGED_HOST,
+            super::DISK_NETWORK_HOST,
+            super::APPLE_MANAGED_HOST,
+            qemu_modes,
+        );
+    }
+
     fn network_choices(&mut self, ui: &mut Ui) {
+        let qemu_modes = self.qemu_network_modes();
+        self.normalize_network();
         ui.horizontal_wrapped(|ui| {
             field_label(ui, boxcraft_i18n::tr("Network"));
             for mode in Network::ALL {
                 if Button::new(mode.label())
                     .variant(if self.network == mode { Variant::PRIMARY } else { Variant::SECONDARY })
                     .selected(self.network == mode)
-                    .enabled(network_offered(mode))
+                    .enabled(network_offered(mode, qemu_modes))
                     .show(ui)
                     .clicked()
                 {
@@ -2186,8 +2240,15 @@ impl Editor {
             }
         });
         self.bridge_choices(ui);
+        let (primary, secondary) =
+            network_captions(super::PERSISTENT_HOST, super::APPLE_MANAGED_HOST, self.network, qemu_modes);
+        if let Some(note) = primary {
+            caption(ui, note);
+        }
+        if let Some(note) = secondary {
+            caption(ui, note);
+        }
         if super::PERSISTENT_HOST {
-            caption(ui, network_note(self.network));
             // Only where QEMU builds the adapter. Hidden while Disconnected, which has none.
             if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal | Network::Bridged) {
                 choices(
@@ -2278,19 +2339,136 @@ impl Editor {
             self.bridging = Some(boxcraft_engine::bridging());
         }
     }
-}
 
-/// Whether a disk guest on this host can start with the mode. Only QEMU on Linux goes beyond NAT, and
-/// Hyper-V also bridges. A Mac cannot bridge, and says why below the choices.
-pub(super) fn network_offered(mode: Network) -> bool {
-    match mode {
-        Network::Disconnected | Network::Nat => true,
-        Network::HostOnly | Network::Internal => super::PERSISTENT_HOST || !super::DISK_NETWORK_HOST,
-        Network::Bridged => super::PERSISTENT_HOST || super::HYPERV_MANAGED_HOST || !super::DISK_NETWORK_HOST,
+    fn qemu_sound_offered_with(
+        &mut self,
+        persistent_host: bool,
+        apple_host: bool,
+        probe: impl FnOnce(Architecture, Firmware) -> bool,
+    ) -> bool {
+        if persistent_host {
+            return true;
+        }
+        if !apple_host {
+            return false;
+        }
+        if self.fixed_disk {
+            return self.runs_on_qemu;
+        }
+        self.qemu_network_modes_with(true, probe)
+    }
+
+    fn sound_page(&mut self, ui: &mut Ui) {
+        let qemu_sound =
+            self.qemu_sound_offered_with(super::PERSISTENT_HOST, super::APPLE_MANAGED_HOST, Self::qemu_disk_available);
+        let macos_guest = self.guest.trim().starts_with(boxcraft_engine::MACOS);
+        match sound_view(cfg!(target_os = "macos"), super::APPLE_MANAGED_HOST, qemu_sound, macos_guest, self.fixed_disk)
+        {
+            SoundView::Editable(note) => {
+                Checkbox::new(Bind::bound(&mut self.sound))
+                    .label(boxcraft_i18n::tr("Play guest sound on this computer"))
+                    .show(ui);
+                caption(ui, note);
+            }
+            SoundView::ReadOnly(note) => {
+                readout(
+                    ui,
+                    boxcraft_i18n::tr("Sound"),
+                    if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
+                );
+                caption(ui, &note);
+            }
+            SoundView::Elsewhere => {
+                elsewhere(
+                    ui,
+                    boxcraft_i18n::tr("Sound"),
+                    if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
+                    boxcraft_i18n::tr("Sound is"),
+                );
+            }
+        }
     }
 }
 
-/// What the selected mode gives a QEMU disk guest on Linux. Bridged stays disabled there.
+#[derive(Debug, PartialEq, Eq)]
+enum SoundView {
+    Editable(&'static str),
+    ReadOnly(String),
+    Elsewhere,
+}
+
+fn sound_view(macos: bool, apple_host: bool, qemu_sound: bool, macos_guest: bool, fixed_disk: bool) -> SoundView {
+    if qemu_sound {
+        SoundView::Editable(if macos {
+            "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound."
+        } else {
+            "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound."
+        })
+    } else if apple_host && macos_guest {
+        SoundView::ReadOnly(
+            "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest)."
+                .into(),
+        )
+    } else if apple_host && fixed_disk {
+        SoundView::ReadOnly(format!(
+            "Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}"
+        ))
+    } else {
+        SoundView::Elsewhere
+    }
+}
+
+/// Whether a disk guest on this host can start with the mode. QEMU on Linux has Host-only and Internal,
+/// QEMU on Apple silicon has Host-only, and Hyper-V also bridges. A Mac cannot bridge, and says why below.
+pub(super) fn network_offered(mode: Network, runs_on_qemu: bool) -> bool {
+    network_offered_on(
+        super::PERSISTENT_HOST,
+        super::HYPERV_MANAGED_HOST,
+        super::DISK_NETWORK_HOST,
+        super::APPLE_MANAGED_HOST,
+        mode,
+        runs_on_qemu,
+    )
+}
+
+fn network_offered_on(
+    persistent_host: bool,
+    hyperv_host: bool,
+    disk_network_host: bool,
+    apple_host: bool,
+    mode: Network,
+    runs_on_qemu: bool,
+) -> bool {
+    match mode {
+        Network::Disconnected | Network::Nat => true,
+        Network::HostOnly => persistent_host || !disk_network_host || (apple_host && runs_on_qemu),
+        Network::Internal => persistent_host || !disk_network_host,
+        Network::Bridged => persistent_host || hyperv_host || !disk_network_host,
+    }
+}
+
+fn network_captions(
+    persistent_host: bool,
+    apple_host: bool,
+    mode: Network,
+    qemu_modes: bool,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if persistent_host || (apple_host && qemu_modes) {
+        let extra = apple_host.then_some("The Internal private segment is offered on Linux x86-64 hosts.");
+        (Some(network_note(mode)), extra)
+    } else if apple_host {
+        (
+            Some(
+                "Apple Virtualization disks offer Disconnected or NAT networking. Host-only is offered for QEMU disks, and the Internal private segment on Linux x86-64 hosts.",
+            ),
+            None,
+        )
+    } else {
+        (None, None)
+    }
+}
+
+/// What the selected mode gives a QEMU disk guest. Bridged stays disabled on a Mac.
 fn network_note(mode: Network) -> &'static str {
     match mode {
         Network::Disconnected => boxcraft_i18n::tr("Disconnected: the guest has no network adapter."),
@@ -2365,15 +2543,15 @@ fn saved(ui: &mut Ui, label: &'static str, value: &str) {
     });
 }
 
-/// A setting only a QEMU disk guest on Linux reads, on any other computer: its saved value and one line of why.
+/// A setting only a QEMU disk guest on Linux or a Mac reads, elsewhere: its saved value and one line of why.
 /// `subject` starts that line, as "Sound is".
 fn elsewhere(ui: &mut Ui, label: &'static str, value: &str, subject: &str) {
     readout(ui, label, value);
     caption(
         ui,
         &boxcraft_i18n::tf!(
-            "{subject} offered for QEMU disk guests on Linux x86-64. {elsewhere}",
-            "{subject}为 Linux x86-64 上的 QEMU 磁盘客户机提供。{elsewhere}",
+            "{subject} offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {elsewhere}",
+            "{subject}为 Linux x86-64 上的 QEMU 磁盘客户机和 Apple silicon Mac 提供。{elsewhere}",
             elsewhere = boxcraft_i18n::tr(ELSEWHERE)
         ),
     );
@@ -2468,16 +2646,325 @@ mod tests {
     }
 
     #[test]
-    fn only_network_modes_that_can_start_are_offered() {
-        use super::network_offered;
-        assert!(network_offered(Network::Disconnected) && network_offered(Network::Nat));
-        let (linux, managed) = (crate::PERSISTENT_HOST, crate::DISK_NETWORK_HOST);
-        for mode in [Network::HostOnly, Network::Internal] {
-            // Hyper-V and Apple disks refuse these modes, so their hosts keep the buttons disabled.
-            assert_eq!(network_offered(mode), linux || !managed);
+    fn choosing_a_macos_image_keeps_the_explicit_network_choice() {
+        for (preferred, selected) in [(Network::Nat, Network::Disconnected), (Network::Disconnected, Network::Nat)] {
+            let mut editor =
+                Editor::new(None, Definition { name: "Test Mac".into(), network: preferred, ..Default::default() });
+            editor.network = selected;
+            editor.suggest_macos(crate::macos::MacosPlan {
+                image: boxcraft_engine::RestoreImage {
+                    url: String::new(),
+                    version: "Test".into(),
+                    build: "Synthetic".into(),
+                    supported: true,
+                    cpus: 2,
+                    memory: 4 << 30,
+                },
+                size: None,
+                ipsw: None,
+            });
+            assert_eq!(editor.definition().unwrap().network, selected);
         }
-        // A Mac has disks of its own and cannot bridge them.
-        assert_eq!(network_offered(Network::Bridged), linux || crate::HYPERV_MANAGED_HOST || !managed);
+    }
+
+    #[test]
+    fn sound_settings_cover_linux_apple_qemu_and_elsewhere() {
+        use super::{Architecture, Category, Firmware, MachineId, Place, SoundView, sound_view};
+        use craft_ui::testing::Fixture;
+
+        let _ = Editor::qemu_disk_available(Architecture::X86_64, Firmware::Auto);
+
+        let mut editor = Editor::new(None, Definition { name: "Lab".into(), ..Definition::default() });
+        assert!(editor.qemu_sound_offered_with(true, false, |_, _| false));
+        assert!(!editor.qemu_sound_offered_with(false, false, |_, _| true));
+        editor.fixed_disk = true;
+        editor.runs_on_qemu = true;
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| false));
+        editor.runs_on_qemu = false;
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| true));
+        editor.fixed_disk = false;
+        editor.guest = "macOS 27".into();
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| true));
+        editor.guest = "Debian".into();
+
+        let mut probes = 0;
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 1);
+        editor.firmware = Firmware::Uefi;
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 2);
+
+        let mut existing =
+            Editor::new(Some(MachineId::new_v4()), Definition { name: "Saved".into(), ..Default::default() });
+        existing.runs_on_qemu = true;
+        assert!(existing.qemu_sound_offered_with(false, true, |_, _| false));
+        let mut switched = Editor::new(
+            Some(MachineId::new_v4()),
+            Definition { name: "Mac".into(), guest: "macOS 27".into(), ..Default::default() },
+        );
+        switched.runs_on_qemu = false;
+        switched.guest = "Debian".into();
+        assert!(switched.qemu_sound_offered_with(false, true, |_, _| true));
+
+        // Existing QEMU disk relabelled as macOS still runs in QEMU, so its sound stays editable.
+        let mut relabelled = Editor::new(
+            Some(MachineId::new_v4()),
+            Definition { name: "Lab".into(), guest: "macOS 27".into(), ..Default::default() },
+        );
+        relabelled.fixed_disk = true;
+        relabelled.runs_on_qemu = true;
+        assert!(relabelled.qemu_sound_offered_with(false, true, |_, _| panic!("should not probe")));
+
+        assert!(
+            matches!(sound_view(true, true, true, false, true), SoundView::Editable(note) if note.contains("CoreAudio"))
+        );
+        assert!(
+            matches!(sound_view(false, false, true, false, true), SoundView::Editable(note) if note.contains("PulseAudio"))
+        );
+        assert!(
+            matches!(sound_view(true, true, false, true, false), SoundView::ReadOnly(note) if note.contains("VirtIO sound device"))
+        );
+        assert!(
+            matches!(sound_view(true, true, false, false, true), SoundView::ReadOnly(note) if note.contains("Apple's Virtualization framework"))
+        );
+        assert_eq!(sound_view(false, false, false, false, false), SoundView::Elsewhere);
+
+        let mut shown = Editor::new(Some(MachineId::new_v4()), Definition { name: "Lab".into(), ..Default::default() });
+        shown.open_on(Place::Sound);
+        assert_eq!(shown.category, Category::Sound);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.show(ui);
+        });
+        fixture.room(egui::vec2(960., 720.)).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert!(texts.iter().any(|text| text.contains("Sound") || text.contains("Play guest sound")), "{texts:?}");
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn mac_sound_settings_offer_coreaudio_for_qemu_disks_only() {
+        use super::{Category, Place};
+        use craft_ui::testing::Fixture;
+        use std::{cell::RefCell, rc::Rc};
+        let render = |fixed_disk: bool, runs_on_qemu: bool, running: bool, guest: &str| {
+            let config = Definition {
+                name: "Lab".into(),
+                guest: guest.into(),
+                architecture: boxcraft_engine::Architecture::Aarch64,
+                ..Definition::default()
+            };
+            let mut editor = Editor::new(Some(boxcraft_engine::MachineId::new_v4()), config);
+            editor.fixed_disk = fixed_disk;
+            editor.runs_on_qemu = runs_on_qemu;
+            editor.running = running;
+            editor.open_on(Place::Sound);
+            assert_eq!(editor.category, Category::Sound);
+            let editor = Rc::new(RefCell::new(editor));
+            let shown = Rc::clone(&editor);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = shown.borrow_mut().show(ui);
+            });
+            fixture.room(egui::vec2(960., 720.)).settle();
+            let tree = fixture.tree();
+            let checkbox = tree.keys().into_iter().find(|key| {
+                tree.name_of(*key) == Some("Play guest sound on this computer")
+                    && format!("{:?}", tree.role_of(*key)).contains("CheckBox")
+            });
+            let disabled = checkbox.is_some_and(|key| tree.is_disabled_key(key));
+            let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+            (editor, fixture, checkbox, disabled, texts)
+        };
+
+        // Attached QEMU disk offers an enabled CheckBox that toggles `definition().sound`, and disables it while running.
+        let (qemu_editor, mut qemu_fixture, qemu_box, qemu_disabled, qemu_texts) = render(true, true, false, "Debian");
+        let qemu_key = qemu_box.expect("CoreAudio checkbox");
+        assert!(!qemu_disabled);
+        assert!(!qemu_editor.borrow().definition().unwrap().sound);
+        let target = qemu_fixture.target(qemu_key).expect("checkbox target");
+        qemu_fixture.click(&target);
+        qemu_fixture.settle();
+        assert!(qemu_editor.borrow().definition().unwrap().sound);
+        assert!(qemu_texts.iter().any(|text| text.contains("CoreAudio")), "{qemu_texts:?}");
+
+        let (_, _, running_box, running_disabled, _) = render(true, true, true, "Debian");
+        assert!(running_box.is_some());
+        assert!(running_disabled);
+
+        // An existing QEMU disk relabelled as macOS still runs in QEMU, so its sound card stays editable.
+        let (_, _, relabelled_box, _, _) = render(true, true, false, "macOS 27");
+        assert!(relabelled_box.is_some());
+
+        // An attached Apple Virtualization Linux disk explains that Apple's framework runs that disk.
+        let (_, _, apple_box, _, apple_texts) = render(true, false, false, "Debian");
+        assert!(apple_box.is_none());
+        assert!(
+            apple_texts.iter().any(|text| text.contains("Apple's Virtualization framework runs this machine's disk")),
+            "{apple_texts:?}"
+        );
+
+        // A diskless macOS machine explains Apple's VirtIO sound path rather than claiming sound is unused.
+        let (_, _, mac_guest_box, _, mac_texts) = render(false, false, false, "macOS 27");
+        assert!(mac_guest_box.is_none());
+        assert!(mac_texts.iter().any(|text| text.contains("VirtIO sound device")), "{mac_texts:?}");
+    }
+
+    #[test]
+    fn only_network_modes_that_can_start_are_offered() {
+        use super::{Architecture, Firmware, MachineId, network_captions, network_offered, network_offered_on};
+        for runs_on_qemu in [false, true] {
+            assert!(network_offered(Network::Disconnected, runs_on_qemu));
+            assert!(network_offered(Network::Nat, runs_on_qemu));
+            let (linux, managed) = (crate::PERSISTENT_HOST, crate::DISK_NETWORK_HOST);
+            let apple_qemu = crate::APPLE_MANAGED_HOST && runs_on_qemu;
+            // Hyper-V and Apple disks refuse Host-only, while QEMU disks on Linux and Apple silicon start it.
+            assert_eq!(network_offered(Network::HostOnly, runs_on_qemu), linux || !managed || apple_qemu);
+            assert_eq!(network_offered(Network::Internal, runs_on_qemu), linux || !managed);
+            // A Mac has disks of its own and cannot bridge them.
+            assert_eq!(
+                network_offered(Network::Bridged, runs_on_qemu),
+                linux || crate::HYPERV_MANAGED_HOST || !managed
+            );
+        }
+
+        // Apple silicon offers Host-only for QEMU disks only, never Internal or Bridged.
+        assert!(network_offered_on(false, false, true, true, Network::HostOnly, true));
+        assert!(!network_offered_on(false, false, true, true, Network::HostOnly, false));
+        assert!(!network_offered_on(false, false, true, true, Network::Internal, true));
+        assert!(!network_offered_on(false, false, true, true, Network::Bridged, true));
+        // Hyper-V offers Bridged, not Host-only or Internal.
+        assert!(network_offered_on(false, true, true, false, Network::Bridged, false));
+        assert!(!network_offered_on(false, true, true, false, Network::HostOnly, true));
+
+        // Captions reflect Linux, Apple silicon QEMU, Apple silicon native, and other hosts.
+        assert_eq!(network_captions(true, false, Network::HostOnly, false).1, None);
+        let (apple_qemu, apple_extra) = network_captions(false, true, Network::HostOnly, true);
+        assert!(apple_qemu.unwrap().starts_with("Host-only:"));
+        assert!(apple_extra.unwrap().contains("Linux x86-64"));
+        let (apple_native, apple_native_extra) = network_captions(false, true, Network::Nat, false);
+        assert!(apple_native.unwrap().contains("Host-only is offered for QEMU disks"));
+        assert_eq!(apple_native_extra, None);
+        assert_eq!(network_captions(false, false, Network::Nat, false), (None, None));
+
+        // QEMU network-mode eligibility checks macOS guests, fixed disks, existing diskless machines,
+        // and firmware-aware caching for changed diskless drafts.
+        let _ = Editor::qemu_disk_available(Architecture::X86_64, Firmware::Auto);
+        let mut editor = Editor::new(None, Definition { name: "Lab".into(), ..Definition::default() });
+        editor.guest = "macOS 27".into();
+        assert!(!editor.qemu_network_modes_with(true, |_, _| true));
+        editor.guest = "Debian".into();
+        editor.fixed_disk = true;
+        editor.runs_on_qemu = true;
+        assert!(editor.qemu_network_modes_with(true, |_, _| false));
+        editor.fixed_disk = false;
+
+        let mut probes = 0;
+        assert!(editor.qemu_network_modes_with(true, |_, _| {
+            probes += 1;
+            true
+        }));
+        // Same (architecture, firmware) hits the cache instead of probing again.
+        assert!(editor.qemu_network_modes_with(true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 1);
+        // Changing firmware re-probes instead of reusing the Auto result.
+        editor.firmware = Firmware::Uefi;
+        assert!(!editor.qemu_network_modes_with(true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 2);
+
+        // Unsaved Host-only resets back to NAT when the host does not offer it, while a saved value stays.
+        editor.network = Network::HostOnly;
+        editor.normalize_network_on(false, false, true, true, false);
+        assert_eq!(editor.network, Network::Nat);
+
+        let saved_config = Definition { name: "Saved".into(), network: Network::HostOnly, ..Definition::default() };
+        let mut saved = Editor::new(Some(MachineId::new_v4()), saved_config);
+        saved.runs_on_qemu = false;
+        assert!(!saved.qemu_network_modes_with(true, |_, _| true));
+        saved.normalize_network_on(false, false, true, true, false);
+        assert_eq!(saved.network, Network::HostOnly);
+
+        // Changing a saved diskless macOS machine to Debian re-probes instead of reusing saved macOS runs_on_qemu=false.
+        let saved_macos = Definition { name: "Mac".into(), guest: "macOS 27".into(), ..Definition::default() };
+        let mut switched = Editor::new(Some(MachineId::new_v4()), saved_macos);
+        switched.runs_on_qemu = false;
+        switched.guest = "Debian".into();
+        assert!(switched.qemu_network_modes_with(true, |_, _| true));
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn mac_network_settings_enable_host_only_for_qemu_and_disable_it_for_apple_disks() {
+        use super::{Category, Place};
+        use craft_ui::testing::Fixture;
+        let check = |runs_on_qemu: bool, guest: &str| {
+            let config = Definition {
+                name: "Lab".into(),
+                guest: guest.into(),
+                architecture: boxcraft_engine::Architecture::Aarch64,
+                network: Network::Nat,
+                ..Definition::default()
+            };
+            let mut editor = Editor::new(Some(boxcraft_engine::MachineId::new_v4()), config);
+            editor.fixed_disk = true;
+            editor.runs_on_qemu = runs_on_qemu;
+            editor.open_on(Place::Network);
+            assert_eq!(editor.category, Category::Network);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = editor.show(ui);
+            });
+            fixture.room(egui::vec2(960., 720.)).settle();
+            let tree = fixture.tree();
+            let disabled = |label: &str| {
+                let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(label)).expect(label);
+                tree.is_disabled_key(key)
+            };
+            let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+            (disabled("Host-only"), disabled("Internal"), disabled("Bridged"), texts)
+        };
+        let (host_only, internal, bridged, qemu_texts) = check(true, "Debian");
+        assert!((!host_only, internal, bridged) == (true, true, true));
+        assert!(qemu_texts.iter().any(|text| text.starts_with("NAT:")), "{qemu_texts:?}");
+
+        let (host_only, internal, bridged, apple_texts) = check(false, "Debian");
+        assert!((host_only, internal, bridged) == (true, true, true));
+        assert!(apple_texts.iter().any(|text| text.contains("Host-only is offered for QEMU disks")), "{apple_texts:?}");
+
+        let (host_only, internal, ..) = check(true, "macOS 27");
+        assert!(host_only && internal);
+
+        // Switching a diskless machine to a macOS label clears an unsaved Host-only pick back to NAT,
+        // even when the Network page is not the page currently rendered.
+        for existing in [None, Some(boxcraft_engine::MachineId::new_v4())] {
+            let mut draft = Editor::new(existing, Definition { name: "New".into(), ..Definition::default() });
+            draft.expanded = false;
+            draft.open_on(Place::General);
+            draft.network = Network::HostOnly;
+            draft.guest = "macOS 27".into();
+            let seen = std::rc::Rc::new(std::cell::Cell::new(Network::HostOnly));
+            let recorded = std::rc::Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = draft.show(ui);
+                recorded.set(draft.network);
+            });
+            fixture.room(egui::vec2(960., 720.)).settle();
+            drop(fixture);
+            assert_eq!(seen.get(), Network::Nat);
+        }
     }
 
     #[test]
@@ -2695,5 +3182,24 @@ mod tests {
         // Advertise only the firmware the current configuration does not use.
         editor.iso_boot_modes = Some((firmware != Firmware::Bios, firmware != Firmware::Uefi));
         assert!(editor.boot_offer(&Status::NativeReady, false).unwrap_err().contains(firmware.label()));
+    }
+
+    #[test]
+    fn system_settings_offer_free_memory_override_on_every_host() {
+        use super::{MachineId, Place};
+        use craft_ui::testing::Fixture;
+
+        let mut editor =
+            Editor::new(Some(MachineId::new_v4()), Definition { name: "Lab".into(), ..Default::default() });
+        editor.open_on(Place::System);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = editor.show(ui);
+        });
+        fixture.room(egui::vec2(960., 720.)).settle();
+        assert!(
+            fixture.texts().iter().any(|run| run.text.contains("Allow starting without enough free host memory")),
+            "{:?}",
+            fixture.texts()
+        );
     }
 }

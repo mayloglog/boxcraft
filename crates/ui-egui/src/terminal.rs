@@ -78,7 +78,8 @@ impl SerialView {
             let (data, closed) = port.take();
             self.screen.feed(&data);
             if closed {
-                let problem = boxcraft_i18n::tr("The guest's serial port closed. The guest may have stopped.").to_owned();
+                let problem =
+                    boxcraft_i18n::tr("The guest's serial port closed. The guest may have stopped.").to_owned();
                 announce(ctx, problem.clone(), Politeness::Assertive);
                 (self.port, self.problem) = (None, Some(problem));
             }
@@ -87,7 +88,9 @@ impl SerialView {
 
     /// Send typed bytes. A failure ends the connection and says why.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let Some(port) = &mut self.port else { return Err(boxcraft_i18n::tr("The serial terminal is not connected.").into()) };
+        let Some(port) = &mut self.port else {
+            return Err(boxcraft_i18n::tr("The serial terminal is not connected.").into());
+        };
         port.send(bytes)
     }
 

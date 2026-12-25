@@ -566,6 +566,12 @@ impl Manager {
         if floppy.is_some() {
             self.floppy_drive(id)?;
         }
+        if floppy.is_some_and(|(_, writable)| writable) && self.is_disposable(id) {
+            return Err(
+                "A disposable session attaches floppy images read-only. Clear the writable option or shut the guest down first."
+                    .into(),
+            );
+        }
         // Another client may have added machines since this one loaded the library.
         let current = boxcraft_io::load(&self.path).map_err(|e| e.to_string())?;
         media::set_floppy(&self.path, id, floppy, |known| current.machines.iter().any(|m| m.id == known))
@@ -645,17 +651,29 @@ impl Manager {
         })
     }
 
-    /// Copy the current disk contents. Snapshots, runtime identity and TPM state stay with the
-    /// source: a clone that keeps the TPM setting gets a new, empty TPM at its first start.
+    /// Copy the current disk contents (system and any attached data disks). Snapshots, runtime
+    /// identity and TPM state stay with the source: a clone that keeps the TPM setting gets a new,
+    /// empty TPM at its first start.
     pub fn clone_machine(&mut self, id: MachineId, name: String) -> Result<MachineId, String> {
-        if !self.get(id).map_err(|e| e.to_string())?.data_disks.is_empty() {
-            return Err("Cloning a machine with data disks is not supported. Clone copies the system disk only.".into());
-        }
+        self.clone_machine_with_mode(id, name, crate::CloneMode::CurrentState)
+    }
+
+    /// Make an independent, powered-off copy of a machine's disks. [`crate::CloneMode::CurrentState`]
+    /// copies only the current state of the system and attached data disks; [`crate::CloneMode::FullHistory`]
+    /// also preserves offline QCOW2 snapshots, the snapshot tree, saved UEFI variables and remapped
+    /// snapshot metadata, while never copying TPM state, live-memory snapshots, port forwards or shares.
+    pub fn clone_machine_with_mode(
+        &mut self,
+        id: MachineId,
+        name: String,
+        mode: crate::CloneMode,
+    ) -> Result<MachineId, String> {
         self.without_encryption(id, "A clone")?;
-        // A running guest holds its image open. Say so here, before a disk tool reports the lock.
+        // A running or suspended guest holds active or saved runtime state. Say so before copying disks.
         if self.is_running(id) {
             return Err("Shut down the machine before cloning it".into());
         }
+        self.not_suspended(id)?;
         let source = self.lease(id)?;
         let mut machine = self.get(id).map_err(|e| e.to_string())?.clone();
         let new_id = MachineId::new_v4();
@@ -668,9 +686,13 @@ impl Manager {
         // Host folder access is granted per machine, never copied.
         machine.shares.clear();
         machine.disk = Some(Disk { id: MachineId::new_v4(), ..source.disk.clone() });
+        for disk in &mut machine.data_disks {
+            disk.id = MachineId::new_v4();
+        }
         let mut next = self.library.clone();
         next.machines.push(machine);
-        storage::copy_disk(&self.path, &self.library, &next, new_id, &source).map_err(|e| e.to_string())?;
+        storage::copy_disk_with_mode(&self.path, &self.library, &next, new_id, &source, mode)
+            .map_err(|e| e.to_string())?;
         self.library = next;
         Ok(new_id)
     }
@@ -820,6 +842,14 @@ impl Manager {
             config.memory_mib = memory_mib;
         }
         config.validate().map_err(|e| e.to_string())?;
+        for (snap_name, cpus, memory_mib) in raw.snapshot_resources() {
+            let mut historical = config.clone();
+            historical.cpus = cpus;
+            historical.memory_mib = memory_mib;
+            historical
+                .validate()
+                .map_err(|e| format!("VirtualBox snapshot “{snap_name}” has unsupported hardware settings: {e}"))?;
+        }
         qemu_import(&config)?;
         let disk = Disk { id: MachineId::new_v4(), gib: config.disk_gib, architecture, firmware };
         let data_disks = extra
@@ -1530,17 +1560,28 @@ mod tests {
         let argv = manager.qemu_preview(id).unwrap().join(" ");
         assert!(argv.contains("bus=ide.1,unit=0,drive=data0") && argv.contains("bus=ide.5,unit=0,drive=data2"));
         // Restoring a snapshot taken before the data disks existed is refused for mismatched topology;
-        // a new offline snapshot covers all attached disks and blocks removing a disk it includes.
+        // appliance export still refuses data disks, while current-state and full-history clones copy all disks.
         for error in [
             manager.snapshot(id, "Before", SnapshotAction::Restore).unwrap_err(),
-            manager.clone_machine(id, "Copy".into()).unwrap_err(),
             manager
                 .export_appliance(id, &dir.path().join("out.ova"), ApplianceExport::Ova, Default::default())
                 .unwrap_err(),
         ] {
             assert!(error.contains("data disk"), "{error}");
         }
+        let current_copy = manager.clone_machine(id, "Current copy".into()).unwrap();
+        assert_eq!(manager.get(current_copy).unwrap().data_disks.len(), 3);
+        assert!(manager.snapshots(current_copy).unwrap().is_empty());
+        manager.remove_deleting_files(current_copy).unwrap();
+
         manager.snapshot(id, "After", SnapshotAction::Create).unwrap();
+        let history_copy =
+            manager.clone_machine_with_mode(id, "History copy".into(), crate::CloneMode::FullHistory).unwrap();
+        assert_eq!(manager.get(history_copy).unwrap().data_disks.len(), 3);
+        assert_eq!(manager.snapshots(history_copy).unwrap(), ["Before", "After"]);
+        manager.snapshot(history_copy, "After", SnapshotAction::Restore).unwrap();
+        assert!(manager.snapshot(history_copy, "Before", SnapshotAction::Restore).unwrap_err().contains("data disk"));
+        manager.remove_deleting_files(history_copy).unwrap();
         assert!(manager.remove_data_disk(id, first.id).unwrap_err().contains("snapshots"));
         manager.snapshot(id, "After", SnapshotAction::Delete).unwrap();
         manager.snapshot(id, "Before", SnapshotAction::Delete).unwrap();

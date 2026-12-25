@@ -327,7 +327,14 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             "Installer ISO whose suggested hardware and guest label the definition starts from, as plan_installer reports them. Other arguments override the suggestions. The path is not saved",
         );
         let create = object(create, &["name"]);
-        let clone = object(json!({"id":id(), "name":string("Unique name for the copy")}), &["id", "name"]);
+        let clone = object(
+            json!({
+                "id":id(),
+                "name":string("Unique name for the copy"),
+                "with_snapshots":{"type":"boolean","description":"Copy offline QCOW2 snapshot history, snapshot tree, saved UEFI variables and snapshot metadata too. Defaults to false (current state only). QEMU disks only"},
+            }),
+            &["id", "name"],
+        );
         let resize = object(
             json!({"id":id(), "gib":{"type":"integer","minimum":1,"description":"New capacity in GiB, larger than the current one"}}),
             &["id", "gib"],
@@ -368,6 +375,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             json!({
                 "id":id(),
                 "installer":read_path("Installer ISO to boot once with the writable disk attached"),
+                "disposable":{"type":"boolean","description":"Boot a QEMU disk guest against temporary disk, UEFI variable and TPM overlays that are discarded when the guest stops. Incompatible with installer, suspended and encrypted machines. Writable shared folders still write to the host"},
             }),
             &["id"],
         );
@@ -392,7 +400,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
                 "product_key":{"type":"string","maxLength":32,"description":"Windows media: product key. Without it Windows is installed without a key and is not activated. It is never shown in a result"},
                 "accept_license":consent("Windows media: true only when the user accepts the Microsoft Software License Terms. Otherwise Setup shows them in the console"),
                 "unverified_media":consent("Windows media: true only after the user compared the SHA-256 the first refusal reports with the value Microsoft publishes and trusts the file"),
-                "no_virtio_drivers":consent("Windows on an Arm64 machine: true leaves the VirtIO driver disc out, so Windows has no network until its driver is added. Otherwise false"),
+                "no_virtio_drivers":consent("Windows media: true leaves the VirtIO driver disc out, so Windows has no QEMU guest agent, and on an Arm64 machine no network, until they are added. Otherwise false"),
             }),
             &[
                 "id",
@@ -487,7 +495,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             tool(
                 "clone_machine",
                 "Clone machine",
-                "Make an independent, powered-off copy of a disk guest under a new name, without its snapshot history.",
+                "Make an independent, powered-off copy of a disk guest (including attached data disks) under a new name. Defaults to current state only; set with_snapshots true on a QEMU disk to include offline snapshot history.",
                 clone,
                 Effect::Files,
             ),

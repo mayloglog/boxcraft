@@ -42,8 +42,9 @@ pub fn uefi_variables_note(architecture: Architecture) -> String {
 /// What an appliance (`appliance`) or a bare disk export of this machine holds and leaves out.
 /// The export itself reports the same sentences.
 pub fn export_notes(config: &Definition, appliance: bool) -> (Vec<String>, Vec<String>) {
-    let mut carried =
-        vec![boxcraft_i18n::tr("The current contents of the system disk, compared with the source sector by sector.").into()];
+    let mut carried = vec![
+        boxcraft_i18n::tr("The current contents of the system disk, compared with the source sector by sector.").into(),
+    ];
     let mut left = Vec::new();
     if appliance {
         carried.push(format!(

@@ -31,9 +31,19 @@ pub(super) const SNAPSHOT_META: &str = "snapshot-meta";
 pub(super) const SNAPSHOT_TX: &str = "snapshot-tx.json";
 pub(super) const RESTORED_META: &str = "restored-meta.json";
 pub(super) const TX_SYSTEM: &str = "tx-system.qcow2";
+pub(super) const TX_STAGE_SYSTEM: &str = "tx-stage-system.qcow2";
 pub(super) const TX_VARS: &str = "tx-vars.fd";
 pub(super) const TX_SAVE_VARS: &str = "tx-save-vars.fd";
 pub(super) const TX_SAVE_META: &str = "tx-save-meta.json";
+pub(super) const TX_SAVE_META_TMP: &str = "tx-save-meta.tmp";
+pub(super) const TX_RESTORED_META_TMP: &str = "tx-restored-meta.tmp";
+pub(super) const TX_JOURNAL_TMP: &str = "tx-journal.tmp";
+pub(super) const TX_COPY_TMP: &str = "tx-copy.tmp";
+pub(super) const TX_VARS_STAGE: &str = "tx-vars-stage.fd";
+pub(super) const TX_VARS_ASIDE: &str = "tx-vars-aside.fd";
+pub(super) const TX_SPEC: &str = "tx-spec.json.tmp";
+pub(super) const TX_ENCRYPT: &str = "tx-encrypt.qcow2";
+pub(super) const TX_ALLOC_DATA: &str = "tx-alloc-data.qcow2";
 
 const MAX_META_BYTES: u64 = 64 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 256 * 1024;
@@ -141,6 +151,10 @@ pub(super) fn tx_data_name(id: MachineId) -> String {
     format!("tx-data-{id}.qcow2")
 }
 
+pub(super) fn tx_stage_data_name(id: MachineId) -> String {
+    format!("tx-stage-data-{id}.qcow2")
+}
+
 pub(super) fn data_rel_name(id: MachineId) -> String {
     format!("data-{id}.qcow2")
 }
@@ -236,7 +250,24 @@ fn valid_deletion(rel: &str) -> bool {
 }
 
 fn is_staging_entry(name: &str) -> bool {
-    matches!(name, TX_SYSTEM | TX_VARS | TX_SAVE_VARS | TX_SAVE_META) || is_uuid_file(name, "tx-data-", ".qcow2")
+    matches!(
+        name,
+        TX_SYSTEM
+            | TX_STAGE_SYSTEM
+            | TX_VARS
+            | TX_SAVE_VARS
+            | TX_SAVE_META
+            | TX_SAVE_META_TMP
+            | TX_RESTORED_META_TMP
+            | TX_JOURNAL_TMP
+            | TX_COPY_TMP
+            | TX_VARS_STAGE
+            | TX_VARS_ASIDE
+            | TX_SPEC
+            | TX_ENCRYPT
+            | TX_ALLOC_DATA
+    ) || is_uuid_file(name, "tx-data-", ".qcow2")
+        || is_uuid_file(name, "tx-stage-data-", ".qcow2")
 }
 
 fn clean_stray_staging(dir: &Path) -> Result<(), Error> {
@@ -245,7 +276,7 @@ fn clean_stray_staging(dir: &Path) -> Result<(), Error> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if is_staging_entry(name) {
+        if is_staging_entry(name) || super::folder::is_snapshots_craft_tmp(name) {
             let path = entry.path();
             drop(private_file(&path)?);
             fs::remove_file(&path)?;
@@ -322,10 +353,11 @@ pub(super) fn stage_meta_file(dir: &Path, meta: &SnapshotMeta) -> Result<(), Err
     if lstat_exists(&dst)? {
         drop(private_file(&dst)?);
     }
-    let mut stage = tempfile::Builder::new().prefix("meta-").tempfile_in(dir)?;
-    stage.write_all(&serde_json::to_vec_pretty(meta)?)?;
-    stage.as_file().sync_all()?;
-    os::replace(stage.into_temp_path(), &dst)?;
+    let (stage, mut file) = os::StagedFile::create(dir, TX_SAVE_META_TMP)?;
+    file.write_all(&serde_json::to_vec_pretty(meta)?)?;
+    file.sync_all()?;
+    drop(file);
+    stage.replace(&dst)?;
     Ok(())
 }
 
@@ -334,10 +366,11 @@ fn write_restored_meta(dir: &Path, restored: &RestoredMeta) -> Result<(), Error>
     if lstat_exists(&dst)? {
         drop(private_file(&dst)?);
     }
-    let mut stage = tempfile::Builder::new().prefix("restored-").tempfile_in(dir)?;
-    stage.write_all(&serde_json::to_vec_pretty(restored)?)?;
-    stage.as_file().sync_all()?;
-    os::replace(stage.into_temp_path(), &dst)?;
+    let (stage, mut file) = os::StagedFile::create(dir, TX_RESTORED_META_TMP)?;
+    file.write_all(&serde_json::to_vec_pretty(restored)?)?;
+    file.sync_all()?;
+    drop(file);
+    stage.replace(&dst)?;
     Ok(())
 }
 
@@ -449,6 +482,9 @@ pub(super) fn recover(dir: &Path) -> Result<(), Error> {
     os::sync_dir(dir)?;
     fs::remove_file(&tx_path)?;
     os::sync_dir(dir)?;
+    // Best-effort sweep of scratch files after the transaction is durably retired: a cleanup
+    // failure here must never report a committed transaction as failed or trigger rollback.
+    let _ = clean_stray_staging(dir);
     Ok(())
 }
 
@@ -472,10 +508,11 @@ pub(super) fn commit(dir: &Path, system_target: &Path, journal: &Journal) -> Res
     if lstat_exists(&tx_dst)? {
         drop(private_file(&tx_dst)?);
     }
-    let mut stage = tempfile::Builder::new().prefix("tx-journal-").tempfile_in(dir)?;
-    stage.write_all(&serde_json::to_vec_pretty(journal)?)?;
-    stage.as_file().sync_all()?;
-    os::replace(stage.into_temp_path(), &tx_dst)?;
+    let (stage, mut file) = os::StagedFile::create(dir, TX_JOURNAL_TMP)?;
+    file.write_all(&serde_json::to_vec_pretty(journal)?)?;
+    file.sync_all()?;
+    drop(file);
+    stage.replace(&tx_dst)?;
     os::sync_dir(dir)?;
 
     if let Err(err) = fs::rename(&tx_system, system_target) {
@@ -639,5 +676,73 @@ mod tests {
         assert!(!saved_meta_path(dir, "Gone").exists());
         purge_snapshot_meta(dir, "Keep").unwrap();
         assert!(!saved_meta_path(dir, "Keep").exists());
+    }
+
+    #[test]
+    fn recover_sweeps_every_staged_file_and_craft_tmp_while_preserving_foreign_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let data_id = MachineId::new_v4();
+        let write = |name: &str, bytes: &[u8]| {
+            os::create_new(&dir.join(name)).unwrap().write_all(bytes).unwrap();
+        };
+
+        let leftovers = [
+            TX_SYSTEM.to_owned(),
+            TX_STAGE_SYSTEM.to_owned(),
+            tx_data_name(data_id),
+            tx_stage_data_name(data_id),
+            TX_VARS.to_owned(),
+            TX_SAVE_VARS.to_owned(),
+            TX_SAVE_META.to_owned(),
+            TX_SAVE_META_TMP.to_owned(),
+            TX_RESTORED_META_TMP.to_owned(),
+            TX_JOURNAL_TMP.to_owned(),
+            TX_COPY_TMP.to_owned(),
+            TX_VARS_STAGE.to_owned(),
+            TX_VARS_ASIDE.to_owned(),
+            TX_SPEC.to_owned(),
+            TX_ENCRYPT.to_owned(),
+            TX_ALLOC_DATA.to_owned(),
+            ".snapshots.json.4242-0.craft_tmp".to_owned(),
+        ];
+        for name in &leftovers {
+            write(name, b"partial");
+        }
+        write("snapshot-unfinished", b"foreign");
+        write(".notes.12345-0.craft_tmp", b"other-temp");
+        write("disk.qcow2", b"published");
+
+        recover(dir).unwrap();
+        for name in &leftovers {
+            assert!(!dir.join(name).exists(), "{name} should have been swept");
+        }
+        assert_eq!(fs::read(dir.join("snapshot-unfinished")).unwrap(), b"foreign");
+        assert_eq!(fs::read(dir.join(".notes.12345-0.craft_tmp")).unwrap(), b"other-temp");
+        assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), b"published");
+
+        // Roll-forward also sweeps any scratch temp files left after the commit point.
+        write(TX_RESTORED_META_TMP, b"partial");
+        write(".snapshots.json.4242-1.craft_tmp", b"partial");
+        let change = Change::default();
+        let journal = Journal::from_change(vec![], vec![], &change, Plan::default(), vec![], vec![], None);
+        write(SNAPSHOT_TX, &serde_json::to_vec(&journal).unwrap());
+        recover(dir).unwrap();
+        assert!(!dir.join(SNAPSHOT_TX).exists());
+        assert!(!dir.join(TX_RESTORED_META_TMP).exists());
+        assert!(!dir.join(".snapshots.json.4242-1.craft_tmp").exists());
+        assert_eq!(fs::read(dir.join("snapshot-unfinished")).unwrap(), b"foreign");
+
+        // A symlink at a known staging name is refused and never unlinked.
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("outside");
+            fs::write(&target, b"keep").unwrap();
+            let link = dir.join(TX_STAGE_SYSTEM);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(recover(dir).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"keep");
+            fs::remove_file(&link).unwrap();
+        }
     }
 }
