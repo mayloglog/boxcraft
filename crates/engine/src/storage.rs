@@ -291,6 +291,7 @@ fn portable(mut machine: super::Machine) -> super::Machine {
     machine.config.render_node = None;
     machine.config.remote_display = None;
     machine.config.autostart = false;
+    machine.config.microphone = false;
     machine
 }
 
@@ -509,6 +510,7 @@ impl Manager {
         machine.config.firmware = disk.firmware;
         machine.config.secure_boot = secure_boot;
         machine.config.network = super::Network::Disconnected;
+        machine.config.microphone = false;
         machine.disk = Some(disk);
         machine.config.validate().map_err(|e| e.to_string())?;
         let taken = machine.config.name.to_lowercase();
@@ -751,8 +753,9 @@ impl Manager {
         // A clone has its own network identity and must not inherit host listeners.
         machine.forwards.clear();
         machine.config.remote_display = None;
-        // Host folder access is granted per machine, never copied.
+        // Host folder and microphone access are granted per machine, never copied.
         machine.shares.clear();
+        machine.config.microphone = false;
         machine.disk = Some(Disk { id: MachineId::new_v4(), ..source.disk.clone() });
         for disk in &mut machine.data_disks {
             disk.id = MachineId::new_v4();

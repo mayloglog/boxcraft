@@ -1412,6 +1412,16 @@ impl Desktop {
                 let socket = self.manager.get(running.id).is_ok_and(|m| m.config.serial == Serial::Socket);
                 running.serial_socket = Some(socket && self.manager.serial_port(running.id).is_ok());
             }
+            if running.microphone_shared.is_none() {
+                let qemu_disk = running.session.persistent()
+                    && running.session.has_disk()
+                    && !running.session.installing()
+                    && (PERSISTENT_HOST
+                        || self.manager.disk_engine(running.id) == Some(boxcraft_engine::DiskEngine::Qemu));
+                let shared =
+                    qemu_disk && self.manager.get(running.id).is_ok_and(|m| m.config.sound && m.config.microphone);
+                running.microphone_shared = Some(shared);
+            }
             running.show(ui, self.manager.path(), view, self.preferences.get().console.scaling);
             self.dialogs.show_pending::<eframe::Frame>(None);
             return;

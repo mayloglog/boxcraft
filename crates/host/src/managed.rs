@@ -2575,38 +2575,46 @@ fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     assert_eq!(crate::meminfo(meminfo).total_mib, Some(15625));
 }
 
-// Playback only: the codec has no input and `in.voices=0` keeps QEMU from opening a capture stream.
+// Playback-only keeps `in.voices=0` and uses `hda-output` so QEMU never opens a capture stream.
+// Opt-in microphone switches to `hda-micro` with `in.voices=1`.
 // PipeWire hosts serve the same PulseAudio socket through pipewire-pulse.
-const SOUND: [&str; 4] = ["-device", "intel-hda", "-device", "hda-output,audiodev=sound"];
+const SOUND_PLAYBACK: [&str; 4] = ["-device", "intel-hda", "-device", "hda-output,audiodev=sound"];
+const SOUND_DUPLEX: [&str; 4] = ["-device", "intel-hda", "-device", "hda-micro,audiodev=sound"];
 
-/// QEMU's PulseAudio output. Unless it is told the server, QEMU refuses to start when
+/// QEMU's PulseAudio backend. Unless it is told the server, QEMU refuses to start when
 /// `$XDG_RUNTIME_DIR/pulse/pid` is missing, as it is in a Flatpak sandbox, so `PULSE_SERVER` is passed on.
-fn audiodev(server: Option<&str>) -> String {
+fn audiodev(server: Option<&str>, microphone: bool) -> String {
+    let voices = u8::from(microphone);
     match server.filter(|server| !server.is_empty()) {
-        Some(server) => format!("pa,id=sound,in.voices=0,server={}", server.replace(',', ",,")),
-        None => "pa,id=sound,in.voices=0".into(),
+        Some(server) => format!("pa,id=sound,in.voices={voices},server={}", server.replace(',', ",,")),
+        None => format!("pa,id=sound,in.voices={voices}"),
     }
 }
 
 #[test]
 fn the_sound_server_of_the_environment_is_named_to_qemu() {
-    assert_eq!(audiodev(None), "pa,id=sound,in.voices=0");
-    assert_eq!(audiodev(Some("")), "pa,id=sound,in.voices=0");
+    assert_eq!(audiodev(None, false), "pa,id=sound,in.voices=0");
+    assert_eq!(audiodev(Some(""), false), "pa,id=sound,in.voices=0");
+    assert_eq!(audiodev(None, true), "pa,id=sound,in.voices=1");
     assert_eq!(
-        audiodev(Some("unix:/run/flatpak/pulse/native")),
+        audiodev(Some("unix:/run/flatpak/pulse/native"), false),
         "pa,id=sound,in.voices=0,server=unix:/run/flatpak/pulse/native"
     );
-    assert_eq!(audiodev(Some("a,b")), "pa,id=sound,in.voices=0,server=a,,b");
+    assert_eq!(
+        audiodev(Some("unix:/run/flatpak/pulse/native"), true),
+        "pa,id=sound,in.voices=1,server=unix:/run/flatpak/pulse/native"
+    );
+    assert_eq!(audiodev(Some("a,b"), false), "pa,id=sound,in.voices=0,server=a,,b");
 }
 
 /// The `-audiodev` option of a QEMU disk boot: CoreAudio on a Mac and PulseAudio (or PipeWire's
-/// PulseAudio socket) elsewhere, always playback-only with `in.voices=0`.
-fn sound_arg(server: Option<&str>) -> String {
-    sound_arg_for(cfg!(target_os = "macos"), server)
+/// PulseAudio socket) elsewhere. Capture stays off (`in.voices=0`) unless `microphone` is opted in.
+fn sound_arg(server: Option<&str>, microphone: bool) -> String {
+    sound_arg_for(cfg!(target_os = "macos"), server, microphone)
 }
 
-fn sound_arg_for(macos: bool, server: Option<&str>) -> String {
-    if macos { "coreaudio,id=sound,in.voices=0".into() } else { audiodev(server) }
+fn sound_arg_for(macos: bool, server: Option<&str>, microphone: bool) -> String {
+    if macos { format!("coreaudio,id=sound,in.voices={}", u8::from(microphone)) } else { audiodev(server, microphone) }
 }
 
 fn preflight_coreaudio(
@@ -2656,9 +2664,16 @@ fn sound_preflight_names_the_missing_backend() {
     );
     assert_eq!(coreaudio_backend("Available audio drivers:\nnone\ncoreaudio\nwav\n"), Ok(()));
     assert!(coreaudio_backend("Available audio drivers:\nnone\nwav\n").unwrap_err().contains("CoreAudio output"));
-    assert_eq!(sound_arg_for(true, Some("unix:/tmp/pulse")), "coreaudio,id=sound,in.voices=0");
-    assert_eq!(sound_arg_for(false, None), "pa,id=sound,in.voices=0");
-    assert_eq!(sound_arg(None), sound_arg_for(cfg!(target_os = "macos"), None));
+    assert_eq!(sound_arg_for(true, Some("unix:/tmp/pulse"), false), "coreaudio,id=sound,in.voices=0");
+    assert_eq!(sound_arg_for(true, Some("unix:/tmp/pulse"), true), "coreaudio,id=sound,in.voices=1");
+    assert_eq!(sound_arg_for(false, None, false), "pa,id=sound,in.voices=0");
+    assert_eq!(sound_arg_for(false, None, true), "pa,id=sound,in.voices=1");
+    assert_eq!(sound_arg(None, false), sound_arg_for(cfg!(target_os = "macos"), None, false));
+    assert_eq!(sound_arg(None, true), sound_arg_for(cfg!(target_os = "macos"), None, true));
+    assert!(unsupported_microphone(false, false, true).is_some());
+    assert!(unsupported_microphone(true, false, true).is_none());
+    assert!(unsupported_microphone(false, true, true).is_none());
+    assert!(unsupported_microphone(false, false, false).is_none());
 
     let arm_sound = Definition { architecture: Architecture::Aarch64, sound: true, ..Default::default() };
     let x86_sound = Definition { architecture: Architecture::X86_64, sound: true, ..Default::default() };
@@ -2914,6 +2929,16 @@ fn unsupported_sound(linux: bool, macos: bool, sound: bool) -> Option<(&'static 
                 "Sound for a QEMU disk guest needs a Linux or macOS host so far. Turn Sound off in Settings → Sound.",
             )
             .into(),
+        )
+    })
+}
+
+fn unsupported_microphone(linux: bool, macos: bool, microphone: bool) -> Option<(&'static str, String)> {
+    (microphone && !linux && !macos).then(|| {
+        (
+            "microphone",
+            "Microphone input for a QEMU disk guest needs a Linux or macOS host so far. Turn Microphone off in Settings → Sound."
+                .into(),
         )
     })
 }
@@ -3266,8 +3291,11 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
     if cfg!(target_os = "linux") {
         return refused;
     }
-    // Sound and CPU scheduling priority have no checked backend on Windows QEMU yet.
+    // Sound, microphone and CPU scheduling priority have no checked backend on Windows QEMU yet.
     if let Some(entry) = unsupported_sound(false, cfg!(target_os = "macos"), cfg.sound) {
+        refused.push(entry);
+    }
+    if let Some(entry) = unsupported_microphone(false, cfg!(target_os = "macos"), cfg.microphone) {
         refused.push(entry);
     }
     if let Some(entry) = unsupported_priority(false, cfg!(target_os = "macos"), cfg.cpu_priority) {
@@ -3479,13 +3507,14 @@ pub enum LinuxOnly {
     InternalNetwork,
     NetworkDelay,
     Sound,
+    Microphone,
     SecureBoot,
     CpuAffinity,
     CpuPriority,
 }
 
 impl LinuxOnly {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::SecondMonitor,
         Self::Tpm,
         Self::Clipboard,
@@ -3495,6 +3524,7 @@ impl LinuxOnly {
         Self::InternalNetwork,
         Self::NetworkDelay,
         Self::Sound,
+        Self::Microphone,
         Self::SecureBoot,
         Self::CpuAffinity,
         Self::CpuPriority,
@@ -3512,6 +3542,7 @@ impl LinuxOnly {
             Self::InternalNetwork => "The Internal network",
             Self::NetworkDelay => "A network delay",
             Self::Sound => "Sound",
+            Self::Microphone => "Microphone input",
             Self::SecureBoot => "Secure Boot",
             Self::CpuAffinity => "Host CPU affinity",
             Self::CpuPriority => "CPU scheduling priority",
@@ -3530,6 +3561,7 @@ impl LinuxOnly {
             Self::InternalNetwork => "config.network",
             Self::NetworkDelay => "config.network_delay_ms",
             Self::Sound => "config.sound",
+            Self::Microphone => "config.microphone",
             Self::SecureBoot => "config.secure_boot",
             Self::CpuAffinity => "config.cpu_affinity",
             Self::CpuPriority => "config.cpu_priority",
@@ -3573,6 +3605,10 @@ impl LinuxOnly {
             Self::InternalNetwork => asking.network = Network::Internal,
             Self::NetworkDelay if asking.network_delay_ms == 0 => asking.network_delay_ms = 20,
             Self::Sound => asking.sound = true,
+            Self::Microphone => {
+                asking.sound = true;
+                asking.microphone = true;
+            }
             Self::CpuAffinity if asking.cpu_affinity.is_empty() => asking.cpu_affinity = vec![0],
             Self::CpuPriority if asking.cpu_priority.is_normal() => {
                 asking.cpu_priority = boxcraft_model::CpuPriority::Low;
@@ -3594,6 +3630,7 @@ impl LinuxOnly {
             Self::InternalNetwork => cfg.network == Network::Internal,
             Self::NetworkDelay => cfg.network_delay_ms > 0,
             Self::Sound => cfg.sound,
+            Self::Microphone => cfg.microphone,
             Self::SecureBoot => !cfg.secure_boot.is_off(),
             Self::CpuAffinity => !cfg.cpu_affinity.is_empty(),
             Self::CpuPriority => !cfg.cpu_priority.is_normal(),
@@ -3825,7 +3862,10 @@ fn command_with_backing(
         cmd.args(tpm_args(arm));
     }
     if cfg.sound && plan.setup.is_none() {
-        cmd.arg("-audiodev").arg(sound_arg(std::env::var("PULSE_SERVER").ok().as_deref())).args(SOUND);
+        let devices = if cfg.microphone { SOUND_DUPLEX } else { SOUND_PLAYBACK };
+        cmd.arg("-audiodev")
+            .arg(sound_arg(std::env::var("PULSE_SERVER").ok().as_deref(), cfg.microphone))
+            .args(devices);
     }
     if run.balloon {
         cmd.args(BALLOON);
@@ -5678,12 +5718,72 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
     // A host-local clock is asked for by name.
     assert!(has(&disk, "-rtc", "base=localtime"));
     // A disk boot with sound plays through an output-only codec and opens no capture stream. An install has no card.
-    let expected_sound = sound_arg(None);
+    let expected_sound = sound_arg(None, false);
     assert!(
         disk.iter().any(|arg| arg.starts_with(&expected_sound)) && has(&disk, "-device", "hda-output,audiodev=sound")
     );
     assert!(!disk.iter().any(|arg| arg.contains("hda-duplex") || arg.contains("hda-micro")));
     assert!(!argv(Network::Nat, Some(true)).iter().any(|arg| arg.contains("audiodev") || arg.contains("hda")));
+    // Opt-in microphone switches to hda-micro with one input voice on disk boots only, never on guided setup.
+    {
+        let mic_cfg = Definition { sound: true, microphone: true, ..Default::default() };
+        let path = Path::new("/nonexistent");
+        let run = Instance {
+            dir: path.into(),
+            token: MachineId::nil(),
+            id: MachineId::nil(),
+            guided: false,
+            optical: false,
+            floppy: false,
+            network: false,
+            clipboard: Default::default(),
+            live: false,
+            disposable: false,
+            emulated: false,
+            balloon: false,
+        };
+        let boot = Boot {
+            id: run.id,
+            config: &mic_cfg,
+            dir: path,
+            image: path,
+            key: None,
+            data: &[],
+            forwards: &[],
+            shares: &[],
+            efi: None,
+            devices: &devices,
+            optical: None,
+            installer: false,
+            disc_prompt: false,
+            floppy: None,
+            setup: None,
+        };
+        let mic_args: Vec<_> =
+            command(&boot, &run).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let expected_mic = sound_arg(None, true);
+        assert!(
+            mic_args.iter().any(|arg| arg.starts_with(&expected_mic))
+                && has(&mic_args, "-device", "hda-micro,audiodev=sound")
+        );
+        assert!(!mic_args.iter().any(|arg| arg.contains("hda-output")));
+        let setup_boot = Boot {
+            setup: Some(Setup {
+                kernel: Some(path),
+                initrd: Some(path),
+                restarts: false,
+                append: "---",
+                seed: None,
+                drivers: None,
+                online: false,
+                tpm: false,
+            }),
+            ..boot
+        };
+        let setup_args: Vec<_> =
+            command(&setup_boot, &run).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(!setup_args.iter().any(|arg| arg.contains("audiodev") || arg.contains("hda")));
+    }
     // Only a session started with a balloon has the device.
     assert!(has(&disk, BALLOON[0], BALLOON[1]));
     assert!(!argv(Network::Nat, Some(true)).iter().any(|arg| arg.contains("balloon")));

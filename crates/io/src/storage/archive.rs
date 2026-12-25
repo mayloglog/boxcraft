@@ -159,6 +159,7 @@ pub fn sanitize_definition(config: &Definition, architecture: Architecture, firm
     portable.bridge.clear();
     portable.render_node = None;
     portable.clipboard = Clipboard::default();
+    portable.microphone = false;
     portable.tpm = false;
     portable.overcommit = false;
     portable.remote_display = None;
@@ -1056,6 +1057,7 @@ mod tests {
             keep_running_on_close: true,
             gpu_partition: true,
             sound: true,
+            microphone: true,
             ..Definition::default()
         };
         let clean = sanitize_definition(&raw, Architecture::X86_64, Firmware::Uefi);
@@ -1070,6 +1072,7 @@ mod tests {
         assert!(clean.remote_display.is_none());
         assert_eq!(clean.clipboard, Clipboard::default());
         assert!(clean.sound, "portable hardware settings are preserved");
+        assert!(!clean.microphone, "host microphone permission is never exported");
         assert_eq!((clean.cpus, clean.memory_mib, clean.disk_gib), (4, 4096, 20));
     }
 

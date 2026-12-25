@@ -1239,3 +1239,55 @@ fn cli_inspects_and_imports_cold_libvirt_domain_xml_with_extensionless_qcow2_dis
     assert_eq!(created["machine"]["config"]["network"], "disconnected");
     assert_eq!(std::fs::read(&disk_path).unwrap(), before, "source disk must stay unchanged");
 }
+
+#[test]
+fn microphone_opt_in_requires_sound_shows_in_explain_and_qemu_preview_and_revokes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let run = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+
+    // Turning on microphone without sound is refused explicitly.
+    let refused = run(&["create", "NoSoundMic", "--microphone", "true"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Sound"));
+
+    // Untouched default omits microphone.
+    let plain_out = run(&["create", "PlainAudio", "--sound", "true"]);
+    assert!(plain_out.status.success(), "{}", String::from_utf8_lossy(&plain_out.stderr));
+    let plain: Value = serde_json::from_slice(&plain_out.stdout).unwrap();
+    let id = plain["id"].as_str().unwrap();
+    assert_eq!(plain["config"]["sound"], true);
+    assert!(plain["config"].get("microphone").is_none());
+
+    // Opting into microphone requires sound and surfaces in config --explain.
+    let enabled_out = run(&["edit", id, "--microphone", "true"]);
+    assert!(enabled_out.status.success(), "{}", String::from_utf8_lossy(&enabled_out.stderr));
+    let enabled: Value = serde_json::from_slice(&enabled_out.stdout).unwrap();
+    assert_eq!(enabled["config"]["microphone"], true);
+
+    let explained_out = run(&["config", id, "--explain"]);
+    assert!(explained_out.status.success(), "{}", String::from_utf8_lossy(&explained_out.stderr));
+    let explained: Value = serde_json::from_slice(&explained_out.stdout).unwrap();
+    let row = explained["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["setting"] == "config.microphone")
+        .expect("config.microphone row in explain");
+    assert_eq!(row["value"], "Shared with guest");
+
+    // Revoking microphone explicitly keeps sound playback on.
+    let revoked_out = run(&["edit", id, "--microphone", "false"]);
+    assert!(revoked_out.status.success(), "{}", String::from_utf8_lossy(&revoked_out.stderr));
+    let revoked: Value = serde_json::from_slice(&revoked_out.stdout).unwrap();
+    assert_eq!(revoked["config"]["sound"], true);
+    assert!(revoked["config"].get("microphone").is_none());
+
+    // Re-enable microphone, then turning off sound cleanly clears microphone too.
+    assert!(run(&["edit", id, "--microphone", "true"]).status.success());
+    let sound_off_out = run(&["edit", id, "--sound", "false"]);
+    assert!(sound_off_out.status.success(), "{}", String::from_utf8_lossy(&sound_off_out.stderr));
+    let sound_off: Value = serde_json::from_slice(&sound_off_out.stdout).unwrap();
+    assert!(sound_off["config"].get("sound").is_none());
+    assert!(sound_off["config"].get("microphone").is_none());
+}

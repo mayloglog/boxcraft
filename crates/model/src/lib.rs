@@ -442,9 +442,12 @@ pub struct Definition {
     /// Logical host CPU indices to pin QEMU and its vCPU threads to on Linux. Host-local, omitted while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpu_affinity: Vec<u16>,
-    /// A playback-only sound card on a QEMU disk boot (Linux and macOS). The guest never gets a microphone.
+    /// A sound card on a QEMU disk boot (Linux and macOS). Playback-only unless `microphone` is also true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sound: bool,
+    /// Opt-in host microphone input on a QEMU disk boot (Linux and macOS). Requires `sound`. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub microphone: bool,
     /// A virtio memory balloon on a Linux disk boot, so the guest's memory can be lowered while it runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub balloon: bool,
@@ -624,6 +627,7 @@ impl Default for Definition {
             cpu_affinity: Vec::new(),
             serial: Serial::default(),
             sound: false,
+            microphone: false,
             balloon: false,
             overcommit: false,
             network_delay_ms: 0,
@@ -694,6 +698,8 @@ pub enum Invalid {
     WatchdogArchitecture,
     #[error("The guest watchdog needs On guest reset set to Restart. Choose Restart or turn off the watchdog.")]
     WatchdogReset,
+    #[error("Microphone input requires Sound to be turned on. Turn Sound on, or turn Microphone off.")]
+    Microphone,
     #[error("{0}")]
     Monitors(&'static str),
     #[error("{0}")]
@@ -809,6 +815,9 @@ impl Definition {
         }
         if self.watchdog && self.guest_reset != GuestReset::Restart {
             return Err(Invalid::WatchdogReset);
+        }
+        if self.microphone && !self.sound {
+            return Err(Invalid::Microphone);
         }
         if self.display.is_3d() && self.guest.to_lowercase().contains("windows") {
             return Err(Invalid::Display(
@@ -960,6 +969,9 @@ impl SnapshotHardware {
         config.serial = self.serial;
         config.processor = self.processor;
         config.sound = self.sound;
+        if !self.sound {
+            config.microphone = false;
+        }
         config.balloon = self.balloon;
         config.network_delay_ms = self.network_delay_ms;
         config.clock = self.clock;
@@ -1245,6 +1257,35 @@ mod tests {
             Definition { architecture: Architecture::X86, vram_mib: Some(512), ..config }.validate(),
             Err(Invalid::Vram(_))
         ));
+    }
+
+    #[test]
+    fn microphone_is_opt_in_requires_sound_and_never_re_enables_from_snapshots() {
+        let mut config = Definition { name: "Lab".into(), ..Default::default() };
+        let untouched = serde_json::to_string(&config).unwrap();
+        assert!(!untouched.contains("microphone"), "{untouched}");
+
+        let bad = Definition { microphone: true, ..config.clone() };
+        assert!(matches!(bad.validate(), Err(Invalid::Microphone)));
+
+        config.sound = true;
+        config.microphone = true;
+        config.validate().unwrap();
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains("\"microphone\":true"), "{saved}");
+        assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
+
+        // Restoring a snapshot with sound on never re-enables a revoked microphone.
+        let with_sound = SnapshotHardware::from_definition(&config);
+        let mut revoked = Definition { name: "Lab".into(), sound: true, microphone: false, ..Default::default() };
+        with_sound.apply_to(&mut revoked);
+        assert!(revoked.sound && !revoked.microphone);
+
+        // Restoring a snapshot with sound off clears microphone so the definition stays valid.
+        let no_sound = SnapshotHardware::from_definition(&Definition { sound: false, ..Default::default() });
+        no_sound.apply_to(&mut config);
+        assert!(!config.sound && !config.microphone);
+        config.validate().unwrap();
     }
 
     #[test]

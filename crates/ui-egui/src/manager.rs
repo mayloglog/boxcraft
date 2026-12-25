@@ -1986,6 +1986,9 @@ impl Desktop {
                     // Linux has one engine. Elsewhere a disk stays with the engine that made it.
                     system.push((boxcraft_i18n::tr("Engine"), engine.label()));
                 }
+                if cfg.microphone && (super::PERSISTENT_HOST || engine == Some(boxcraft_engine::DiskEngine::Qemu)) {
+                    system.push(("Microphone", "Shared with guest"));
+                }
                 // Only QEMU reads the processor model and display adapter settings.
                 if super::PERSISTENT_HOST {
                     system.insert(2, (boxcraft_i18n::tr("CPU"), &cpu));

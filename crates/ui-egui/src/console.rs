@@ -19,6 +19,8 @@ pub(super) struct Running {
     pub meter: activity::Meter,
     /// Where other VNC clients can reach this guest, while its remote display listens.
     pub exposed: Option<String>,
+    /// Whether this QEMU disk session started with host microphone input shared. Read once per session.
+    pub microphone_shared: Option<bool>,
     /// What the guest last reported through the console's own channel, which Hyper-V has.
     pub guest: Option<boxcraft_engine::GuestInfo>,
     frame: Option<Frame>,
@@ -244,6 +246,7 @@ impl Running {
             texture: None,
             meter: Default::default(),
             exposed: None,
+            microphone_shared: None,
             guest: None,
             frame: None,
             status: if visible { "Starting" } else { "External console" },
@@ -1610,6 +1613,11 @@ impl Running {
                     if let Some(address) = &self.exposed {
                         Icon::new(IconId::new("warning").into()).show(ui);
                         Text::new(boxcraft_i18n::tf!("Remote display on {address}", "{address} 上的远程显示")).show(ui);
+                        Divider::vertical().show(ui);
+                    }
+                    if self.microphone_shared == Some(true) {
+                        Icon::new(IconId::new("warning").into()).show(ui);
+                        Text::new(boxcraft_i18n::tr("Microphone shared")).show(ui);
                         Divider::vertical().show(ui);
                     }
                     Icon::new(IconId::new("keyboard").into()).show(ui);

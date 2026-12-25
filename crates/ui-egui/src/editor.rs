@@ -338,6 +338,7 @@ pub struct Editor {
     cpu_affinity: String,
     serial: Serial,
     sound: bool,
+    microphone: bool,
     balloon: bool,
     overcommit: bool,
     network_delay: String,
@@ -497,6 +498,7 @@ impl Editor {
             cpu_affinity: format_cpu_affinity(&config.cpu_affinity),
             serial: config.serial,
             sound: config.sound,
+            microphone: config.microphone,
             balloon: config.balloon,
             overcommit: config.overcommit,
             network_delay: config.network_delay_ms.to_string(),
@@ -599,6 +601,7 @@ impl Editor {
         self.processor = config.processor;
         self.serial = config.serial;
         self.sound = config.sound;
+        self.microphone = config.microphone;
         self.balloon = config.balloon;
         self.network_delay = config.network_delay_ms.to_string();
         self.clock = config.clock;
@@ -762,6 +765,7 @@ impl Editor {
             cpu_affinity: parse_cpu_affinity(&self.cpu_affinity).map_err(|why| Refused::at(Field::CpuAffinity, why))?,
             serial: self.serial,
             sound: self.sound,
+            microphone: self.microphone,
             balloon: self.balloon,
             overcommit: self.overcommit,
             network_delay_ms: self.network_delay.trim().parse().map_err(|_| {
@@ -2526,7 +2530,21 @@ impl Editor {
                 Checkbox::new(Bind::bound(&mut self.sound))
                     .label(boxcraft_i18n::tr("Play guest sound on this computer"))
                     .show(ui);
+                if !self.sound {
+                    self.microphone = false;
+                }
                 caption(ui, note);
+                ui.add_space(crate::gaps(ui).section);
+                Checkbox::new(Bind::bound(&mut self.microphone))
+                    .label(boxcraft_i18n::tr("Share host microphone with guest"))
+                    .enabled(self.sound)
+                    .show(ui);
+                caption(
+                    ui,
+                    boxcraft_i18n::tr(
+                        "Off by default. Requires Sound above. Exposes a virtual microphone to the guest at the next disk boot and opens one host capture stream. Turn off and restart the guest to revoke access. Guided installs and live ISO sessions never receive microphone input.",
+                    ),
+                );
             }
             SoundView::ReadOnly(note) => {
                 readout(
@@ -2534,6 +2552,9 @@ impl Editor {
                     boxcraft_i18n::tr("Sound"),
                     if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
                 );
+                if self.microphone {
+                    readout(ui, boxcraft_i18n::tr("Microphone"), boxcraft_i18n::tr("Shared with guest"));
+                }
                 caption(ui, &note);
             }
             SoundView::Elsewhere => {
@@ -2543,6 +2564,14 @@ impl Editor {
                     if self.sound { boxcraft_i18n::tr("On") } else { boxcraft_i18n::tr("Off") },
                     boxcraft_i18n::tr("Sound is"),
                 );
+                if self.microphone {
+                    elsewhere(
+                        ui,
+                        boxcraft_i18n::tr("Microphone"),
+                        boxcraft_i18n::tr("Shared with guest"),
+                        boxcraft_i18n::tr("Microphone input is"),
+                    );
+                }
             }
         }
     }
@@ -2559,11 +2588,11 @@ fn sound_view(macos: bool, apple_host: bool, qemu_sound: bool, macos_guest: bool
     if qemu_sound {
         SoundView::Editable(if macos {
             boxcraft_i18n::tr(
-                "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound.",
+                "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. Microphone input stays off unless enabled below. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound.",
             )
         } else {
             boxcraft_i18n::tr(
-                "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
+                "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. Microphone input stays off unless enabled below. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound.",
             )
         })
     } else if apple_host && macos_guest {
@@ -2946,6 +2975,47 @@ mod tests {
         fixture.room(egui::vec2(960., 720.)).settle();
         let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
         assert!(texts.iter().any(|text| text.contains("Sound") || text.contains("Play guest sound")), "{texts:?}");
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert!(texts.iter().any(|text| text.contains("Share host microphone")), "{texts:?}");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn microphone_checkbox_requires_sound_and_clears_when_sound_turns_off() {
+        use super::{MachineId, Place};
+        use craft_ui::testing::Fixture;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut editor =
+            Editor::new(Some(MachineId::new_v4()), Definition { name: "Lab".into(), ..Default::default() });
+        editor.open_on(Place::Sound);
+        let state = Rc::new(RefCell::new(editor));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui);
+        });
+        fixture.room(egui::vec2(960., 720.)).settle();
+        let sound_cb = fixture.by_label("Play guest sound on this computer").expect("Sound checkbox");
+        let mic_cb = fixture.by_label("Share host microphone with guest").expect("Microphone checkbox");
+        // Disabled while sound is off: clicking microphone does nothing.
+        fixture.click(&mic_cb);
+        fixture.settle();
+        assert!(!state.borrow().microphone);
+        // Enable sound, then enable microphone.
+        fixture.click(&sound_cb);
+        fixture.settle();
+        let mic_cb = fixture.by_label("Share host microphone with guest").expect("Microphone checkbox");
+        fixture.click(&mic_cb);
+        fixture.settle();
+        assert!(state.borrow().sound && state.borrow().microphone);
+        assert!(state.borrow().definition().unwrap().microphone);
+        // Disabling sound also clears microphone.
+        let sound_cb = fixture.by_label("Play guest sound on this computer").expect("Sound checkbox");
+        fixture.click(&sound_cb);
+        fixture.settle();
+        assert!(!state.borrow().sound && !state.borrow().microphone);
+        assert!(!state.borrow().definition().unwrap().microphone);
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

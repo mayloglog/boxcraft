@@ -53,6 +53,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::Bridge => "config.bridge",
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::WatchdogArchitecture | Invalid::WatchdogReset => "config.watchdog",
+        Invalid::Microphone => "config.microphone",
         Invalid::Monitors(_) => "config.monitors",
         Invalid::Display(_) => "config.display",
         Invalid::RenderNode => "config.render_node",

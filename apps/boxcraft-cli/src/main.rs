@@ -945,10 +945,14 @@ struct Options {
     /// a machine with a disk, use edit with --replace-variables.
     #[arg(long)]
     secure_boot: Option<boxcraft_engine::SecureBoot>,
-    /// true or false. Give a QEMU disk guest on Linux or on an Apple silicon Mac a playback-only sound card
-    /// (PulseAudio or PipeWire on Linux, CoreAudio on macOS). No microphone.
+    /// true or false. Give a QEMU disk guest on Linux or on an Apple silicon Mac a sound card
+    /// (PulseAudio or PipeWire on Linux, CoreAudio on macOS). Playback-only unless `--microphone true` is also set.
     #[arg(long)]
     sound: Option<bool>,
+    /// true or false. Share the host microphone with a QEMU disk guest (Linux and macOS, requires `--sound true`).
+    /// Off by default; turn off and restart the guest to revoke access.
+    #[arg(long)]
+    microphone: Option<bool>,
     /// true or false. Give a Linux disk guest a virtio memory balloon, so `memory` can lower its memory while it runs.
     /// A guest without the virtio balloon driver ignores it.
     #[arg(long)]
@@ -1084,6 +1088,11 @@ impl Options {
             },
             serial: self.serial.unwrap_or(current.serial),
             sound: self.sound.unwrap_or(current.sound),
+            microphone: match self.microphone {
+                Some(value) => value,
+                None if !self.sound.unwrap_or(current.sound) => false,
+                None => current.microphone,
+            },
             balloon: self.balloon.unwrap_or(current.balloon),
             overcommit: self.overcommit.unwrap_or(current.overcommit),
             network_delay_ms: self.network_delay_ms.unwrap_or(current.network_delay_ms),

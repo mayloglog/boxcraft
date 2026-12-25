@@ -604,7 +604,15 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "config.sound",
             "Sound",
             on(c.sound),
-            "Plays the guest's sound on this computer. The guest never gets a microphone.",
+            "Plays the guest's sound on this computer. Microphone input stays off unless separately enabled below.",
+            Sound,
+            true,
+        ),
+        row(
+            "config.microphone",
+            "Microphone",
+            if c.microphone { "Shared with guest".into() } else { "Off".into() },
+            "Opt-in host microphone input for a QEMU disk guest (requires Sound). Off by default; turn off and restart the guest to revoke.",
             Sound,
             true,
         ),
@@ -901,7 +909,9 @@ mod tests {
         let native_mac_sound =
             if cfg!(all(target_os = "macos", target_arch = "aarch64")) { Here::Used } else { Here::Unused };
         assert_eq!(here(&mac_guest, Runner::Native, "config.sound"), native_mac_sound);
+        assert_eq!(here(&mac_guest, Runner::Native, "config.microphone"), Here::Unused);
         assert_eq!(here(&arm, Runner::Native, "config.sound"), Here::Unused);
+        assert_eq!(here(&arm, Runner::Native, "config.microphone"), Here::Unused);
         for key in ["config.guest_agent", "config.disk_controller", "config.network_card", "config.balloon"] {
             assert_eq!(here(&arm, Runner::Native, key), Here::Unused, "{key}");
         }
@@ -912,10 +922,12 @@ mod tests {
         // What only Linux gives a QEMU guest so far: unused while off, and in the way of a start while on.
         let balloon = machine(json!({"architecture": "x86_64", "balloon": true}));
         assert_eq!(here(&balloon, Runner::Linux, "config.balloon"), Here::Used);
-        let shared = machine(json!({"clipboard": {"to_guest": true, "to_host": false}, "sound": true}));
+        let shared =
+            machine(json!({"clipboard": {"to_guest": true, "to_host": false}, "sound": true, "microphone": true}));
         let sound_on_qemu =
             if cfg!(any(target_os = "linux", target_os = "macos")) { Here::Used } else { Here::Refused };
         assert_eq!(here(&shared, Runner::Qemu, "config.sound"), sound_on_qemu);
+        assert_eq!(here(&shared, Runner::Qemu, "config.microphone"), sound_on_qemu);
         if cfg!(not(target_os = "linux")) {
             assert_eq!(here(&balloon, Runner::Qemu, "config.balloon"), Here::Refused);
             assert_eq!(here(&pc, Runner::Qemu, "config.balloon"), Here::Unused);
