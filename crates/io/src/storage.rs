@@ -2205,7 +2205,7 @@ mod platform {
         if machine.id != id || machine.disk.is_none() || !machine.forwards.is_empty() || !machine.shares.is_empty() {
             return Err(Error::Disk("Invalid pending clone identity or settings".into()));
         }
-        Library { machines: vec![machine.clone()] }.validate()?;
+        machine.validate_standalone()?;
         let pending = lease_or_grow(path, &machine, None)?;
         if (machine.clone(), allow_unknown_parents) != read()? {
             return Err(Error::Disk("Pending clone changed. Reload before recovery.".into()));
@@ -2962,9 +2962,14 @@ mod platform {
             )));
         }
         let mut next = library.clone();
+        let has_net = |name: &str| library.network(name).is_some();
         let machine =
             next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Disk("Missing machine".into()))?;
         restored.hardware.apply_to(&mut machine.config);
+        if machine.config.network == boxcraft_model::Network::Named && !has_net(&machine.config.virtual_network) {
+            machine.config.network = boxcraft_model::Network::Disconnected;
+            machine.config.virtual_network.clear();
+        }
         machine.validate_disk()?;
         next.validate()?;
         if next != *library {
@@ -3144,7 +3149,7 @@ mod platform {
                 probe.validate_disk().map_err(|e| {
                     Error::Disk(format!("Snapshot “{name}” has mismatched disk settings ({e}). Nothing was changed."))
                 })?;
-                Library { machines: vec![probe] }.validate().map_err(|e| {
+                Library { machines: vec![probe], ..Default::default() }.validate().map_err(|e| {
                     Error::Disk(format!(
                         "Snapshot “{name}” has invalid saved storage settings ({e}). Nothing was changed."
                     ))
@@ -3597,6 +3602,7 @@ mod platform {
                     data_disks: vec![],
                     created: None,
                 }],
+                ..Default::default()
             };
             crate::save(&path, &before, &before).unwrap();
             crate::save(&external, &before, &changed).unwrap();
@@ -3843,9 +3849,10 @@ mod tests {
             data_disks: vec![],
             created: None,
         };
-        let before = super::Library { machines: vec![machine.clone()] };
+        let before = super::Library { machines: vec![machine.clone()], ..Default::default() };
         let disk = super::Disk { id: super::MachineId::new_v4(), gib: 1, architecture, firmware };
-        let after = super::Library { machines: vec![super::Machine { disk: Some(disk), ..machine }] };
+        let after =
+            super::Library { machines: vec![super::Machine { disk: Some(disk), ..machine }], ..Default::default() };
         crate::save(path, &super::Library::default(), &before).unwrap();
         (before, after, id)
     }

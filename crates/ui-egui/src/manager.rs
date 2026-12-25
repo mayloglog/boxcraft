@@ -16,6 +16,8 @@ enum Command {
     AddExisting,
     /// Every disk and disc of the library, with what uses each and what can be deleted.
     DisksAndMedia,
+    /// Library-defined named virtual networks (subnets, DHCP, isolated segments).
+    VirtualNetworks,
     Reload,
     Remove,
     About,
@@ -484,8 +486,8 @@ impl ToolbarState {
         let live = background || running || connect;
         Some(match command {
             _ if !available => boxcraft_i18n::tr("Close the open page or wait for the current task first."),
-            Home | Download | Inspect | AddExisting | DisksAndMedia | Reload | About | Updates | Support | Detach
-            | Preferences => {
+            Home | Download | Inspect | AddExisting | DisksAndMedia | VirtualNetworks | Reload | About | Updates
+            | Support | Detach | Preferences => {
                 return None;
             }
             Pause | Shutdown | Reset | Connect if running => {
@@ -627,6 +629,7 @@ impl Desktop {
             Linked::RemoteDisplay => Command::RemoteDisplay,
             Linked::Snapshots => Command::Snapshots,
             Linked::Encryption => Command::Encryption,
+            Linked::VirtualNetworks => Command::VirtualNetworks,
         }
     }
 
@@ -648,7 +651,9 @@ impl Desktop {
         let encrypted = (PERSISTENT_HOST && self.manager.get(id).is_ok_and(|machine| machine.disk.is_some()))
             .then(|| self.manager.disk_encrypted(id).ok())
             .flatten();
+        let networks = self.manager.networks().to_vec();
         if let (Some(editor), Ok(machine)) = (&mut self.editor, self.manager.get(id)) {
+            editor.virtual_networks = networks;
             editor.refresh(machine, encrypted, open, self.manager.forwarding(id));
         }
     }
@@ -672,10 +677,16 @@ impl Desktop {
         self.confirm_delete_files = None;
         self.confirm_power = None;
         self.files = None;
+        self.networks = None;
         self.message.clear();
         match cmd {
             Command::DisksAndMedia => self.open_media_library(),
-            Command::New => self.editor = Some(Editor::new(None, self.new_machine())),
+            Command::VirtualNetworks => self.open_virtual_networks(),
+            Command::New => {
+                let mut editor = Editor::new(None, self.new_machine());
+                editor.virtual_networks = self.manager.networks().to_vec();
+                self.editor = Some(editor);
+            }
             Command::Preferences => self.open_preferences(),
             Command::Download => self.catalog = Some(Default::default()),
             Command::Inspect => self.dialogs.ask(
@@ -924,6 +935,7 @@ impl Desktop {
             && selection.is_some()
             && self.preview.is_none()
             && self.files.is_none()
+            && self.networks.is_none()
             && !self.about
             && !self.preferences.open;
         let guest = selection.and_then(|id| self.guest(id));
@@ -987,6 +999,7 @@ impl Desktop {
             && self.preview.is_none()
             && !self.about
             && self.files.is_none()
+            && self.networks.is_none()
             && !self.preferences.open
             && !self.dialogs.is_open()
             && self.dialogs.queued() == 0
@@ -1128,6 +1141,7 @@ impl Desktop {
                             item(ui, boxcraft_i18n::tr("Inspect appliance…"), Inspect, available);
                             item(ui, boxcraft_i18n::tr("Add existing machine or disk…"), AddExisting, available);
                             item(ui, boxcraft_i18n::tr("Disks and media…"), DisksAndMedia, available);
+                            item(ui, boxcraft_i18n::tr("Virtual networks…"), VirtualNetworks, available);
                             item(ui, boxcraft_i18n::tr("Reload library"), Reload, available);
                             Divider::horizontal().show(ui);
                             item(ui, boxcraft_i18n::tr("Preferences…"), Preferences, available);
@@ -1329,10 +1343,11 @@ impl Desktop {
         } else {
             self.session.as_mut().filter(|s| s.id == id && s.session.persistent() && !s.visible).map(|s| &mut s.meter)
         };
+        let interval = self.preferences.get().activity.interval.duration();
         let (sample, agent, cpu, disk, memory) = meter
             .map(|meter| {
                 (
-                    meter.sample(ui.ctx(), &self.manager, id).cloned(),
+                    meter.sample(ui.ctx(), &self.manager, id, interval).cloned(),
                     meter.guest().cloned(),
                     meter.cpu().clone(),
                     meter.disk().clone(),
@@ -2477,6 +2492,7 @@ fn native_command(id: &str, blocked: bool, state: ToolbarState) -> Option<Comman
         "boxcraft.inspect" if !blocked => Some(Inspect),
         "boxcraft.add-existing" if !blocked => Some(AddExisting),
         "boxcraft.disks-and-media" if !blocked => Some(DisksAndMedia),
+        "boxcraft.virtual-networks" if !blocked => Some(VirtualNetworks),
         "boxcraft.reload" if !blocked => Some(Reload),
         "boxcraft.about" if !blocked => Some(About),
         "boxcraft.help" if !blocked => Some(Shortcuts),
@@ -2527,6 +2543,7 @@ fn native_layout(
                 file("boxcraft.inspect", boxcraft_i18n::tr("Inspect Appliance…"), Command::Inspect),
                 file("boxcraft.add-existing", boxcraft_i18n::tr("Add Existing Machine or Disk…"), Command::AddExisting),
                 item("boxcraft.disks-and-media", boxcraft_i18n::tr("Disks and Media…")),
+                item("boxcraft.virtual-networks", boxcraft_i18n::tr("Virtual Networks…")),
                 item("boxcraft.home", boxcraft_i18n::tr("Get Started")),
                 Node::Separator,
                 item("boxcraft.reload", boxcraft_i18n::tr("Reload Library")),

@@ -627,6 +627,11 @@ enum Command {
         #[arg(long)]
         confirm: bool,
     },
+    /// Manage library-defined named virtual networks (NAT, Isolated or Internal segments).
+    Network {
+        #[command(subcommand)]
+        action: NetworkAction,
+    },
     /// List what a Bridged disk guest can join here: host bridges and tap devices this account owns on Linux,
     /// Hyper-V virtual switches on Windows. Each one that cannot be used says why and what an administrator
     /// would change. Reads only: BoxCraft never creates a bridge, tap or switch, or edits network configuration.
@@ -920,8 +925,9 @@ struct Options {
     #[arg(long)]
     monitors: Option<u8>,
     /// disconnected, nat, host-only (forwarded ports only, no outside access), internal (a segment shared with other
-    /// internal guests of this library, no host or outside access) or bridged (the LAN, through --bridge).
-    /// Host-only and internal are for Linux disk guests.
+    /// internal guests of this library, no host or outside access), bridged (the LAN, through --bridge) or named
+    /// (a library virtual network chosen with --virtual-network).
+    /// Host-only and internal are for QEMU disk guests.
     #[arg(long)]
     network: Option<Network>,
     /// What a bridged guest joins: a host bridge or a tap device this account owns on Linux, or an External
@@ -929,6 +935,10 @@ struct Options {
     /// Not available on a Mac.
     #[arg(long)]
     bridge: Option<String>,
+    /// Name of a library virtual network from `network list` when `--network named` is chosen.
+    /// Pass an empty string to clear it.
+    #[arg(long)]
+    virtual_network: Option<String>,
     /// Hold the adapter's packets and release them together every this many milliseconds, 0 (off) to 1000.
     /// Linux disk guests, from the next start. It adds a varying delay and slows transfers; it is not a bandwidth limit.
     #[arg(long)]
@@ -1075,6 +1085,67 @@ fn preferences(
     Ok(json!({"file": store.file(), "preferences": store.get(), "notes": store.notes()}))
 }
 
+#[derive(Subcommand)]
+enum NetworkAction {
+    /// List all named virtual networks and the machines attached to each.
+    List,
+    /// Create a named virtual network with its own mode, subnet, DHCP start and DNS domain.
+    Create {
+        name: String,
+        #[arg(long, default_value = "nat")]
+        mode: boxcraft_engine::VirtualNetworkMode,
+        /// IPv4 CIDR subnet such as 192.168.100.0/24 (required for nat and isolated).
+        #[arg(long)]
+        ipv4: Option<String>,
+        /// First IPv4 DHCP address inside the subnet, such as 192.168.100.15.
+        #[arg(long)]
+        dhcp_start: Option<String>,
+        /// Optional IPv6 CIDR subnet such as fd00:100::/64.
+        #[arg(long)]
+        ipv6: Option<String>,
+        /// Optional DNS search and DHCP domain name such as lab.internal.
+        #[arg(long)]
+        dns_domain: Option<String>,
+        /// Save the network stopped until started explicitly.
+        #[arg(long)]
+        stopped: bool,
+    },
+    /// Edit or rename a named virtual network while no attached guest is running.
+    Edit {
+        name: String,
+        #[arg(long)]
+        rename: Option<String>,
+        #[arg(long)]
+        mode: Option<boxcraft_engine::VirtualNetworkMode>,
+        #[arg(long)]
+        ipv4: Option<String>,
+        #[arg(long)]
+        clear_ipv4: bool,
+        #[arg(long)]
+        dhcp_start: Option<String>,
+        #[arg(long)]
+        clear_dhcp_start: bool,
+        #[arg(long)]
+        ipv6: Option<String>,
+        #[arg(long)]
+        clear_ipv6: bool,
+        #[arg(long)]
+        dns_domain: Option<String>,
+        #[arg(long)]
+        clear_dns_domain: bool,
+    },
+    /// Start a stopped virtual network so attached machines can boot on it.
+    Start { name: String },
+    /// Stop a virtual network while no attached machine is running.
+    Stop { name: String },
+    /// Delete a virtual network that no machine references.
+    Delete {
+        name: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
 impl Options {
     fn apply(self, current: Definition, name: Option<String>) -> Definition {
         Definition {
@@ -1098,6 +1169,7 @@ impl Options {
             architecture: self.architecture.unwrap_or(current.architecture),
             network: self.network.unwrap_or(current.network),
             bridge: self.bridge.unwrap_or(current.bridge),
+            virtual_network: self.virtual_network.unwrap_or(current.virtual_network),
             processor: boxcraft_engine::Processor {
                 sockets: self.sockets.unwrap_or(current.processor.sockets),
                 threads: self.threads.unwrap_or(current.processor.threads),
@@ -1956,6 +2028,75 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 return Err("List does not take a snapshot name".into());
             }
             boxcraft_engine::snapshot_listing(&manager.snapshot_tree(id)?)
+        }
+        Command::Network { action } => {
+            let mut manager = open()?;
+            match action {
+                NetworkAction::List => {
+                    let networks: Vec<_> = manager
+                        .networks()
+                        .iter()
+                        .map(|net| {
+                            let machines: Vec<_> = manager
+                                .network_machines(&net.name)
+                                .into_iter()
+                                .map(|m| json!({"id": m.id, "name": m.config.name}))
+                                .collect();
+                            json!({"network": net, "machines": machines})
+                        })
+                        .collect();
+                    json!({"networks": networks})
+                }
+                NetworkAction::Create { name, mode, ipv4, dhcp_start, ipv6, dns_domain, stopped } => {
+                    let net = manager.create_network(boxcraft_engine::VirtualNetwork {
+                        name,
+                        mode,
+                        ipv4_subnet: ipv4,
+                        dhcp_start,
+                        ipv6_subnet: ipv6,
+                        dns_domain,
+                        active: !stopped,
+                    })?;
+                    json!(net)
+                }
+                NetworkAction::Edit {
+                    name,
+                    rename,
+                    mode,
+                    ipv4,
+                    clear_ipv4,
+                    dhcp_start,
+                    clear_dhcp_start,
+                    ipv6,
+                    clear_ipv6,
+                    dns_domain,
+                    clear_dns_domain,
+                } => {
+                    let current = manager
+                        .network(&name)
+                        .cloned()
+                        .ok_or_else(|| format!("Virtual network {name} was not found"))?;
+                    let updated = boxcraft_engine::VirtualNetwork {
+                        name: rename.unwrap_or(current.name),
+                        mode: mode.unwrap_or(current.mode),
+                        ipv4_subnet: if clear_ipv4 { None } else { ipv4.or(current.ipv4_subnet) },
+                        dhcp_start: if clear_dhcp_start { None } else { dhcp_start.or(current.dhcp_start) },
+                        ipv6_subnet: if clear_ipv6 { None } else { ipv6.or(current.ipv6_subnet) },
+                        dns_domain: if clear_dns_domain { None } else { dns_domain.or(current.dns_domain) },
+                        active: current.active,
+                    };
+                    json!(manager.update_network(&name, updated)?)
+                }
+                NetworkAction::Start { name } => json!(manager.set_network_active(&name, true)?),
+                NetworkAction::Stop { name } => json!(manager.set_network_active(&name, false)?),
+                NetworkAction::Delete { name, confirm } => {
+                    if !confirm {
+                        return Err("Deleting a virtual network cannot be undone. Add --confirm to continue.".into());
+                    }
+                    manager.delete_network(&name)?;
+                    json!({"deleted": name})
+                }
+            }
         }
         Command::Bridges => json!(boxcraft_engine::bridging()),
         Command::Devices => json!(boxcraft_engine::devices()),

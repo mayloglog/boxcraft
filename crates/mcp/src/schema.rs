@@ -15,6 +15,7 @@ pub(super) const EDITABLE: &[&str] = &[
     "architecture",
     "network",
     "bridge",
+    "virtual_network",
     "notes",
     "group",
     "favorite",
@@ -42,6 +43,13 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             "list_bridges",
             "List bridges",
             "List what a bridged disk guest can join on this host, each with the reason it cannot be used, if any. Changes nothing on the host.",
+            empty(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "list_networks",
+            "List virtual networks",
+            "List all library-defined named virtual networks (mode, IPv4/IPv6 subnet, DHCP start, DNS domain, active state) and which machines attach to each.",
             empty(),
             Effect::ReadOnly,
         ),
@@ -325,8 +333,9 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
                 "disk_gib":{"type":"integer","minimum":1,"description":"Size of the disk allocate_disk will make. Use resize_disk for a disk that exists"},
                 "firmware":{"type":"string","enum":["auto","bios","uefi"]},
                 "architecture":{"type":"string","enum":["native","x86","x86_64","aarch64"]},
-                "network":{"type":"string","enum":boxcraft_engine::Network::ALL,"description":"Defaults to nat for a new machine. host-only reaches forwarded ports only, internal joins the library's other internal guests, bridged joins the LAN through bridge"},
+                "network":{"type":"string","enum":boxcraft_engine::Network::ALL,"description":"Defaults to nat for a new machine. host-only reaches forwarded ports only, internal joins the library's other internal guests, bridged joins the LAN through bridge, named attaches to a library virtual network chosen in virtual_network"},
                 "bridge":string("What a bridged guest joins, by name from list_bridges: a host bridge or tap device on Linux, an External Hyper-V switch on Windows. Empty clears it"),
+                "virtual_network":string("Named virtual network from list_networks to attach when network is named. Empty clears it"),
                 "notes":string("Free-text description of up to 2000 characters. Empty clears it"),
                 "group":string("Group heading the machine is listed under. Empty for none"),
                 "favorite":{"type":"boolean","description":"Favorites are listed first in their group"},
@@ -495,7 +504,68 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             }),
             &["id", "action", "name"],
         );
+        let vnet_fields = |include_rename: bool| {
+            let mut props = json!({
+                "name": string("Unique virtual network name (1–40 ASCII letters, digits, hyphens or underscores)"),
+                "mode": {"type":"string","enum":["nat","isolated","internal"],"description":"nat (custom subnet with NAT), isolated (custom subnet with restrict=on), or internal (isolated Linux L2 segment)"},
+                "ipv4_subnet": string("IPv4 CIDR subnet such as 192.168.100.0/24 (required for nat and isolated; empty clears on edit)"),
+                "dhcp_start": string("First IPv4 DHCP address inside the subnet, such as 192.168.100.15 (empty clears on edit)"),
+                "ipv6_subnet": string("Optional IPv6 CIDR subnet such as fd00:100::/64 (empty clears on edit)"),
+                "dns_domain": string("Optional DNS search and DHCP domain name such as lab.internal (empty clears on edit)"),
+            });
+            if include_rename {
+                props["rename"] = string("New name for the virtual network; updates attached machines atomically");
+            } else {
+                props["active"] =
+                    json!({"type":"boolean","description":"Whether the network starts active (defaults to true)"});
+            }
+            props
+        };
+        let create_vnet = object(vnet_fields(false), &["name", "mode"]);
+        let edit_vnet = object(vnet_fields(true), &["name"]);
+        let toggle_vnet = object(
+            json!({
+                "name": string("Virtual network name from list_networks"),
+                "active": {"type":"boolean","description":"true to start the network, false to stop it while no attached guest runs"},
+            }),
+            &["name", "active"],
+        );
+        let delete_vnet = object(
+            json!({
+                "name": string("Virtual network name from list_networks"),
+                "confirm": {"type":"boolean","description":"Must be true after user approval"},
+            }),
+            &["name", "confirm"],
+        );
         tools.extend([
+            tool(
+                "create_network",
+                "Create virtual network",
+                "Create a library-defined named virtual network with its own mode, IPv4/IPv6 subnet, DHCP start and DNS domain. Rejects overlapping subnets.",
+                create_vnet,
+                Effect::Files,
+            ),
+            tool(
+                "edit_network",
+                "Edit virtual network",
+                "Edit or rename an existing named virtual network while no attached guest is running.",
+                edit_vnet,
+                Effect::Files,
+            ),
+            tool(
+                "set_network_active",
+                "Start or stop virtual network",
+                "Start or stop a named virtual network. Stopped networks refuse new starts; stopping is refused while an attached guest runs.",
+                toggle_vnet,
+                Effect::Files,
+            ),
+            tool(
+                "delete_network",
+                "Delete virtual network",
+                "Delete a named virtual network that no machine references. Requires confirm.",
+                delete_vnet,
+                Effect::Files,
+            ),
             tool(
                 "create_machine",
                 "Create machine",

@@ -680,7 +680,12 @@ mod tests {
                 shares: vec![],
                 created: None,
             };
-            crate::save(&lib_path, &previous, &boxcraft_model::Library { machines: vec![machine] }).unwrap();
+            crate::save(
+                &lib_path,
+                &previous,
+                &boxcraft_model::Library { machines: vec![machine], ..Default::default() },
+            )
+            .unwrap();
         };
         let drifted = Definition { name: "Test".into(), cpus: 4, memory_mib: 4096, ..Default::default() };
         let matching = Definition { name: "Test".into(), cpus: 2, memory_mib: 2048, ..Default::default() };

@@ -51,6 +51,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::AutoSnapshots => "config.auto_snapshots",
         Invalid::NetworkDelay => "config.network_delay_ms",
         Invalid::Bridge => "config.bridge",
+        Invalid::VirtualNetwork(_) => "config.virtual_network",
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::WatchdogArchitecture | Invalid::WatchdogReset => "config.watchdog",
         Invalid::Microphone => "config.microphone",
@@ -258,6 +259,9 @@ impl Manager {
         }
         let lease = self.lease(id)?;
         let machine = self.get(id).map_err(|e| e.to_string())?;
+        let virtual_network = (machine.config.network == crate::Network::Named)
+            .then(|| self.network(&machine.config.virtual_network))
+            .flatten();
         boxcraft_host::managed::preview(&boxcraft_host::managed::Boot {
             id,
             config: &machine.config,
@@ -275,6 +279,7 @@ impl Manager {
             disc_prompt: false,
             floppy: None,
             setup: None,
+            virtual_network,
         })
     }
 

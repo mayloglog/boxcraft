@@ -272,7 +272,8 @@ fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
         (tools, inventory, replies[3]["result"].clone())
     };
     let (tools, inventory, reply) = request(&[]);
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 15);
+    assert!(tools.iter().any(|item| item == "list_networks"));
     for name in ["power", "screenshot", "send_key", "create_machine"] {
         assert!(!tools.iter().any(|item| item == name));
     }
@@ -1487,4 +1488,100 @@ fn idle_pause_policy_round_trips_validates_and_clears_to_default() {
     assert!(cleared_out.status.success(), "{}", String::from_utf8_lossy(&cleared_out.stderr));
     let cleared: Value = serde_json::from_slice(&cleared_out.stdout).unwrap();
     assert!(cleared["config"].get("idle_pause_minutes").is_none());
+}
+
+#[test]
+fn named_virtual_networks_cli_lifecycle_and_qemu_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let run = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+
+    // Create two non-overlapping named networks and reject an overlapping third.
+    let created = run(&[
+        "network",
+        "create",
+        "lab-a",
+        "--mode",
+        "nat",
+        "--ipv4",
+        "192.168.100.0/24",
+        "--dhcp-start",
+        "192.168.100.20",
+        "--ipv6",
+        "fd00:100::/64",
+        "--dns-domain",
+        "lab.internal",
+    ]);
+    assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
+    let net: Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(net["name"], "lab-a");
+    assert_eq!(net["active"], true);
+
+    let overlap = run(&["network", "create", "overlap", "--mode", "isolated", "--ipv4", "192.168.100.128/25"]);
+    assert!(!overlap.status.success());
+
+    // Attach a machine and inspect config --explain and --qemu.
+    let vm_out = run(&["create", "Web", "--disk-gib", "1", "--network", "named", "--virtual-network", "lab-a"]);
+    assert!(vm_out.status.success(), "{}", String::from_utf8_lossy(&vm_out.stderr));
+    let vm: Value = serde_json::from_slice(&vm_out.stdout).unwrap();
+    let id = vm["id"].as_str().unwrap();
+    assert_eq!(vm["config"]["network"], "named");
+    assert_eq!(vm["config"]["virtual_network"], "lab-a");
+
+    let explained: Value = serde_json::from_slice(&run(&["config", id, "--explain"]).stdout).unwrap();
+    assert!(
+        explained["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["setting"] == "config.virtual_network" && row["value"] == "lab-a"),
+        "{explained}"
+    );
+    let has_qemu_img =
+        std::process::Command::new("qemu-img").arg("--version").output().is_ok_and(|o| o.status.success());
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) && has_qemu_img {
+        let allocated = run(&["disk", id, "--engine", "qemu"]);
+        assert!(allocated.status.success(), "{}", String::from_utf8_lossy(&allocated.stderr));
+        let preview = run(&["config", id, "--qemu"]);
+        assert!(preview.status.success(), "{}", String::from_utf8_lossy(&preview.stderr));
+        let cmd = String::from_utf8_lossy(&preview.stdout);
+        assert!(cmd.contains("net=192.168.100.0/24"), "{cmd}");
+        assert!(cmd.contains("dhcpstart=192.168.100.20"), "{cmd}");
+        assert!(cmd.contains("ipv6=on,ipv6-net=fd00:100::/64"), "{cmd}");
+        assert!(cmd.contains("dnssearch=lab.internal,domainname=lab.internal"), "{cmd}");
+    }
+
+    // Rename propagates to attached machine; stop and start toggle active; delete requires detach + --confirm.
+    let renamed = run(&[
+        "network",
+        "edit",
+        "lab-a",
+        "--rename",
+        "subnet-a",
+        "--mode",
+        "isolated",
+        "--clear-ipv6",
+        "--clear-dns-domain",
+    ]);
+    assert!(renamed.status.success(), "{}", String::from_utf8_lossy(&renamed.stderr));
+    let stopped = run(&["network", "stop", "subnet-a"]);
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["active"], false);
+    assert!(run(&["network", "start", "subnet-a"]).status.success());
+
+    let listed: Value = serde_json::from_slice(&run(&["network", "list"]).stdout).unwrap();
+    assert_eq!(listed["networks"][0]["network"]["name"], "subnet-a");
+    assert_eq!(listed["networks"][0]["machines"][0]["id"], id);
+
+    // Delete refused without --confirm or while attached.
+    assert!(!run(&["network", "delete", "subnet-a"]).status.success());
+    assert!(!run(&["network", "delete", "subnet-a", "--confirm"]).status.success());
+
+    assert!(run(&["edit", id, "--network", "disconnected", "--virtual-network", ""]).status.success());
+    let deleted = run(&["network", "delete", "subnet-a", "--confirm"]);
+    assert!(deleted.status.success(), "{}", String::from_utf8_lossy(&deleted.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&run(&["network", "list"]).stdout).unwrap()["networks"],
+        serde_json::json!([])
+    );
 }

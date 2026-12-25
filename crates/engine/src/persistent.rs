@@ -932,6 +932,8 @@ mod qemu {
                 ));
             }
             let overlays = storage::prepare_disposable(&lease).map_err(|e| e.to_string())?;
+            let virtual_network =
+                (config.network == crate::Network::Named).then(|| self.network(&config.virtual_network)).flatten();
             let result = managed::start_disposable(
                 Boot {
                     id,
@@ -949,6 +951,7 @@ mod qemu {
                     disc_prompt: false,
                     floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), false)),
                     setup: None,
+                    virtual_network,
                 },
                 &lease.image,
                 &lease.data,
@@ -1059,6 +1062,8 @@ mod qemu {
             }
             let (dir, image, data, efi) =
                 (lease.dir.clone(), lease.image.clone(), lease.data.clone(), lease.efi.clone());
+            let virtual_network =
+                (config.network == crate::Network::Named).then(|| self.network(&config.virtual_network)).flatten();
             let plan = Boot {
                 id,
                 config,
@@ -1075,6 +1080,7 @@ mod qemu {
                 disc_prompt,
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
                 setup,
+                virtual_network,
             };
             // Each automatic snapshot replaces the oldest one, so a start that is refused takes none. After a
             // suspend it would change the disk under the saved memory.

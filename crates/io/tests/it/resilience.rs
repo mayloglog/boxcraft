@@ -94,7 +94,7 @@ fn valid_library() -> impl Strategy<Value = Library> {
                     created: Some(1_700_000_000 + i as u64),
                 })
                 .collect();
-            Library { machines }
+            Library { machines, ..Default::default() }
         })
     })
 }

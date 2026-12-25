@@ -4,7 +4,7 @@ mod network;
 mod remote;
 mod share;
 pub mod tools;
-pub use network::{Forward, Transport};
+pub use network::{Forward, Transport, VirtualNetwork, VirtualNetworkMode};
 pub use remote::RemoteDisplay;
 pub use share::Share;
 use std::collections::HashSet;
@@ -23,10 +23,13 @@ pub enum Network {
     HostOnly,
     Internal,
     Bridged,
+    /// A library-defined virtual network with its own subnet, DHCP range or isolated segment.
+    Named,
 }
 
 impl Network {
-    pub const ALL: [Self; 5] = [Self::Disconnected, Self::Nat, Self::HostOnly, Self::Internal, Self::Bridged];
+    pub const ALL: [Self; 6] =
+        [Self::Disconnected, Self::Nat, Self::HostOnly, Self::Internal, Self::Bridged, Self::Named];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -35,6 +38,7 @@ impl Network {
             Self::HostOnly => "Host-only",
             Self::Internal => "Internal",
             Self::Bridged => "Bridged",
+            Self::Named => "Named network",
         }
     }
 }
@@ -43,10 +47,13 @@ impl std::str::FromStr for Network {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.eq_ignore_ascii_case("named") {
+            return Ok(Self::Named);
+        }
         Self::ALL
             .into_iter()
             .find(|mode| mode.label().eq_ignore_ascii_case(value))
-            .ok_or("choose disconnected, nat, host-only, internal or bridged")
+            .ok_or(boxcraft_i18n::tr("choose disconnected, nat, host-only, internal, bridged or named"))
     }
 }
 
@@ -403,6 +410,9 @@ pub struct Definition {
     /// switch on Windows. Kept while another mode is chosen, and left out while empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bridge: String,
+    /// Name of the library-defined virtual network when `network` is `Named`. Left out while empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub virtual_network: String,
     #[serde(default)]
     pub architecture: Architecture,
     #[serde(default)]
@@ -621,6 +631,7 @@ impl Default for Definition {
             disk_gib: 30,
             network: Network::default(),
             bridge: String::new(),
+            virtual_network: String::new(),
             architecture: Architecture::default(),
             firmware: Firmware::default(),
             display: DisplayAdapter::default(),
@@ -701,6 +712,8 @@ pub enum Invalid {
     NetworkDelay,
     #[error("Name a bridge of at most 100 characters, without line breaks or control characters")]
     Bridge,
+    #[error("{0}")]
+    VirtualNetwork(String),
     #[error(
         "Secure Boot needs UEFI firmware and a 64-bit machine on a disk controller other than IDE. Choose UEFI, or turn Secure Boot off."
     )]
@@ -815,6 +828,14 @@ impl Definition {
         }
         if self.bridge.chars().count() > Self::MAX_BRIDGE_CHARS || self.bridge.chars().any(char::is_control) {
             return Err(Invalid::Bridge);
+        }
+        if !self.virtual_network.is_empty() {
+            VirtualNetwork::validate_name(&self.virtual_network)?;
+        }
+        if self.network == Network::Named && self.virtual_network.is_empty() {
+            return Err(Invalid::VirtualNetwork(
+                boxcraft_i18n::tr("Choose a named virtual network, or choose another network mode").into(),
+            ));
         }
         if let Some(remote) = &self.remote_display {
             remote.validate()?;
@@ -980,7 +1001,11 @@ impl SnapshotHardware {
         config.guest = self.guest.clone();
         config.cpus = self.cpus;
         config.memory_mib = self.memory_mib;
-        config.network = self.network;
+        config.network = if self.network == Network::Named && config.virtual_network.is_empty() {
+            Network::Disconnected
+        } else {
+            self.network
+        };
         config.display = self.display;
         config.vram_mib = self.vram_mib;
         config.monitors = self.monitors;
@@ -1088,6 +1113,30 @@ impl Machine {
         if self.config.legacy_pc() { 1 } else { 3 }
     }
 
+    /// Validate this machine's own definition, disk, forwards, shares, data disks and IDs
+    /// without requiring the full library's network registry.
+    pub fn validate_standalone(&self) -> Result<(), Invalid> {
+        self.config.validate()?;
+        self.validate_disk()?;
+        self.validate_forwards()?;
+        self.validate_shares()?;
+        self.validate_data_disks()?;
+        let mut disks = HashSet::new();
+        if self
+            .disk
+            .iter()
+            .map(|d| d.id)
+            .chain(self.data_disks.iter().map(|d| d.id))
+            .any(|id| id.is_nil() || !disks.insert(id))
+        {
+            return Err(Invalid::DiskIdentity);
+        }
+        if self.id.is_nil() {
+            return Err(Invalid::Identity);
+        }
+        Ok(())
+    }
+
     fn validate_data_disks(&self) -> Result<(), Invalid> {
         if self.data_disks.is_empty() {
             return Ok(());
@@ -1111,18 +1160,33 @@ impl Machine {
 #[serde(deny_unknown_fields)]
 pub struct Library {
     pub machines: Vec<Machine>,
+    /// Named virtual networks shared by machines in this library. Omitted while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<VirtualNetwork>,
 }
 
 impl Library {
+    /// Look up a named virtual network case-insensitively.
+    pub fn network(&self, name: &str) -> Option<&VirtualNetwork> {
+        self.networks.iter().find(|net| net.name.eq_ignore_ascii_case(name))
+    }
+
     pub fn validate(&self) -> Result<(), Invalid> {
         if self.machines.len() > 1024 {
             return Err(Invalid::Full);
         }
+        VirtualNetwork::validate_all(&self.networks)?;
         let mut names = HashSet::new();
         let mut ids = HashSet::new();
         let mut disks = HashSet::new();
         for machine in &self.machines {
             machine.config.validate()?;
+            if machine.config.network == Network::Named && self.network(&machine.config.virtual_network).is_none() {
+                return Err(Invalid::VirtualNetwork(format!(
+                    "Virtual network {} does not exist in this library",
+                    machine.config.virtual_network
+                )));
+            }
             machine.validate_disk()?;
             machine.validate_forwards()?;
             machine.validate_shares()?;
@@ -1182,7 +1246,7 @@ mod tests {
             created: None,
         };
         let long = "x".repeat(80);
-        let mut library = Library { machines: vec![named("RT"), named(&long)] };
+        let mut library = Library { machines: vec![named("RT"), named(&long)], ..Default::default() };
         assert_eq!(library.free_name("Lab"), "Lab", "a free name is kept");
         for wanted in ["RT", "rt", " RT ", long.as_str()] {
             for _ in 0..3 {
@@ -1454,7 +1518,7 @@ mod tests {
             data_disks: vec![],
             created: None,
         };
-        let check = |machine: &Machine| Library { machines: vec![machine.clone()] }.validate();
+        let check = |machine: &Machine| Library { machines: vec![machine.clone()], ..Default::default() }.validate();
         let untouched = serde_json::to_string(&machine).unwrap();
         assert!(!untouched.contains("data_disks"), "{untouched}");
         assert_eq!(serde_json::from_str::<Machine>(&untouched).unwrap(), machine);

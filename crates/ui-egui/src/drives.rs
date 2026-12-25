@@ -645,7 +645,12 @@ impl Desktop {
         let Ok(m) = self.manager.get(id) else { return };
         let powered_off = self.status_key(id) == "Powered off";
         let response = match &mut self.page {
-            Some(Page::Forwarding(rules)) => rules.show(ui, m),
+            Some(Page::Forwarding(rules)) => {
+                let named_mode = (m.config.network == boxcraft_engine::Network::Named)
+                    .then(|| self.manager.network(&m.config.virtual_network).map(|n| n.mode))
+                    .flatten();
+                rules.show(ui, m, named_mode)
+            }
             Some(Page::Shares(folders)) => folders.show(ui, m),
             Some(Page::Install(review)) => review.show(ui, m, self.manager.path(), self.manager.disk_engine(id)),
             Some(Page::InstallMacos(review)) => review.show(ui, m, &self.manager),

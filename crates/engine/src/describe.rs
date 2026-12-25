@@ -233,6 +233,9 @@ fn reads(machine: &Machine, runner: Runner, key: &str, linux_only: bool) -> Here
     if matches!(key, "config.guest_reset" | "config.boot_menu" | "config.boot_order") && runner == Runner::Native {
         return Here::Unused;
     }
+    if key == "config.virtual_network" && runner == Runner::Native {
+        return if machine.config.network == boxcraft_model::Network::Named { Here::Refused } else { Here::Unused };
+    }
     if linux_only && runner != Runner::Linux { Here::Unused } else { Here::Used }
 }
 
@@ -719,6 +722,9 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
                 Mode::Bridged => {
                     "The guest joins the local network directly, through the host bridge, tap device or External virtual switch named in Bridge."
                 }
+                Mode::Named => {
+                    "The guest attaches to the library-defined virtual network named in Virtual network, using its mode, subnet, DHCP and isolation rules."
+                }
             },
             Network,
             false,
@@ -728,6 +734,14 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             "Bridge",
             if c.bridge.is_empty() { "None chosen".into() } else { c.bridge.clone() },
             "What a Bridged guest joins: a host bridge or tap device on Linux, an External virtual switch on Windows.",
+            Network,
+            false,
+        ),
+        row(
+            "config.virtual_network",
+            "Virtual network",
+            if c.virtual_network.is_empty() { "None chosen".into() } else { c.virtual_network.clone() },
+            "The named virtual network from this library that the machine attaches to when Network is set to Named network.",
             Network,
             false,
         ),

@@ -949,3 +949,75 @@ fn mcp_serve_child_for_sigterm() {
     };
     let _ = super::serve(session);
 }
+
+#[test]
+fn named_virtual_networks_manage_lifecycle_and_respect_grants_and_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    // Read-only session can list networks, but cannot create/edit/toggle/delete them.
+    let mut readonly = Server::new(INFO, library(&dir, false, false));
+    assert_eq!(data(&call(&mut readonly, "list_networks", json!({})))["networks"], json!([]));
+    for op in ["create_network", "edit_network", "set_network_active", "delete_network"] {
+        assert!(
+            readonly.tools().execute(op, &json!({"name":"lab-a","mode":"nat","active":false,"confirm":true})).is_err(),
+            "{op}"
+        );
+    }
+
+    // Write session creates, edits, attaches, stops/starts, and deletes networks.
+    let mut server = Server::new(INFO, library(&dir, true, false));
+    let created = data(&call(
+        &mut server,
+        "create_network",
+        json!({
+            "name": "lab-a",
+            "mode": "nat",
+            "ipv4_subnet": "192.168.100.0/24",
+            "dhcp_start": "192.168.100.20",
+            "dns_domain": "lab.internal"
+        }),
+    ));
+    assert_eq!(created["name"], "lab-a");
+    let vm = data(&call(
+        &mut server,
+        "create_machine",
+        json!({"name": "App", "network": "named", "virtual_network": "lab-a"}),
+    ))["id"]
+        .clone();
+    let listed = data(&call(&mut server, "list_networks", json!({})));
+    assert_eq!(listed["networks"][0]["machines"][0]["id"], vm);
+
+    // Deleting without confirm or while attached is refused.
+    assert_eq!(call(&mut server, "delete_network", json!({"name":"lab-a","confirm":false}))["result"]["isError"], true);
+    assert_eq!(call(&mut server, "delete_network", json!({"name":"lab-a","confirm":true}))["result"]["isError"], true);
+
+    // Edit/rename updates attached machine; stop and start toggle active state.
+    assert_eq!(
+        data(&call(&mut server, "edit_network", json!({"name":"lab-a","rename":"subnet-a","dns_domain":""})))["name"],
+        "subnet-a"
+    );
+    assert_eq!(data(&call(&mut server, "get_machine", json!({"id":vm})))["config"]["virtual_network"], "subnet-a");
+    assert_eq!(
+        data(&call(&mut server, "set_network_active", json!({"name":"subnet-a","active":false})))["active"],
+        false
+    );
+    assert_eq!(
+        data(&call(&mut server, "set_network_active", json!({"name":"subnet-a","active":true})))["active"],
+        true
+    );
+
+    // Single-machine session cannot mutate library-wide networks.
+    let mut single = library(&dir, true, false);
+    single.machine = Some(vm.as_str().unwrap().parse().unwrap());
+    let mut scoped = Server::new(INFO, single);
+    for op in ["create_network", "edit_network", "set_network_active", "delete_network"] {
+        assert!(scoped.tools().execute(op, &json!({"name":"subnet-a","active":false,"confirm":true})).is_err());
+    }
+
+    // Detach machine and delete network cleanly.
+    call(&mut server, "edit_machine", json!({"id":vm,"network":"disconnected","virtual_network":""}));
+    assert_eq!(
+        data(&call(&mut server, "delete_network", json!({"name":"subnet-a","confirm":true})))["deleted"],
+        "subnet-a"
+    );
+    assert_eq!(data(&call(&mut server, "list_networks", json!({})))["networks"], json!([]));
+}

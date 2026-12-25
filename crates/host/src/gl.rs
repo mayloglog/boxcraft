@@ -934,18 +934,32 @@ mod tests {
             path
         };
 
+        // Sibling tests in this binary fork child processes in parallel, which can briefly hold a
+        // newly written script's writable fd open until `exec` closes it (Linux ETXTBSY).
+        let run = |f: &dyn Fn() -> Result<(), String>| {
+            for _ in 0..20 {
+                let res = f();
+                if !res.as_ref().is_err_and(|e| e.contains("Text file busy")) {
+                    return res;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            f()
+        };
+
         let ok_bin = make("fake-qemu-ok", "printf '{\"QMP\":{\"version\":{}}}\\n'; exec sleep 5");
-        assert_eq!(probe_egl_node(&ok_bin, "/dev/dri/renderD128"), Ok(()));
+        assert_eq!(run(&|| probe_egl_node(&ok_bin, "/dev/dri/renderD128")), Ok(()));
 
         let fail_bin = make(
             "fake-qemu-fail",
             "echo 'qemu-system-x86_64: egl: eglInitialize failed: EGL_NOT_INITIALIZED' >&2; exit 1",
         );
-        let err = probe_egl_node(&fail_bin, "/dev/dri/renderD129").unwrap_err();
+        let err = run(&|| probe_egl_node(&fail_bin, "/dev/dri/renderD129")).unwrap_err();
         assert!(err.contains("EGL_NOT_INITIALIZED"), "{err}");
 
         let slow_bin = make("fake-qemu-slow", "exec sleep 5");
-        let err = probe_egl_node_with_timeout(&slow_bin, "/dev/dri/renderD128", Duration::from_millis(80)).unwrap_err();
+        let err = run(&|| probe_egl_node_with_timeout(&slow_bin, "/dev/dri/renderD128", Duration::from_millis(80)))
+            .unwrap_err();
         assert!(err.contains("timed out"), "{err}");
 
         let missing = dir.path().join("no-such-qemu");

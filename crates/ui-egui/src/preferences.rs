@@ -679,6 +679,15 @@ impl Desktop {
                     );
                 }
                 ui.add_space(gaps(ui).section);
+                section(ui, boxcraft_i18n::tr("Activity overview"));
+                let choices = boxcraft_engine::ActivityInterval::ALL.map(|choice| Entry::new(choice, boxcraft_i18n::tr(choice.label())));
+                Field::new(boxcraft_i18n::tr("Sample activity every"))
+                    .layout(FieldLayout::Above)
+                    .help(Help::Text(boxcraft_i18n::tr("Applies to the selected running machine's overview. Three seconds is the default; a longer interval asks the guest less often.").into()))
+                    .show(ui, |ui, _| {
+                        Segmented::new(boxcraft_i18n::tr("Sample activity every"), Bind::bound(&mut draft.activity.interval), &choices).show(ui)
+                    });
+                ui.add_space(gaps(ui).section);
                 section(ui, boxcraft_i18n::tr("Console"));
                 let choices = ConsoleScaling::ALL.map(|choice| Entry::new(choice, boxcraft_i18n::tr(choice.label())));
                 Field::new(boxcraft_i18n::tr("Fit guest display to the window"))

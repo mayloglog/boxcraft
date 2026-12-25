@@ -65,6 +65,8 @@ pub struct Boot<'a> {
     /// The image in drive A: and whether the guest may write to it. A floppy boots before the disk and the disc.
     pub floppy: Option<(&'a Path, bool)>,
     pub setup: Option<Setup<'a>>,
+    /// The library's virtual network when `config.network == Network::Named`.
+    pub virtual_network: Option<&'a boxcraft_model::VirtualNetwork>,
 }
 
 /// The guided install's serial port log, where the guest writes its completion line.
@@ -3349,6 +3351,12 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
         (run.floppy && !cfg!(target_os = "macos"), "A floppy drive"),
         // Guided setup starts without most saved settings. These it keeps.
         (guided && wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
+        (
+            !guided
+                && cfg.network == Network::Named
+                && plan.virtual_network.is_some_and(|n| n.mode == boxcraft_model::VirtualNetworkMode::Internal),
+            "An Internal virtual network",
+        ),
         (guided && run.network && cfg.network == Network::Internal, "The Internal network"),
         (guided && cfg.network_delay_ms > 0, "A network delay"),
         // Guided setup here is on the Arm board: Windows from its disc, or Linux from the installer's
@@ -3883,6 +3891,7 @@ fn command_with_backing(
             (false, Network::Nat) => nat(plan.forwards, false)?,
             (false, Network::HostOnly) => nat(plan.forwards, true)?,
             (false, Network::Bridged) => bridged(cfg)?,
+            (false, Network::Named) => named_network(plan)?,
             (false, Network::Disconnected) => return Err("A disconnected guest has no network adapter".into()),
         };
         uses_bridge_helper = netdev.starts_with("bridge,");
@@ -3975,7 +3984,12 @@ pub fn check(plan: &Boot<'_>) -> Result<(), String> {
         unavailable_here(plan, &run)?;
     }
     command(plan, &run)?;
-    if run.network && matches!(plan.config.network, Network::Nat | Network::HostOnly) {
+    let checks_forwards = match plan.config.network {
+        Network::Nat | Network::HostOnly => true,
+        Network::Named => plan.virtual_network.is_some_and(|n| n.mode != boxcraft_model::VirtualNetworkMode::Internal),
+        _ => false,
+    };
+    if run.network && checks_forwards {
         check_forward_ports(plan.forwards)?;
     }
     Ok(())
@@ -4234,6 +4248,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             key: None,
             floppy: None,
             disc_prompt: false,
+            virtual_network: None,
         };
         let run = Instance {
             dir: dir.into(),
@@ -4300,6 +4315,7 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
         setup,
         key: None,
         floppy: None,
+        virtual_network: None,
     };
     let args = preview(&boot(&two, None)).unwrap();
     let has = |a: &str, b: &str| args.windows(2).any(|pair| pair[0] == a && pair[1] == b);
@@ -4351,6 +4367,7 @@ fn a_3d_display_is_refused_off_linux_instead_of_starting_without_it() {
             key: None,
             floppy: None,
             disc_prompt: false,
+            virtual_network: None,
         };
         let refused = preview(&plan).unwrap_err();
         assert!(refused.contains("Linux host") && refused.contains("Choose VirtIO"), "{refused}");
@@ -4468,6 +4485,7 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
         disc_prompt: false,
         floppy: None,
         setup,
+        virtual_network: None,
     };
     let setup = Setup {
         kernel: None,
@@ -4738,13 +4756,29 @@ fn taken_port(error: &str, forwards: &[Forward]) -> Option<String> {
 #[test]
 fn check_forward_ports_rejects_busy_tcp_and_udp_loopback_ports() {
     use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    // Sibling tests in this binary spawn child processes (`fork` + `exec`) in parallel; a child
+    // forked while our listener was open can briefly hold a duplicate fd until `exec` closes it.
+    let wait_free = |rule: Forward| {
+        let mut last = Ok(());
+        for _ in 0..50 {
+            match check_forward_ports(&[rule]) {
+                Ok(()) => return,
+                Err(err) => {
+                    last = Err(err);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        last.unwrap();
+    };
+
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let tcp_port = tcp.local_addr().unwrap().port();
     let tcp_rule = Forward { protocol: boxcraft_model::Transport::Tcp, host_port: tcp_port, guest_port: 22 };
     let err = check_forward_ports(&[tcp_rule]).unwrap_err();
     assert!(err.contains(&format!("TCP port {tcp_port}")) && err.contains("already in use"), "{err}");
     drop(tcp);
-    check_forward_ports(&[tcp_rule]).unwrap();
+    wait_free(tcp_rule);
 
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let udp_port = udp.local_addr().unwrap().port();
@@ -4752,19 +4786,82 @@ fn check_forward_ports_rejects_busy_tcp_and_udp_loopback_ports() {
     let err = check_forward_ports(&[udp_rule]).unwrap_err();
     assert!(err.contains(&format!("UDP port {udp_port}")) && err.contains("already in use"), "{err}");
     drop(udp);
-    check_forward_ports(&[udp_rule]).unwrap();
+    wait_free(udp_rule);
+}
+
+/// Build the QEMU `-netdev` argument for a library-defined virtual network.
+fn named_network(plan: &Boot<'_>) -> Result<String, String> {
+    use boxcraft_model::VirtualNetworkMode;
+    let net = plan
+        .virtual_network
+        .ok_or_else(|| format!("Virtual network {} was not found in this library.", plan.config.virtual_network))?;
+    net.validate().map_err(text)?;
+    if !net.active {
+        return Err(format!("Virtual network {} is stopped. Start it before starting this machine.", net.name));
+    }
+    match net.mode {
+        VirtualNetworkMode::Nat => named_user_net(net, plan.forwards, false),
+        VirtualNetworkMode::Isolated => named_user_net(net, plan.forwards, true),
+        VirtualNetworkMode::Internal => {
+            if !cfg!(target_os = "linux") {
+                return Err(linux_only_here("An Internal virtual network"));
+            }
+            Ok(internal_segment(plan.dir.parent().unwrap_or(plan.dir), Some(&net.name)))
+        }
+    }
+}
+
+fn named_user_net(
+    net: &boxcraft_model::VirtualNetwork,
+    forwards: &[Forward],
+    isolated: bool,
+) -> Result<String, String> {
+    let mut options = String::from(if isolated { "user,id=nat0,restrict=on,ipv4=on" } else { "user,id=nat0,ipv4=on" });
+    if let Some(subnet) = &net.ipv4_subnet {
+        options.push_str(&format!(",net={subnet}"));
+    }
+    if let Some(start) = &net.dhcp_start {
+        options.push_str(&format!(",dhcpstart={start}"));
+    } else if let Ok(Some((bits, prefix))) = net.ipv4_cidr()
+        && prefix >= 28
+    {
+        // QEMU's default `.15` offset lands on the broadcast address of a `/28` subnet; start at `.4`.
+        options.push_str(&format!(",dhcpstart={}", std::net::Ipv4Addr::from(bits + 4)));
+    }
+    if let Some(v6) = &net.ipv6_subnet {
+        options.push_str(&format!(",ipv6=on,ipv6-net={v6}"));
+    }
+    if let Some(domain) = &net.dns_domain {
+        options.push_str(&format!(",dnssearch={domain},domainname={domain}"));
+    }
+    for rule in forwards {
+        rule.validate().map_err(text)?;
+        options.push_str(&format!(",hostfwd={}:127.0.0.1:{}-:{}", rule.protocol, rule.host_port, rule.guest_port));
+    }
+    Ok(options)
 }
 
 /// Internal guests of one library exchange Ethernet frames over a multicast group joined on the
 /// loopback interface only, so nothing leaves this computer and no host interface gets an address.
-/// The group and port come from the library's machine folder, so separate libraries do not meet.
+/// The group and port come from the library's machine folder (and optional named network), so
+/// separate libraries and separate named segments do not meet.
 // shortcut: other local programs can join the group, move to a private Unix socket switch if that matters.
 fn internal(library: &Path) -> String {
-    let hash = library
+    internal_segment(library, None)
+}
+
+fn internal_segment(library: &Path, name: Option<&str>) -> String {
+    let mut hash = library
         .as_os_str()
         .as_encoded_bytes()
         .iter()
         .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193));
+    if let Some(name) = name {
+        hash = (hash ^ 0xff).wrapping_mul(0x0100_0193);
+        for b in name.bytes().map(|b| b.to_ascii_lowercase()) {
+            hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+    }
     format!(
         "socket,id=nat0,mcast=239.255.{}.{}:{},localaddr=127.0.0.1",
         hash >> 8 & 255,
@@ -4840,6 +4937,87 @@ fn forwarding_only_listens_on_loopback() {
     assert!(segment.starts_with("socket,id=nat0,mcast=239.255.") && segment.ends_with(",localaddr=127.0.0.1"));
     assert_eq!(segment, internal(Path::new("/a/lab.json.machines")));
     assert_ne!(segment, internal(Path::new("/b/lab.json.machines")));
+    // Named internal segments isolate different lab networks within the same library.
+    let lab_a = internal_segment(Path::new("/a/lab.json.machines"), Some("lab-a"));
+    let lab_b = internal_segment(Path::new("/a/lab.json.machines"), Some("lab-b"));
+    assert_ne!(lab_a, segment);
+    assert_ne!(lab_a, lab_b);
+    assert_eq!(lab_a, internal_segment(Path::new("/a/lab.json.machines"), Some("LAB-A")));
+
+    // Named NAT and Isolated user-mode netdevs carry subnet, DHCP start, IPv6, DNS domain and forwards.
+    let vnet_nat = boxcraft_model::VirtualNetwork {
+        name: "lab-nat".into(),
+        mode: boxcraft_model::VirtualNetworkMode::Nat,
+        ipv4_subnet: Some("192.168.100.0/24".into()),
+        dhcp_start: Some("192.168.100.15".into()),
+        ipv6_subnet: Some("fd00:100::/64".into()),
+        dns_domain: Some("lab.internal".into()),
+        active: true,
+    };
+    assert_eq!(
+        named_user_net(&vnet_nat, &rules[..1], false).unwrap(),
+        "user,id=nat0,ipv4=on,net=192.168.100.0/24,dhcpstart=192.168.100.15,ipv6=on,ipv6-net=fd00:100::/64,dnssearch=lab.internal,domainname=lab.internal,hostfwd=tcp:127.0.0.1:2222-:22"
+    );
+    assert_eq!(
+        named_user_net(&vnet_nat, &[], true).unwrap(),
+        "user,id=nat0,restrict=on,ipv4=on,net=192.168.100.0/24,dhcpstart=192.168.100.15,ipv6=on,ipv6-net=fd00:100::/64,dnssearch=lab.internal,domainname=lab.internal"
+    );
+    let slash28 = boxcraft_model::VirtualNetwork {
+        name: "tiny".into(),
+        mode: boxcraft_model::VirtualNetworkMode::Nat,
+        ipv4_subnet: Some("192.168.100.128/28".into()),
+        dhcp_start: None,
+        ipv6_subnet: None,
+        dns_domain: None,
+        active: true,
+    };
+    assert_eq!(
+        named_user_net(&slash28, &[], false).unwrap(),
+        "user,id=nat0,ipv4=on,net=192.168.100.128/28,dhcpstart=192.168.100.132"
+    );
+    let stopped_cfg = Definition {
+        name: "Lab".into(),
+        network: Network::Named,
+        virtual_network: "lab-nat".into(),
+        ..Default::default()
+    };
+    let stopped_vnet = boxcraft_model::VirtualNetwork { active: false, ..vnet_nat.clone() };
+    let devices = Passthrough::default();
+    let boot = |vnet| Boot {
+        id: MachineId::nil(),
+        config: &stopped_cfg,
+        dir: Path::new("/a/lab.json.machines/vm"),
+        image: Path::new("/a/disk.qcow2"),
+        key: None,
+        data: &[],
+        forwards: &[],
+        shares: &[],
+        efi: None,
+        devices: &devices,
+        optical: None,
+        installer: false,
+        disc_prompt: false,
+        floppy: None,
+        setup: None,
+        virtual_network: vnet,
+    };
+    assert!(named_network(&boot(None)).unwrap_err().contains("not found"));
+    assert!(named_network(&boot(Some(&stopped_vnet))).unwrap_err().contains("stopped"));
+    assert!(named_network(&boot(Some(&vnet_nat))).unwrap().contains("net=192.168.100.0/24"));
+    let internal_vnet = boxcraft_model::VirtualNetwork {
+        name: "lab-a".into(),
+        mode: boxcraft_model::VirtualNetworkMode::Internal,
+        ipv4_subnet: None,
+        dhcp_start: None,
+        ipv6_subnet: None,
+        dns_domain: None,
+        active: true,
+    };
+    if cfg!(target_os = "linux") {
+        assert_eq!(named_network(&boot(Some(&internal_vnet))).unwrap(), lab_a);
+    } else {
+        assert!(named_network(&boot(Some(&internal_vnet))).unwrap_err().contains("Linux"));
+    }
     let port: u32 = segment.split([':', ',']).nth(3).unwrap().parse().unwrap();
     assert!((49152..65536).contains(&port));
     // Bridged without a usable bridge is refused before QEMU starts, with the reason.
@@ -5239,6 +5417,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
             disc_prompt: false,
             floppy: None,
             setup: Some(setup),
+            virtual_network: None,
         };
         let cmd = command(&plan, &run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
@@ -5292,6 +5471,7 @@ fn qemu_pc_disk_boot_menu_leaves_default_order_and_installer_unchanged() {
             disc_prompt: false,
             floppy: None,
             setup: None,
+            virtual_network: None,
         })
         .unwrap();
         args.windows(2).find(|pair| pair[0] == "-boot").unwrap()[1].clone()
@@ -5334,6 +5514,7 @@ fn optical_first_uses_explicit_firmware_order_only_for_attached_pc_disk_media() 
             disc_prompt: false,
             floppy,
             setup: None,
+            virtual_network: None,
         })
         .unwrap()
     };
@@ -5388,6 +5569,7 @@ fn watchdog_is_opt_in_for_x86_disk_boot_and_does_not_move_other_devices() {
             disc_prompt: false,
             floppy: None,
             setup,
+            virtual_network: None,
         })
     };
     let setup = || Setup {
@@ -5444,6 +5626,7 @@ fn ordinary_qemu_disk_boot_can_power_off_on_guest_reset() {
             disc_prompt: false,
             floppy: None,
             setup,
+            virtual_network: None,
         })
         .unwrap()
         .iter()
@@ -5496,6 +5679,7 @@ fn data_disks_fill_the_free_drive_slots_and_a_saved_disc_is_inserted_without_boo
             disc_prompt: false,
             floppy: None,
             setup: None,
+            virtual_network: None,
         };
         command(&plan, &run).map(|cmd| cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>())
     };
@@ -5583,6 +5767,7 @@ fn virtio_and_nvme_disks_and_the_random_number_generator_keep_their_pci_slots() 
             disc_prompt: false,
             floppy: None,
             setup: None,
+            virtual_network: None,
         };
         let cmd = command(&plan, run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
@@ -5702,6 +5887,7 @@ fn disposable_command_wires_read_only_backing_nodes_and_notice() {
         disc_prompt: false,
         floppy: None,
         setup: None,
+        virtual_network: None,
     };
     let cmd = command_with_backing(&plan, &run, Some((base_sys, &base_data))).unwrap();
     let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -5775,6 +5961,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             disc_prompt: false,
             floppy: None,
             setup,
+            virtual_network: None,
         };
         let cmd = command(&plan, &run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
@@ -5834,6 +6021,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             disc_prompt: false,
             floppy: None,
             setup: None,
+            virtual_network: None,
         };
         let mic_args: Vec<_> =
             command(&boot, &run).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
@@ -5926,6 +6114,7 @@ fn a_floppy_is_drive_a_boots_first_and_is_write_protected_unless_asked() {
             floppy,
             setup: None,
             key: None,
+            virtual_network: None,
         };
         command(&plan, &run).map(|cmd| cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>())
     };
@@ -5989,6 +6178,7 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
         disc_prompt: false,
         floppy: None,
         setup: None,
+        virtual_network: None,
     };
     let args = |installer: bool| {
         let cmd = command(&plan(installer), &run).unwrap();
@@ -6281,6 +6471,7 @@ fn managed_fs_policy_covers_setup_shares_tap_and_opts_out_incompatible_modes() {
         devices: &Passthrough::default(),
         setup: None,
         key: None,
+        virtual_network: None,
     };
     let mut tap_cmd = Command::new("/usr/bin/qemu-system-x86_64");
     tap_cmd.args(["-netdev", "tap,id=nat0,ifname=tap0"]);

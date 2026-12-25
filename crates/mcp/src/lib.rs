@@ -288,6 +288,23 @@ impl LibraryTools {
         let data = match name {
             "host_capabilities" => json!(Host::probe()),
             "list_bridges" => json!(boxcraft_engine::bridging()),
+            "list_networks" => {
+                let manager = open()?;
+                let networks: Vec<_> = manager
+                    .networks()
+                    .iter()
+                    .map(|net| {
+                        let machines: Vec<_> = manager
+                            .network_machines(&net.name)
+                            .into_iter()
+                            .filter(|m| self.machine.is_none_or(|only| m.id == only))
+                            .map(|m| json!({"id": m.id, "name": m.config.name}))
+                            .collect();
+                        json!({"network": net, "machines": machines})
+                    })
+                    .collect();
+                json!({"networks": networks})
+            }
             "plan_installer" => {
                 let iso = file("iso", Access::Read)?;
                 let plan = plan_install(&iso)?;
@@ -498,8 +515,70 @@ impl LibraryTools {
             }
             // Check the grant at execution too, independently of advertised schemas.
             _ if !self.allow_write => return Err("This session is read-only".into()),
-            "create_machine" | "clone_machine" | "restore_kept_disk" if self.machine.is_some() => {
-                return Err("Machine creation is disabled in single-machine sessions".into());
+            "create_machine" | "clone_machine" | "restore_kept_disk" | "create_network" | "edit_network"
+            | "set_network_active" | "delete_network"
+                if self.machine.is_some() =>
+            {
+                return Err(
+                    "Library-wide creation and network management are disabled in single-machine sessions".into()
+                );
+            }
+            "create_network" => {
+                let name = args["name"].as_str().ok_or("Missing name")?.to_owned();
+                let mode: boxcraft_engine::VirtualNetworkMode = args["mode"].as_str().ok_or("Missing mode")?.parse()?;
+                let opt = |key: &str| args[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let active = args["active"].as_bool().unwrap_or(true);
+                let net = open()?.create_network(boxcraft_engine::VirtualNetwork {
+                    name,
+                    mode,
+                    ipv4_subnet: opt("ipv4_subnet"),
+                    dhcp_start: opt("dhcp_start"),
+                    ipv6_subnet: opt("ipv6_subnet"),
+                    dns_domain: opt("dns_domain"),
+                    active,
+                })?;
+                json!(net)
+            }
+            "edit_network" => {
+                let name = args["name"].as_str().ok_or("Missing name")?;
+                let mut manager = open()?;
+                let current =
+                    manager.network(name).cloned().ok_or_else(|| format!("Virtual network {name} was not found"))?;
+                let mode = match args["mode"].as_str() {
+                    Some(text) => text.parse()?,
+                    None => current.mode,
+                };
+                let patch = |key: &str, existing: Option<String>| match &args[key] {
+                    Value::Null => existing,
+                    Value::String(s) if s.is_empty() => None,
+                    Value::String(s) => Some(s.clone()),
+                    _ => existing,
+                };
+                let updated = boxcraft_engine::VirtualNetwork {
+                    name: args["rename"].as_str().filter(|s| !s.is_empty()).map_or(current.name, str::to_owned),
+                    mode,
+                    ipv4_subnet: patch("ipv4_subnet", current.ipv4_subnet),
+                    dhcp_start: patch("dhcp_start", current.dhcp_start),
+                    ipv6_subnet: patch("ipv6_subnet", current.ipv6_subnet),
+                    dns_domain: patch("dns_domain", current.dns_domain),
+                    active: current.active,
+                };
+                json!(manager.update_network(name, updated)?)
+            }
+            "set_network_active" => {
+                let name = args["name"].as_str().ok_or("Missing name")?;
+                let active = args["active"].as_bool().ok_or("Missing active")?;
+                json!(open()?.set_network_active(name, active)?)
+            }
+            "delete_network" => {
+                let name = args["name"].as_str().ok_or("Missing name")?;
+                if args["confirm"] != true {
+                    return Err(
+                        "Deleting a virtual network cannot be undone. Obtain approval and set confirm to true.".into(),
+                    );
+                }
+                open()?.delete_network(name)?;
+                json!({"deleted": name})
             }
             "restore_kept_disk" => {
                 let name = args["name"].as_str().map(str::to_owned);
@@ -1020,7 +1099,18 @@ impl Tools for LibraryTools {
             schema::definitions(self.allow_write, self.allow_capture, self.allow_input(), self.allow_guest_agent());
         if self.machine.is_some() {
             tools.retain(|tool| {
-                !matches!(tool["name"].as_str(), Some("create_machine" | "clone_machine" | "restore_kept_disk"))
+                !matches!(
+                    tool["name"].as_str(),
+                    Some(
+                        "create_machine"
+                            | "clone_machine"
+                            | "restore_kept_disk"
+                            | "create_network"
+                            | "edit_network"
+                            | "set_network_active"
+                            | "delete_network"
+                    )
+                )
             });
         }
         tools

@@ -70,6 +70,31 @@ impl Manager {
         if let Some(refused) = tpm_refusal(saved, next, engine) {
             return Some(refused);
         }
+        if next.network == crate::Network::Named {
+            let was_named = saved.is_some_and(|config| config.network == crate::Network::Named);
+            if !was_named && engine.is_some_and(|e| e != crate::DiskEngine::Qemu) {
+                return Some((
+                    "network",
+                    "Named virtual networks are offered for QEMU disk guests only. Choose Disconnected, NAT or another supported mode."
+                        .into(),
+                ));
+            }
+            let was_named_internal = was_named
+                && saved.is_some_and(|config| {
+                    self.network(&config.virtual_network).is_some_and(|n| n.mode == crate::VirtualNetworkMode::Internal)
+                });
+            if !cfg!(target_os = "linux")
+                && !was_named_internal
+                && self.network(&next.virtual_network).is_some_and(|n| n.mode == crate::VirtualNetworkMode::Internal)
+                && self.qemu_runs(id, next)
+            {
+                return Some((
+                    "network",
+                    "An Internal virtual network for a QEMU disk guest needs a Linux x86-64 host so far. Choose another network to start it here."
+                        .into(),
+                ));
+            }
+        }
         let before = saved.map(unsupported).unwrap_or_default();
         let added = unsupported(next).into_iter().find(|refusal| !before.contains(refusal))?;
         self.qemu_runs(id, next).then_some(added)
