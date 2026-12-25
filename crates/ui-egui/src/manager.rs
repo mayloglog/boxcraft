@@ -156,7 +156,7 @@ pub(super) fn shortcuts(
                     host(if preferences.console.capture_on_click { "Click or Ctrl+G" } else { "Ctrl+G" }),
                     boxcraft_i18n::tr("Send input to the guest"),
                 ),
-                (host("Ctrl+Alt"), boxcraft_i18n::tr("Release input")),
+                (host(preferences.console.release_shortcut.label()), boxcraft_i18n::tr("Release input")),
                 ("F10".into(), boxcraft_i18n::tr("Console menus")),
                 ("F11".into(), boxcraft_i18n::tr("Full screen")),
             ],

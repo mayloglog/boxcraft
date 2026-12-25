@@ -533,6 +533,11 @@ impl Editor {
     pub(super) fn refresh_locale(&mut self, manager: &Manager) {
         let [no_serial_port, no_data_disks, no_floppy, no_remote_display] =
             if let Some(id) = self.id.filter(|id| manager.get(*id).is_ok()) {
+                // Saved linked-setting values are formatted for the old locale; rebuild them too.
+                if let Ok(machine) = manager.get(id) {
+                    self.links.rows =
+                        describe(&machine).into_iter().filter(|row| Linked::of(row.place).is_some()).collect();
+                }
                 [
                     manager.serial_port(id).err(),
                     manager.data_disks(id).err(),

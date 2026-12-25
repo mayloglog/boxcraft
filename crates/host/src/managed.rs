@@ -2797,15 +2797,12 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
 }
 
 fn disposable_notice(shares: &[Share]) -> &'static str {
+    // Keep the source key untranslated: the console translates it for the active locale on display.
     // A share the guest may write to is the one thing a disposable session still changes on this computer.
     if shares.iter().any(|share| !share.read_only) {
-        boxcraft_i18n::tr(
-            "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer.",
-        )
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops. Shared folders the guest may write to still change on this computer."
     } else {
-        boxcraft_i18n::tr(
-            "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops.",
-        )
+        "Disposable session: changes to the disks, the UEFI variables and the TPM are discarded when the guest stops."
     }
 }
 

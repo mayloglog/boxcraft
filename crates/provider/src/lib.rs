@@ -193,12 +193,10 @@ impl RemoteError {
                     "{destination} did not accept the SSH login (permission denied). Check the account and key in your SSH configuration."
                 ),
                 Connect::TimedOut => format!("The SSH connection to {destination} timed out."),
-                Connect::Unknown => format!(
-                    boxcraft_i18n::tf!(
-                        "The SSH connection to {destination} failed or ended unexpectedly. The request outcome is unknown; check status before retrying a control.",
-                        "到 {destination} 的 SSH 连接失败或意外中断。请求结果未知；重试控制前请先检查状态。",
-                        destination = destination
-                    )
+                Connect::Unknown => boxcraft_i18n::tf!(
+                    "The SSH connection to {destination} failed or ended unexpectedly. The request outcome is unknown; check status before retrying a control.",
+                    "到 {destination} 的 SSH 连接失败或意外中断。请求结果未知；重试控制前请先检查状态。",
+                    destination = destination
                 ),
             },
             Failure::NoProvider => format!(

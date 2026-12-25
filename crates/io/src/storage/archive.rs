@@ -637,12 +637,10 @@ pub(super) fn export_archive(
 
 fn verify_uefi_vars_size(actual: u64, expected: u64) -> Result<(), Error> {
     if actual != expected {
-        return Err(Error::Disk(format!(
-            boxcraft_i18n::tf!(
-                "Archived UEFI variables ({actual} bytes) do not match this computer's firmware variable size ({expected} bytes). Export without UEFI variables or select matching firmware before importing.",
-                "归档中的 UEFI 变量（{actual} 字节）与本机固件变量大小（{expected} 字节）不匹配。请导出时不包含 UEFI 变量，或选择匹配的固件后再导入。",
-                actual = actual, expected = expected
-            )
+        return Err(Error::Disk(boxcraft_i18n::tf!(
+            "Archived UEFI variables ({actual} bytes) do not match this computer's firmware variable size ({expected} bytes). Export without UEFI variables or select matching firmware before importing.",
+            "归档中的 UEFI 变量（{actual} 字节）与本机固件变量大小（{expected} 字节）不匹配。请导出时不包含 UEFI 变量，或选择匹配的固件后再导入。",
+            actual = actual, expected = expected
         )));
     }
     Ok(())

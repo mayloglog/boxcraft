@@ -1,7 +1,7 @@
 use super::*;
 use crate::commands::{self, Command, Options};
 use crate::viewer::{self, Choice, View};
-use boxcraft_engine::{Control, Frame, LiveSession, Notice, SurfaceUpdate};
+use boxcraft_engine::{ConsoleReleaseShortcut, Control, Frame, LiveSession, Notice, SurfaceUpdate};
 use craft_ui::display::Elide;
 use egui::{Color32, Event as Input, Key, TextureHandle, TextureOptions, ViewportCommand};
 use std::collections::BTreeSet;
@@ -229,14 +229,24 @@ fn a_dropped_file_suggests_a_guest_path_and_other_input_does_not() {
 pub struct Rules {
     /// A click on the display gives the guest input. Off: only the capture key does.
     pub click_captures: bool,
+    pub release_shortcut: ConsoleReleaseShortcut,
     pub ask_before_reset: bool,
     pub ask_before_power_off: bool,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { click_captures: true, ask_before_reset: true, ask_before_power_off: true }
+        Self {
+            click_captures: true,
+            release_shortcut: ConsoleReleaseShortcut::default(),
+            ask_before_reset: true,
+            ask_before_power_off: true,
+        }
     }
+}
+
+pub(super) fn release_held(shortcut: ConsoleReleaseShortcut, modifiers: egui::Modifiers) -> bool {
+    modifiers.ctrl && modifiers.alt && (shortcut == ConsoleReleaseShortcut::CtrlAlt || modifiers.shift)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1166,7 +1176,8 @@ impl Running {
         // If the bounded queue fills, retry releases before processing fresh input.
         if (!self.captured && (!self.pressed.is_empty() || self.pointer.2 != 0))
             || (self.captured
-                && (self.status != "Running" || ctx.input(|i| !i.focused || i.modifiers.ctrl && i.modifiers.alt)))
+                && (self.status != "Running"
+                    || ctx.input(|i| !i.focused || release_held(self.rules.release_shortcut, i.modifiers))))
         {
             self.release();
         }
@@ -1415,7 +1426,7 @@ impl Running {
                         // At most 16777216 MiB, so the product fits.
                         let target = (size * percent / 100).max(boxcraft_engine::balloon_floor_mib(size));
                         manager.set_memory(id, target).map(|actual| {
-                            boxcraft_i18n::tf!("Guest memory target {target} MiB. The guest holds {actual} MiB now and follows over the next seconds if it has the virtio balloon driver.", "客户机内存目标 {target} MiB。客户机现在占有 {actual} MiB，如果有 virtio 风球驱动，将在接下来的几秒内跟随调整。")
+                            boxcraft_i18n::tf!("Guest memory target {target} MiB. The guest holds {actual} MiB now and follows over the next seconds if it has the virtio balloon driver.", "客户机内存目标 {target} MiB。客户机现在占有 {actual} MiB，如果有 virtio 气球驱动，将在接下来的几秒内跟随调整。")
                         })
                     });
                     let _ = sender.send(result.unwrap_or_else(|e| e));
@@ -1799,6 +1810,7 @@ impl Running {
                         Divider::vertical().show(ui);
                     }
                     Icon::new(IconId::new("keyboard").into()).show(ui);
+                    let release = self.rules.release_shortcut.label();
                     let hint = if self.confirm.is_some() || self.closing || self.transfer.is_some() || self.typing.is_some() {
                         boxcraft_i18n::tr("Esc to cancel")
                     } else if paused {
@@ -1806,15 +1818,15 @@ impl Running {
                     } else if terminal && !self.serial.connected() {
                         boxcraft_i18n::tr("The serial terminal is not connected")
                     } else if terminal && self.captured {
-                        boxcraft_i18n::tr("Serial terminal has input  ·  Ctrl+Alt to release")
+                        boxcraft_i18n::tf!("Serial terminal has input  ·  {release} to release", "串口终端有输入 · 按 {release} 释放", release = release)
                     } else if terminal && self.rules.click_captures {
                         boxcraft_i18n::tr("Click or Ctrl+G to type in the serial terminal")
                     } else if terminal {
                         boxcraft_i18n::tr("Ctrl+G to type in the serial terminal")
                     } else if self.captured && self.relative() {
-                        boxcraft_i18n::tr("Guest has input and the pointer  ·  Ctrl+Alt to release")
+                        boxcraft_i18n::tf!("Guest has input and the pointer  ·  {release} to release", "客户机已捕获键盘和鼠标  ·  {release} 释放", release = release)
                     } else if self.captured {
-                        boxcraft_i18n::tr("Guest has input  ·  Ctrl+Alt to release")
+                        boxcraft_i18n::tf!("Guest has input  ·  {release} to release", "客户机已捕获键盘输入  ·  {release} 释放", release = release)
                     } else if !self.rules.click_captures {
                         boxcraft_i18n::tr("Ctrl+G to send input")
                     } else if view.actual() {
@@ -1822,7 +1834,7 @@ impl Running {
                     } else {
                         boxcraft_i18n::tr("Click or Ctrl+G to send input")
                     };
-                    Text::new(commands::host_keys(hint)).show(ui);
+                    Text::new(commands::host_keys(&hint)).show(ui);
                     if !terminal && let Some(frame) = self.frame.as_ref() {
                         Divider::vertical().show(ui);
                         let scale = if view.actual() {
@@ -1848,7 +1860,7 @@ impl Running {
                         };
                         let network = match (self.session.online(), self.session.notice()) {
                             (false, _) => boxcraft_i18n::tr("Offline"),
-                            (true, Some(_)) => "NAT without DNS",
+                            (true, Some(_)) => boxcraft_i18n::tr("NAT without DNS"),
                             (true, None) => "NAT",
                         };
                         let keys = if self.captured {
@@ -1882,7 +1894,7 @@ impl Running {
                 if !self.info.is_empty() {
                     Text::new(self.info.clone()).elide(Elide::End).show(ui);
                 } else if let Some(notice) = self.session.notice() {
-                    Text::new(notice).elide(Elide::End).show(ui);
+                    Text::new(boxcraft_i18n::tr_str(notice).to_owned()).elide(Elide::End).show(ui);
                 }
             });
         });
@@ -1974,7 +1986,7 @@ impl Running {
         });
     }
     /// The serial terminal in the console's central area. Typing goes to the guest's serial port while
-    /// the console has input, as it goes to the display otherwise, and Ctrl+Alt takes it back.
+    /// the console has input, as it goes to the display otherwise, and the release shortcut takes it back.
     fn terminal(&mut self, ui: &mut Ui, block_input: bool) {
         let available =
             !block_input && self.confirm.is_none() && !self.closing && self.transfer.is_none() && self.typing.is_none();
@@ -2009,6 +2021,10 @@ impl Running {
         }
     }
     fn serial_input(&mut self, ui: &mut Ui, area: egui::Rect) {
+        if ui.input(|i| release_held(self.rules.release_shortcut, i.modifiers)) {
+            self.release();
+            return;
+        }
         let keys = craft_ui::runtime::keys::pass_events(ui.ctx());
         if self.wait_for_ctrl_release {
             // The Ctrl of Ctrl+G is still down: its next key is not for the guest.
@@ -2031,7 +2047,7 @@ impl Running {
             return;
         }
         let text = ui.input(|i| i.events.clone());
-        let bytes = crate::terminal::typed(&keys, &text);
+        let bytes = crate::terminal::typed(&keys, &text, self.rules.release_shortcut);
         if !bytes.is_empty() {
             self.note_user_activity();
             if let Err(error) = self.serial.send(&bytes) {
@@ -2154,7 +2170,7 @@ impl Running {
         }
     }
     fn modifiers(&mut self, mods: egui::Modifiers) -> bool {
-        if mods.ctrl && mods.alt {
+        if release_held(self.rules.release_shortcut, mods) {
             self.release();
             return false;
         }

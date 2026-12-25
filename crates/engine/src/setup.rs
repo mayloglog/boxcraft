@@ -27,12 +27,9 @@ pub fn installer_plan_report(iso: &Path, plan: SetupPlan) -> Value {
     if let Some(reason) = refusal {
         result["guidance"] = json!(format!("{reason} Use manual install for this image on this computer."));
     } else if recipe.is_some() {
-        result["guidance"] = json!(format!(
-            boxcraft_i18n::tf!(
-                "{} Image size matches a guided setup recipe for this computer. Install still checks the full digest before creating a disk.",
-                "{} 镜像大小与本机的引导式安装方案匹配。安装时仍会在创建磁盘前校验完整摘要。",
-                plan.guidance
-            ),
+        result["guidance"] = json!(boxcraft_i18n::tf!(
+            "{} Image size matches a guided setup recipe for this computer. Install still checks the full digest before creating a disk.",
+            "{} 镜像大小与本机的引导式安装方案匹配。安装时仍会在创建磁盘前校验完整摘要。",
             plan.guidance
         ));
     } else if plan.config.guest != "Windows 11"

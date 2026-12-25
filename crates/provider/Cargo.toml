@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 boxcraft-engine.workspace = true
+boxcraft-i18n.workspace = true
 boxcraft-remote = { workspace = true, features = ["clap"] }
 clap.workspace = true
 craft-jsonrpc.workspace = true

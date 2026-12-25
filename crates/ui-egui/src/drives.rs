@@ -643,7 +643,7 @@ impl Desktop {
         }
         let Some(id) = self.selection else { return };
         let Ok(m) = self.manager.get(id) else { return };
-        let powered_off = self.status(id) == "Powered off";
+        let powered_off = self.status_key(id) == "Powered off";
         let response = match &mut self.page {
             Some(Page::Forwarding(rules)) => rules.show(ui, m),
             Some(Page::Shares(folders)) => folders.show(ui, m),

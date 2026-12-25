@@ -246,7 +246,13 @@ impl Review {
                     false,
                 );
                 field(ui, "Full name", &mut self.answers.full_name, boxcraft_i18n::tr("Such as Ada Lovelace"), false);
-                field(ui, "Password", &mut self.answers.password, boxcraft_i18n::tr("Up to 128 characters"), true);
+                field(
+                    ui,
+                    boxcraft_i18n::tr("Password"),
+                    &mut self.answers.password,
+                    boxcraft_i18n::tr("Up to 128 characters"),
+                    true,
+                );
                 field(ui, boxcraft_i18n::tr("Confirm"), &mut self.repeat, boxcraft_i18n::tr("Repeat password"), true);
                 Checkbox::new(Bind::bound(&mut self.answers.autologin))
                     .label(boxcraft_i18n::tr("Log in automatically"))
