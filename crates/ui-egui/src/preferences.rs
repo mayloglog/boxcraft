@@ -829,6 +829,22 @@ mod tests {
         fixture.settle();
     }
 
+    /// Make saving `config.toml` fail regardless of user privileges: a directory cannot be
+    /// overwritten as a file, even when running as root or on Windows.
+    fn block_writes(folder: &Path) {
+        let file = folder.join("config.toml");
+        if file.is_file() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        if !file.exists() {
+            std::fs::create_dir(&file).unwrap();
+        }
+    }
+
+    fn allow_writes(folder: &Path) {
+        std::fs::remove_dir(folder.join("config.toml")).unwrap();
+    }
+
     /// The names of the widgets that are switched off, as the walk's accessibility listing marks them.
     fn disabled(fixture: &craft_ui::testing::Fixture) -> Vec<String> {
         let tree = fixture.tree();
@@ -937,17 +953,14 @@ mod tests {
         assert_eq!(*saved.get(), Preferences::default());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_language_save_survives_unrelated_saves_and_refusals_until_retried_or_cancelled() {
-        use std::os::unix::fs::PermissionsExt;
-
         let folder = tempfile::tempdir().unwrap();
         let preferences = folder.path().join("preferences");
         std::fs::create_dir_all(&preferences).unwrap();
         let mut panel = Panel::new(PreferenceStore::open_at(&preferences));
         let saved = panel.get().clone();
-        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o555)).unwrap();
+        block_writes(&preferences);
         assert!(!panel.try_language(LanguageChoice::ZhHans));
         assert_eq!(panel.pending_language, Some(LanguageChoice::ZhHans));
         assert!(!panel.language_problem.is_empty());
@@ -961,7 +974,7 @@ mod tests {
         assert_eq!(panel.language_text, language_label(LanguageChoice::ZhHans));
 
         // Storage recovers and an unrelated preference is saved: the language warning stays.
-        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
+        allow_writes(&preferences);
         let mut other = saved.clone();
         other.confirmations.power_off = false;
         assert!(panel.apply(Ok(other)));
@@ -993,18 +1006,15 @@ mod tests {
         assert_eq!(panel.get().ui.language, LanguageChoice::ZhHans);
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_pending_language_notice_stays_actionable_through_unrelated_edits() {
-        use std::os::unix::fs::PermissionsExt;
-
         let (folder, app, mut fixture) = desktop("");
         let preferences = folder.path().join("preferences");
         let with = |app: &Rc<RefCell<Late>>, act: &dyn Fn(&mut Desktop)| act(app.borrow_mut().0.as_mut().unwrap());
         fixture.chord(Chord::new(Mods::CMD, Key::Comma));
         fixture.settle();
 
-        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o555)).unwrap();
+        block_writes(&preferences);
         with(&app, &|desktop| {
             assert!(!desktop.preferences.try_language(LanguageChoice::ZhHans));
         });
@@ -1026,7 +1036,7 @@ mod tests {
 
         // Restore write access and save an unrelated setting: the recovery actions stay with
         // the pending language rather than disappearing with the general notice.
-        std::fs::set_permissions(&preferences, std::fs::Permissions::from_mode(0o755)).unwrap();
+        allow_writes(&preferences);
         with(&app, &|desktop| desktop.preferences.typed[0] = "1".into());
         fixture.settle();
         click(&mut fixture, "Running guests");
