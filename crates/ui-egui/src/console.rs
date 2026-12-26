@@ -484,9 +484,6 @@ impl Running {
         self.status
     }
 
-    pub fn status(&self) -> &'static str {
-        boxcraft_i18n::tr_str(self.status_key())
-    }
     /// Let the window close without the question. A persistent guest outlives it.
     pub fn keep_running(&mut self) {
         self.exit_after_stop = true;

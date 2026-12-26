@@ -1833,7 +1833,7 @@
   "Keep running by default. Pause pauses this running guest when boxcraft-cli host-sleep prepare runs and resumes it on host-sleep resume without touching manually paused guests. Never forces power off.": "默认保持运行。选择「暂停」后，运行 boxcraft-cli host-sleep prepare 时会暂停此运行中的客户机，并在 host-sleep resume 时恢复，不会触及手动暂停的客户机。绝不会强制断电。",
   "Keep running on close": "关闭窗口时保持运行",
   "Keep running when the BoxCraft window closes": "当 BoxCraft 窗口关闭时保持运行",
-  "Keep the clipboards in step automatically": "自动保持剪贴板步骤",
+  "Keep the clipboards in step automatically": "自动同步主机与客户机剪贴板",
   "Keep with next": "与下段保持在一起",
   "Keep {app}'s Own": "保留 {app} 自带的",
   "Keeping a disc in the optical drive is": "在光驱中保留光盘",

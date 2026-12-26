@@ -259,6 +259,13 @@ const HYPERV_SECURITY: &str = "On this computer a Hyper-V disk on a UEFI machine
 const RUNNING: &str = "This machine is running. Group, notes, favorite and the starting and closing choices can be changed now. The rest shows what is saved: power off the machine first to change it.";
 const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. The Configuration page and boxcraft-cli edit can change it.";
 
+/// Language-independent parts of an ISO setup hint, retained so it can be rebuilt after a language change.
+struct IsoHint {
+    source: &'static str,
+    architecture: Option<&'static str>,
+    guidance: &'static str,
+}
+
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
@@ -268,6 +275,7 @@ pub struct Editor {
     /// The image in drive A: and whether the guest may write to it. Linux disk guests only.
     pub floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
+    iso_hint: Option<IsoHint>,
     pub fixed_disk: bool,
     /// The machine's guest runs. Only what the engine lets a running guest change is editable; the rest shows
     /// its saved value.
@@ -449,6 +457,7 @@ impl Editor {
             macos_job: None,
             floppy: None,
             iso_boot_modes: None,
+            iso_hint: None,
             fixed_disk: false,
             running: false,
             qemu_disk: false,
@@ -566,6 +575,8 @@ impl Editor {
         let summary = self.macos.as_ref().map(|plan| plan.summary());
         if let Some(summary) = summary {
             self.hint = summary;
+        } else if let Some(text) = self.iso_hint_text() {
+            self.hint = text;
         }
     }
 
@@ -710,18 +721,27 @@ impl Editor {
         self.suggested = next;
         self.iso = Some(iso);
         self.iso_boot_modes = plan.boot.map(|m| (m.bios, m.uefi));
+        self.iso_hint = Some(IsoHint { source: plan.source, architecture: plan.architecture, guidance: plan.guidance });
+        if let Some(text) = self.iso_hint_text() {
+            self.hint = text;
+        }
+    }
+
+    /// Rebuild the ISO hint in the active locale from its retained components, without calling `suggest`.
+    fn iso_hint_text(&self) -> Option<String> {
+        let hint = self.iso_hint.as_ref()?;
         let modes = match self.iso_boot_modes {
             Some((true, true)) => boxcraft_i18n::tr(" · BIOS and UEFI"),
             Some((true, false)) => " · BIOS",
             Some((false, true)) => " · UEFI",
             _ => "",
         };
-        let architecture = plan
+        let architecture = hint
             .architecture
             .and_then(|a| a.parse::<boxcraft_engine::Architecture>().ok().map(|a| a.label()))
-            .or(plan.architecture)
+            .or(hint.architecture)
             .unwrap_or(boxcraft_i18n::tr("Architecture unknown"));
-        self.hint = format!("{} · {architecture}{modes}\n{}", plan.source, plan.guidance);
+        Some(format!("{} · {architecture}{modes}\n{}", hint.source, hint.guidance))
     }
 
     /// Ask Apple's framework about the latest macOS restore image for this Mac, or about a local `.ipsw`.
@@ -733,6 +753,7 @@ impl Editor {
 
     /// Take what a macOS restore image needs, keeping what the user changed, as [`Self::suggest`] does.
     fn suggest_macos(&mut self, plan: crate::macos::MacosPlan) {
+        self.iso_hint = None;
         let old = self.suggested.clone();
         let base = Definition { network: self.network, ..old.clone() };
         let next = boxcraft_engine::suggest_macos(&plan.image, base);

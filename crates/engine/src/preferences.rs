@@ -620,7 +620,6 @@ mod tests {
         let next = before.with_text("new_machines.disk_gib", "64").unwrap();
         // A directory at config.toml cannot be replaced by a file, even as root or on Windows.
         let config = file(folder.path());
-        std::fs::remove_file(&config).unwrap();
         std::fs::create_dir(&config).unwrap();
         assert!(store.replace(next.clone()).is_err());
         assert_eq!(*store.get(), before);

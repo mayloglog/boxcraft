@@ -165,7 +165,7 @@ impl Page {
                         *event = Some(Event::Said {
                             text: boxcraft_i18n::tf!(
                                 "Virtual network {} {state}.",
-                                "虚拟网络 {} 已{state}。",
+                                "虚拟网络 {} {state}。",
                                 updated.name,
                                 state = state
                             ),
