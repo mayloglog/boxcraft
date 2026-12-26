@@ -117,7 +117,10 @@ impl VirtualNetwork {
             VirtualNetworkMode::Nat | VirtualNetworkMode::Isolated => {
                 let Some((net, prefix)) = ipv4 else {
                     return Err(Invalid::VirtualNetwork(
-                        boxcraft_i18n::tr("NAT and Isolated virtual networks require an IPv4 subnet such as 192.168.100.0/24").into(),
+                        boxcraft_i18n::tr(
+                            "NAT and Isolated virtual networks require an IPv4 subnet such as 192.168.100.0/24",
+                        )
+                        .into(),
                     ));
                 };
                 if let Some(start) = &self.dhcp_start {
@@ -212,24 +215,15 @@ fn ipv6_overlap(a: (u128, u8), b: (u128, u8)) -> bool {
 }
 
 fn parse_ipv4_cidr(text: &str) -> Result<(u32, u8), Invalid> {
-    let (addr_str, prefix_str) = text
-        .split_once('/')
-        .ok_or_else(|| {
-            Invalid::VirtualNetwork(
-                boxcraft_i18n::tr("IPv4 subnet must use CIDR notation such as 192.168.100.0/24").into(),
-            )
-        })?;
-    let addr: Ipv4Addr =
-        addr_str
-            .parse()
-            .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv4 subnet has an invalid IPv4 address").into()))?;
-    let prefix: u8 = prefix_str
+    let (addr_str, prefix_str) = text.split_once('/').ok_or_else(|| {
+        Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv4 subnet must use CIDR notation such as 192.168.100.0/24").into())
+    })?;
+    let addr: Ipv4Addr = addr_str
         .parse()
-        .map_err(|_| {
-            Invalid::VirtualNetwork(
-                boxcraft_i18n::tr("IPv4 subnet prefix must be a number between 16 and 28").into(),
-            )
-        })?;
+        .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv4 subnet has an invalid IPv4 address").into()))?;
+    let prefix: u8 = prefix_str.parse().map_err(|_| {
+        Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv4 subnet prefix must be a number between 16 and 28").into())
+    })?;
     if !(16..=28).contains(&prefix) {
         return Err(Invalid::VirtualNetwork(
             boxcraft_i18n::tr("IPv4 subnet prefix must be between /16 and /28").into(),
@@ -257,10 +251,9 @@ fn parse_ipv4_cidr(text: &str) -> Result<(u32, u8), Invalid> {
 }
 
 fn validate_dhcp_start(start: &str, net: u32, prefix: u8) -> Result<(), Invalid> {
-    let addr: Ipv4Addr =
-        start
-            .parse()
-            .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("DHCP start must be an IPv4 address").into()))?;
+    let addr: Ipv4Addr = start
+        .parse()
+        .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("DHCP start must be an IPv4 address").into()))?;
     let bits = u32::from(addr);
     let mask = ipv4_mask(prefix);
     let broadcast = net | !mask;
@@ -289,24 +282,15 @@ fn validate_dhcp_start(start: &str, net: u32, prefix: u8) -> Result<(), Invalid>
 }
 
 fn parse_ipv6_cidr(text: &str) -> Result<(u128, u8), Invalid> {
-    let (addr_str, prefix_str) = text
-        .split_once('/')
-        .ok_or_else(|| {
-            Invalid::VirtualNetwork(
-                boxcraft_i18n::tr("IPv6 subnet must use CIDR notation such as fd00:100::/64").into(),
-            )
-        })?;
-    let addr: Ipv6Addr =
-        addr_str
-            .parse()
-            .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv6 subnet has an invalid IPv6 address").into()))?;
-    let prefix: u8 = prefix_str
+    let (addr_str, prefix_str) = text.split_once('/').ok_or_else(|| {
+        Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv6 subnet must use CIDR notation such as fd00:100::/64").into())
+    })?;
+    let addr: Ipv6Addr = addr_str
         .parse()
-        .map_err(|_| {
-            Invalid::VirtualNetwork(
-                boxcraft_i18n::tr("IPv6 subnet prefix must be a number between 64 and 120").into(),
-            )
-        })?;
+        .map_err(|_| Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv6 subnet has an invalid IPv6 address").into()))?;
+    let prefix: u8 = prefix_str.parse().map_err(|_| {
+        Invalid::VirtualNetwork(boxcraft_i18n::tr("IPv6 subnet prefix must be a number between 64 and 120").into())
+    })?;
     if !(64..=120).contains(&prefix) {
         return Err(Invalid::VirtualNetwork(
             boxcraft_i18n::tr("IPv6 subnet prefix must be between /64 and /120").into(),
@@ -343,8 +327,10 @@ fn validate_dns_domain(domain: &str) -> Result<(), Invalid> {
     });
     if !valid {
         return Err(Invalid::VirtualNetwork(
-            boxcraft_i18n::tr("DNS domain must use dot-separated ASCII letters, digits or hyphens (such as lab.internal)")
-                .into(),
+            boxcraft_i18n::tr(
+                "DNS domain must use dot-separated ASCII letters, digits or hyphens (such as lab.internal)",
+            )
+            .into(),
         ));
     }
     Ok(())

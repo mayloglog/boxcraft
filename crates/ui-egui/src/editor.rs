@@ -1,8 +1,8 @@
 use super::{action, caption, heading, literal_caption};
 use boxcraft_engine::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, DataDisk, Definition, DiskController,
-    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, Manager, Network, NetworkCard, Place, Processor,
-    SecureBoot, Serial, Setting, SetupPlan, Status, agent_by_default, describe, format_cpu_affinity,
+    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, Manager, Network, NetworkCard, Place,
+    Processor, SecureBoot, Serial, Setting, SetupPlan, Status, agent_by_default, describe, format_cpu_affinity,
     live_compatibility, parse_cpu_affinity,
 };
 use craft_behavior::{IconId, Selection, keyed};
@@ -549,22 +549,22 @@ impl Editor {
     /// Recompute the cached locale-dependent explanations after the display language changes,
     /// leaving the editor and all unsaved fields intact.
     pub(super) fn refresh_locale(&mut self, manager: &Manager) {
-        let [no_serial_port, no_data_disks, no_floppy, no_remote_display] =
-            if let Some(id) = self.id.filter(|id| manager.get(*id).is_ok()) {
-                // Saved linked-setting values are formatted for the old locale; rebuild them too.
-                if let Ok(machine) = manager.get(id) {
-                    self.links.rows =
-                        describe(&machine).into_iter().filter(|row| Linked::of(row.place).is_some()).collect();
-                }
-                [
-                    manager.serial_port(id).err(),
-                    manager.data_disks(id).err(),
-                    manager.floppy_drive(id).err(),
-                    manager.remote_display_offered(id).err(),
-                ]
-            } else {
-                draft_explanations()
-            };
+        let [no_serial_port, no_data_disks, no_floppy, no_remote_display] = if let Some(id) =
+            self.id.filter(|id| manager.get(*id).is_ok())
+        {
+            // Saved linked-setting values are formatted for the old locale; rebuild them too.
+            if let Ok(machine) = manager.get(id) {
+                self.links.rows = describe(machine).into_iter().filter(|row| Linked::of(row.place).is_some()).collect();
+            }
+            [
+                manager.serial_port(id).err(),
+                manager.data_disks(id).err(),
+                manager.floppy_drive(id).err(),
+                manager.remote_display_offered(id).err(),
+            ]
+        } else {
+            draft_explanations()
+        };
         self.no_serial_port = no_serial_port;
         self.no_data_disks = no_data_disks;
         self.no_floppy = no_floppy;
@@ -1386,7 +1386,13 @@ impl Editor {
                 ),
             );
             if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
-                choices(ui, boxcraft_i18n::tr("Pause when idle"), &mut self.idle_pause_minutes, &IDLE_PAUSE_PRESETS, idle_pause_label);
+                choices(
+                    ui,
+                    boxcraft_i18n::tr("Pause when idle"),
+                    &mut self.idle_pause_minutes,
+                    &IDLE_PAUSE_PRESETS,
+                    idle_pause_label,
+                );
                 if let Some(custom) = self.idle_pause_minutes.filter(|m| !IDLE_PAUSE_PRESETS.contains(&Some(*m))) {
                     caption(
                         ui,
@@ -1400,8 +1406,8 @@ impl Editor {
                 caption(
                     ui,
                     boxcraft_i18n::tr(
-                    "Off by default. Pauses this running persistent guest after the chosen console inactivity and resumes it automatically when you interact with or reopen its console. Manually paused guests stay paused. Never forces power off.",
-                ),
+                        "Off by default. Pauses this running persistent guest after the chosen console inactivity and resumes it automatically when you interact with or reopen its console. Manually paused guests stay paused. Never forces power off.",
+                    ),
                 );
             }
         } else {
@@ -1498,14 +1504,20 @@ impl Editor {
             self.clock_section(ui);
         }
         ui.add_space(super::gaps(ui).section);
-        caption(
-            ui,
-            &boxcraft_i18n::tf!(
+        let note = if self.runs_on_qemu {
+            boxcraft_i18n::tf!(
                 "Sockets, the CPU model, nested virtualization and the memory balloon are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
                 "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球。{elsewhere}",
                 elsewhere = boxcraft_i18n::tr(ELSEWHERE)
-            ),
-        );
+            )
+        } else {
+            boxcraft_i18n::tf!(
+                "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock are offered for QEMU disk guests on Linux x86-64. {elsewhere}",
+                "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球以及硬件时钟。{elsewhere}",
+                elsewhere = boxcraft_i18n::tr(ELSEWHERE)
+            )
+        };
+        caption(ui, &note);
     }
 
     fn clock_section(&mut self, ui: &mut Ui) {
@@ -1675,10 +1687,7 @@ impl Editor {
                 }
             });
             if self.render_node.is_none() {
-                let default = ready
-                    .default_node
-                    .as_deref()
-                    .unwrap_or(boxcraft_i18n::tr("none ready for 3D"));
+                let default = ready.default_node.as_deref().unwrap_or(boxcraft_i18n::tr("none ready for 3D"));
                 caption(
                     ui,
                     &boxcraft_i18n::tf!(
@@ -1760,11 +1769,7 @@ impl Editor {
                  isolated segments.",
             ),
         );
-        if Button::new(boxcraft_i18n::tr("Virtual networks…"))
-            .variant(Variant::SECONDARY)
-            .show(ui)
-            .clicked()
-        {
+        if Button::new(boxcraft_i18n::tr("Virtual networks…")).variant(Variant::SECONDARY).show(ui).clicked() {
             *event = Some(Event::Open(Linked::VirtualNetworks));
         }
         ui.add_space(14.);
@@ -2238,9 +2243,14 @@ impl Editor {
             const REASON: &str =
                 "Secure Boot needs UEFI firmware on a 64-bit machine with a disk controller other than IDE.";
             if !self.secure_boot.is_off() || (self.fixed_disk && self.secure_boot != self.secure_boot_saved) {
-                choices_where(ui, boxcraft_i18n::tr("Secure Boot"), &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label, |mode| {
-                    (!mode.is_off()).then_some(REASON)
-                });
+                choices_where(
+                    ui,
+                    boxcraft_i18n::tr("Secure Boot"),
+                    &mut self.secure_boot,
+                    SecureBoot::ALL,
+                    SecureBoot::label,
+                    |mode| (!mode.is_off()).then_some(REASON),
+                );
             }
             caption(ui, boxcraft_i18n::tr(REASON));
         } else {
@@ -2354,13 +2364,9 @@ impl Editor {
             Field::Sockets,
         );
         let threads = self.processor.threads;
-        choices(
-            ui,
-            boxcraft_i18n::tr("Threads per core"),
-            &mut self.processor.threads,
-            &[1, 2],
-            |t| if t == 1 { "1" } else { "2" },
-        );
+        choices(ui, boxcraft_i18n::tr("Threads per core"), &mut self.processor.threads, &[1, 2], |t| {
+            if t == 1 { "1" } else { "2" }
+        });
         self.problem.edited(Field::Sockets, self.processor.threads != threads);
         let cores = match (self.cpus.trim().parse::<u16>(), self.sockets.trim().parse::<u16>()) {
             (Ok(cpus), Ok(sockets))
@@ -2694,7 +2700,9 @@ impl Editor {
         if saved.is_empty() {
             caption(
                 ui,
-                boxcraft_i18n::tr("Choose a named virtual network. A guest set to Named network without one does not start."),
+                boxcraft_i18n::tr(
+                    "Choose a named virtual network. A guest set to Named network without one does not start.",
+                ),
             );
         } else if let Some(net) = self.virtual_networks.iter().find(|net| net.name.eq_ignore_ascii_case(saved)) {
             caption(ui, &crate::networks::network_summary(net));
@@ -3084,9 +3092,10 @@ fn refusal(ui: &mut Ui, message: &str) {
 /// Why a render node button in Settings → Display is disabled, or `None` when selectable.
 fn render_node_disabled_reason(node: &boxcraft_engine::RenderNode) -> Option<String> {
     if !node.accessible {
-        Some(boxcraft_i18n::tr(
-            "BoxCraft cannot open this node. Join the group that owns it, usually render.",
-        ).to_owned())
+        Some(
+            boxcraft_i18n::tr("BoxCraft cannot open this node. Join the group that owns it, usually render.")
+                .to_owned(),
+        )
     } else if node.software_driver {
         let drv = node.driver.as_deref().unwrap_or(boxcraft_i18n::tr("software"));
         Some(boxcraft_i18n::tf!(

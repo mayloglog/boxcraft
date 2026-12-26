@@ -172,7 +172,9 @@ impl Job {
             Request::InstallMacos { .. } => boxcraft_i18n::tr("Preparing the macOS install…"),
             Request::Connect => boxcraft_i18n::tr("Connecting to the running machine…"),
             Request::List => boxcraft_i18n::tr("Reading disk snapshots…"),
-            Request::Snapshot(..) | Request::Rename(..) | Request::Describe(..) => boxcraft_i18n::tr("Updating disk snapshots…"),
+            Request::Snapshot(..) | Request::Rename(..) | Request::Describe(..) => {
+                boxcraft_i18n::tr("Updating disk snapshots…")
+            }
             Request::Power(_) => boxcraft_i18n::tr("Sending the power request…"),
             Request::Suspend => boxcraft_i18n::tr("Saving the guest's memory to disk…"),
             Request::Resize(_) => boxcraft_i18n::tr("Resizing the virtual disk. Large disks may take a few minutes."),
@@ -914,7 +916,11 @@ impl Desktop {
                         }
                         boxcraft_i18n::tr("Snapshot description saved.").into()
                     }
-                    Err(error) => boxcraft_i18n::tf!("Description saved, but reading the snapshot list failed: {error}", "描述已保存，但读取快照列表失败：{error}", error = error),
+                    Err(error) => boxcraft_i18n::tf!(
+                        "Description saved, but reading the snapshot list failed: {error}",
+                        "描述已保存，但读取快照列表失败：{error}",
+                        error = error
+                    ),
                 },
                 Ok(Outcome::RestoreCommittedListFailed(message)) => {
                     restored_hardware = true;
@@ -1048,8 +1054,13 @@ struct Description {
 impl Description {
     fn show(&mut self, ui: &mut Ui, powered_off: bool) -> Response {
         Text::new(boxcraft_i18n::tf!("Edit description for “{}”", "编辑“{}”的描述", self.name)).show(ui);
-        TextField::new(boxcraft_i18n::tr("Snapshot description"), Bind::bound(&mut self.draft)).sizing(Sizing::FillWidth).show(ui);
-        caption(ui, boxcraft_i18n::tr("Use up to 256 characters on one line. Leave it empty to clear the description."));
+        TextField::new(boxcraft_i18n::tr("Snapshot description"), Bind::bound(&mut self.draft))
+            .sizing(Sizing::FillWidth)
+            .show(ui);
+        caption(
+            ui,
+            boxcraft_i18n::tr("Use up to 256 characters on one line. Leave it empty to clear the description."),
+        );
         if !powered_off {
             caption(ui, boxcraft_i18n::tr("Power off the guest to change a snapshot description."));
         }
@@ -1063,7 +1074,12 @@ impl Description {
             if super::cancel(ui) {
                 result = Response::Back;
             }
-            if Button::new(boxcraft_i18n::tr("Save description")).variant(Variant::PRIMARY).enabled(ready).show(ui).clicked() {
+            if Button::new(boxcraft_i18n::tr("Save description"))
+                .variant(Variant::PRIMARY)
+                .enabled(ready)
+                .show(ui)
+                .clicked()
+            {
                 result = Response::Run(Request::Describe(self.name.clone(), text.to_owned()));
             }
         });
@@ -1300,7 +1316,11 @@ impl Snapshots {
             {
                 self.rename = Some((name.clone(), name.clone()));
             }
-            if Button::new(boxcraft_i18n::tr("Edit description")).variant(Variant::GHOST).enabled(ready && powered_off).show(ui).clicked()
+            if Button::new(boxcraft_i18n::tr("Edit description"))
+                .variant(Variant::GHOST)
+                .enabled(ready && powered_off)
+                .show(ui)
+                .clicked()
                 && let Some(node) = chosen.as_deref().and_then(|name| tree.node(name))
             {
                 self.description = Some(Description {
@@ -1335,7 +1355,8 @@ impl Snapshots {
                 self.preview = Some((node.name.clone(), texture));
             }
             if let Some((_, Some(texture))) = &self.preview {
-                let label = boxcraft_i18n::tf!("Guest display before the snapshot {}", "快照 {} 之前的客户机显示", node.name);
+                let label =
+                    boxcraft_i18n::tf!("Guest display before the snapshot {}", "快照 {} 之前的客户机显示", node.name);
                 let size = texture.size_vec2();
                 let fit = (ui.available_width() / size.x).clamp(0., 1.);
                 ui.add(egui::Image::new((texture.id(), size * fit)).alt_text(label));

@@ -101,24 +101,44 @@ pub(super) fn dialog() -> FileDialog {
 fn import_scope_copy(kind: ExistingKind) -> (&'static str, &'static str) {
     match kind {
         ExistingKind::Archive => (
-            boxcraft_i18n::tr("Carried over: all disks, the offline snapshot tree and per-snapshot hardware metadata, sanitized portable machine settings, and any included UEFI variables, verified against the archive's SHA-256 manifest."),
-            boxcraft_i18n::tr("Not carried over: network attachment, port forwards, shared folders, clipboard sharing, TPM state, remote display and other host-local settings. The new machine arrives powered off and disconnected from the network."),
+            boxcraft_i18n::tr(
+                "Carried over: all disks, the offline snapshot tree and per-snapshot hardware metadata, sanitized portable machine settings, and any included UEFI variables, verified against the archive's SHA-256 manifest.",
+            ),
+            boxcraft_i18n::tr(
+                "Not carried over: network attachment, port forwards, shared folders, clipboard sharing, TPM state, remote display and other host-local settings. The new machine arrives powered off and disconnected from the network.",
+            ),
         ),
         ExistingKind::VirtualBox => (
-            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware, a recorded guest OS hint, and the contents of the supported disks beside the settings file. The lowest-numbered disk slot becomes the system disk."),
-            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network."),
+            boxcraft_i18n::tr(
+                "Carried over: the name, processor count, memory, firmware, a recorded guest OS hint, and the contents of the supported disks beside the settings file. The lowest-numbered disk slot becomes the system disk.",
+            ),
+            boxcraft_i18n::tr(
+                "Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network.",
+            ),
         ),
         ExistingKind::Libvirt => (
-            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware and the contents of up to four supported local disks referenced by the XML, including paths outside the XML's folder. An explicit disk boot order picks the system disk; otherwise the first listed disk is used."),
-            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound, display and TPM settings, libvirt NVRAM variables, optical and floppy media. The new machine is powered off and disconnected from the network."),
+            boxcraft_i18n::tr(
+                "Carried over: the name, processor count, memory, firmware and the contents of up to four supported local disks referenced by the XML, including paths outside the XML's folder. An explicit disk boot order picks the system disk; otherwise the first listed disk is used.",
+            ),
+            boxcraft_i18n::tr(
+                "Not carried over: network adapters and port rules, shared folders, USB, sound, display and TPM settings, libvirt NVRAM variables, optical and floppy media. The new machine is powered off and disconnected from the network.",
+            ),
         ),
         ExistingKind::Vmware => (
-            boxcraft_i18n::tr("Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file."),
-            boxcraft_i18n::tr("Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network."),
+            boxcraft_i18n::tr(
+                "Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file.",
+            ),
+            boxcraft_i18n::tr(
+                "Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network.",
+            ),
         ),
         ExistingKind::Disk => (
-            boxcraft_i18n::tr("Carried over: the contents of the disk. The new machine gets default processors and memory."),
-            boxcraft_i18n::tr("Not carried over: anything else, because a disk file records no machine settings. The new machine is powered off and disconnected from the network."),
+            boxcraft_i18n::tr(
+                "Carried over: the contents of the disk. The new machine gets default processors and memory.",
+            ),
+            boxcraft_i18n::tr(
+                "Not carried over: anything else, because a disk file records no machine settings. The new machine is powered off and disconnected from the network.",
+            ),
         ),
     }
 }

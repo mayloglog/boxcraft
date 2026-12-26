@@ -775,10 +775,9 @@ mod tests {
         assert!(envs.contains(&(OsStr::new("KEEP_VAR"), Some(OsStr::new("yes")))));
         assert!(envs.contains(&(OsStr::new("DROP_VAR"), None)));
         assert!(envs.contains(&(OsStr::new("TMPDIR"), Some(OsStr::new("/var/lib/boxcraft/vm-1")))));
-        assert!(envs.contains(&(
-            OsStr::new(TRAMPOLINE_LOCALE_ENV),
-            Some(OsStr::new(boxcraft_i18n::current().as_str()))
-        )));
+        assert!(
+            envs.contains(&(OsStr::new(TRAMPOLINE_LOCALE_ENV), Some(OsStr::new(boxcraft_i18n::current().as_str()))))
+        );
         let encoded = envs
             .iter()
             .find_map(|(k, v)| (*k == OsStr::new(TRAMPOLINE_ENV)).then_some(v.unwrap()))

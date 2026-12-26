@@ -680,7 +680,8 @@ impl Desktop {
                 }
                 ui.add_space(gaps(ui).section);
                 section(ui, boxcraft_i18n::tr("Activity overview"));
-                let choices = boxcraft_engine::ActivityInterval::ALL.map(|choice| Entry::new(choice, boxcraft_i18n::tr(choice.label())));
+                let choices = boxcraft_engine::ActivityInterval::ALL
+                    .map(|choice| Entry::new(choice, boxcraft_i18n::tr(choice.label())));
                 Field::new(boxcraft_i18n::tr("Sample activity every"))
                     .layout(FieldLayout::Above)
                     .help(Help::Text(boxcraft_i18n::tr("Applies to the selected running machine's overview. Three seconds is the default; a longer interval asks the guest less often.").into()))
@@ -1088,6 +1089,8 @@ mod tests {
         // the pending language rather than disappearing with the general notice.
         allow_writes(&preferences);
         with(&app, &|desktop| desktop.preferences.typed[0] = "1".into());
+        fixture.settle();
+        fixture.window(egui::vec2(1000., 1600.));
         fixture.settle();
         click(&mut fixture, "Running guests");
         click(&mut fixture, "Ask before cutting a guest's power");

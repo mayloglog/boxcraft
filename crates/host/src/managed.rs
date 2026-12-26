@@ -4722,7 +4722,8 @@ fn port_in_use_message(rule: &Forward) -> String {
     boxcraft_i18n::tf!(
         "{protocol} port {} on this computer is already in use, by another program or another guest, so the machine was not started. Stop what uses it, or choose another host port for the rule to guest port {} in Port forwarding.",
         "{protocol} 端口 {} 已在本机被其他程序或其他客户机占用，因此虚拟机未能启动。请停止占用者，或在「端口转发」中为该规则选择另一个主机端口以映射到客户机端口 {}。",
-        rule.host_port, rule.guest_port
+        rule.host_port,
+        rule.guest_port
     )
 }
 

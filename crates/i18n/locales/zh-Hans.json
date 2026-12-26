@@ -3232,6 +3232,7 @@
   "Sockets times threads per core must divide the virtual CPUs evenly": "插槽数乘以每核线程数必须能均分虚拟 CPU",
   "Sockets, the CPU model, nested virtualization and the memory balloon are offered for QEMU disk guests on Linux x86-64. {elsewhere}": "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球。{elsewhere}",
   "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock": "插槽、CPU 型号、嵌套虚拟化、内存气球和硬件时钟",
+  "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock are offered for QEMU disk guests on Linux x86-64. {elsewhere}": "为 Linux x86-64 上的 QEMU 磁盘客户机提供插槽数、CPU 型号、嵌套虚拟化和内存气球以及硬件时钟。{elsewhere}",
   "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock": "插槽、CPU 型号、嵌套虚拟化、内存气球、在内存不够时启动和硬件时钟",
   "Software emulation (slow)": "软件模拟（较慢）",
   "Software emulation has no device passthrough": "软件仿真没有设备直通",

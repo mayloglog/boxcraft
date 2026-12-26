@@ -332,7 +332,11 @@ impl IdlePause {
     }
 
     fn pause_notice(mins: u16) -> String {
-        boxcraft_i18n::tf!("Paused automatically after {} idle. Click or press a key to resume.", "空闲 {} 后已自动暂停。点击或按任意键继续。", format_idle_minutes(mins))
+        boxcraft_i18n::tf!(
+            "Paused automatically after {} idle. Click or press a key to resume.",
+            "空闲 {} 后已自动暂停。点击或按任意键继续。",
+            format_idle_minutes(mins)
+        )
     }
 
     fn is_activity_event(event: &Input) -> bool {
@@ -3287,10 +3291,7 @@ fn send_prompt_text(name: &str, kind: TransferKind, windows: bool) -> String {
 
 fn transfer_label(name: &str, guest_path: &str, kind: TransferKind) -> String {
     if kind == TransferKind::Directory {
-        boxcraft_i18n::tf!(
-            "Sending folder {name} to {guest_path}",
-            "正在将文件夹 {name} 发送到 {guest_path}"
-        )
+        boxcraft_i18n::tf!("Sending folder {name} to {guest_path}", "正在将文件夹 {name} 发送到 {guest_path}")
     } else {
         boxcraft_i18n::tf!("Sending {name} to {guest_path}", "正在将 {name} 发送到 {guest_path}")
     }
@@ -3299,10 +3300,10 @@ fn transfer_label(name: &str, guest_path: &str, kind: TransferKind) -> String {
 fn prepare_dropped_prompt(source: PathBuf, guest_path: String, windows: bool) -> Result<TransferPrompt, String> {
     let kind = classify_dropped_path(&source)?;
     if windows && kind == TransferKind::Directory {
-        return Err(
-            boxcraft_i18n::tr("Sending a folder to a Hyper-V guest is not supported yet. Drop a single file instead.")
-                .into(),
-        );
+        return Err(boxcraft_i18n::tr(
+            "Sending a folder to a Hyper-V guest is not supported yet. Drop a single file instead.",
+        )
+        .into());
     }
     Ok(TransferPrompt::Send { source, guest_path, kind })
 }
@@ -3468,14 +3469,13 @@ fn guest_transfer_available(is_qemu_host: bool, persistent: bool, disk: bool, in
 }
 
 fn classify_dropped_path(path: &Path) -> Result<TransferKind, String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        boxcraft_i18n::tf!("Cannot read {}: {e}", "无法读取 {}：{e}", path.display())
-    })?;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| boxcraft_i18n::tf!("Cannot read {}: {e}", "无法读取 {}：{e}", path.display()))?;
     if meta.file_type().is_symlink() {
         return match std::fs::metadata(path) {
-            Ok(target) if target.is_dir() => Err(
-                boxcraft_i18n::tr("Symbolic links to folders cannot be sent to the guest.").into(),
-            ),
+            Ok(target) if target.is_dir() => {
+                Err(boxcraft_i18n::tr("Symbolic links to folders cannot be sent to the guest.").into())
+            }
             Ok(target) if target.is_file() => Ok(TransferKind::File),
             _ => Err(boxcraft_i18n::tr("Symbolic links cannot be sent to the guest.").into()),
         };
@@ -3511,9 +3511,7 @@ fn validate_fetch_guest_path(guest_path: &str, kind: TransferKind) -> Result<(St
         }
         TransferKind::Directory => {
             if guest_path.contains('\\') {
-                return Err(
-                    boxcraft_i18n::tr("Folder transfer expects a POSIX guest path without backslashes.").into(),
-                );
+                return Err(boxcraft_i18n::tr("Folder transfer expects a POSIX guest path without backslashes.").into());
             }
             let trimmed = guest_path.trim_end_matches('/');
             if trimmed.is_empty() {
@@ -3521,7 +3519,7 @@ fn validate_fetch_guest_path(guest_path: &str, kind: TransferKind) -> Result<(St
             }
             if trimmed[1..].split('/').any(|part| part.is_empty() || part == "." || part == "..") {
                 return Err(
-                    boxcraft_i18n::tr("Guest folder paths cannot contain empty, '.', or '..' components.").into(),
+                    boxcraft_i18n::tr("Guest folder paths cannot contain empty, '.', or '..' components.").into()
                 );
             }
             trimmed

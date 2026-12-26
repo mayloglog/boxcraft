@@ -35,12 +35,11 @@ pub fn installer_plan_report(iso: &Path, plan: SetupPlan) -> Value {
     } else if plan.config.guest != "Windows 11"
         && iso.metadata().is_ok_and(|info| IMAGES.iter().any(|image| image.iso_size == info.len()))
     {
-        result["guidance"] =
-            json!(boxcraft_i18n::tf!(
-                "{} No guided setup recipe matches this image size. Use manual install.",
-                "{} 没有与此镜像大小匹配的引导式安装方案。请使用手动安装。",
-                plan.guidance
-            ));
+        result["guidance"] = json!(boxcraft_i18n::tf!(
+            "{} No guided setup recipe matches this image size. Use manual install.",
+            "{} 没有与此镜像大小匹配的引导式安装方案。请使用手动安装。",
+            plan.guidance
+        ));
     }
     result
 }

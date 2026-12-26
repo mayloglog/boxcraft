@@ -193,12 +193,7 @@ impl Page {
 
         if self.confirm_delete.as_deref() == Some(net.name.as_str()) {
             ui.add_space(gaps(ui).inline);
-            Text::new(boxcraft_i18n::tf!(
-                "Delete virtual network {}?",
-                "删除虚拟网络 {}？",
-                net.name
-            ))
-            .show(ui);
+            Text::new(boxcraft_i18n::tf!("Delete virtual network {}?", "删除虚拟网络 {}？", net.name)).show(ui);
             caption(
                 ui,
                 boxcraft_i18n::tr("This removes the network definition from this library and cannot be undone."),
@@ -327,7 +322,7 @@ impl Page {
 
         if !self.error.is_empty() {
             ui.add_space(gaps(ui).inline);
-            problem(ui, &boxcraft_i18n::tr_str(&self.error));
+            problem(ui, boxcraft_i18n::tr_str(&self.error));
         }
         ui.add_space(gaps(ui).stack);
         ui.horizontal_wrapped(|ui| {
@@ -358,10 +353,7 @@ impl Page {
                 }
             }
             if self.editing.is_some()
-                && Button::new(boxcraft_i18n::tr("Cancel edit"))
-                    .variant(Variant::SECONDARY)
-                    .show(ui)
-                    .clicked()
+                && Button::new(boxcraft_i18n::tr("Cancel edit")).variant(Variant::SECONDARY).show(ui).clicked()
             {
                 self.reset_form();
             }

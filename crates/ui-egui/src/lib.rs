@@ -1249,9 +1249,7 @@ impl ShellApp for Desktop {
                                     Some(active) => {
                                         active.start_fetch(self.manager.path(), guest_path, dest, kind, ctx)
                                     }
-                                    None => {
-                                        self.message = boxcraft_i18n::tr("The guest is no longer running.").into()
-                                    }
+                                    None => self.message = boxcraft_i18n::tr("The guest is no longer running.").into(),
                                 }
                             }
                             Pick::Appliance => self.preview_appliance(path),
@@ -1321,8 +1319,9 @@ impl ShellApp for Desktop {
                 console::TransferKind::File => FileDialog::save()
                     .title(boxcraft_i18n::tr("Save file from guest"))
                     .file_name(req.suggested_name.clone()),
-                console::TransferKind::Directory => FileDialog::folder()
-                    .title(boxcraft_i18n::tr("Choose parent folder for guest folder")),
+                console::TransferKind::Directory => {
+                    FileDialog::folder().title(boxcraft_i18n::tr("Choose parent folder for guest folder"))
+                }
             };
             self.dialogs.ask(
                 dialog,

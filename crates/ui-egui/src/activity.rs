@@ -236,12 +236,19 @@ fn memory_series(ui: &mut Ui, samples: &VecDeque<u64>, configured: u64) {
         ui,
         samples.iter().map(|&available| available as f32 / peak as f32),
         samples.len(),
-        &boxcraft_i18n::tf!("Available guest memory history, from 0 to {}", "来宾可用内存历史，从 0 至 {}", bytes(peak)),
+        &boxcraft_i18n::tf!(
+            "Available guest memory history, from 0 to {}",
+            "来宾可用内存历史，从 0 至 {}",
+            bytes(peak)
+        ),
     );
     let values = samples.iter().map(|&available| bytes(available)).collect::<Vec<_>>().join(" · ");
     caption(
         ui,
-        &boxcraft_i18n::tf!("Available memory samples, oldest first: {values}", "可用内存采样，按时间从早到晚：{values}"),
+        &boxcraft_i18n::tf!(
+            "Available memory samples, oldest first: {values}",
+            "可用内存采样，按时间从早到晚：{values}"
+        ),
     );
 }
 
@@ -255,19 +262,12 @@ fn disk_series(ui: &mut Ui, direction: &str, samples: impl Iterator<Item = u64>,
             ui,
             samples.iter().map(|&rate| rate as f32 / peak as f32),
             samples.len(),
-            &boxcraft_i18n::tf!(
-                "Disk {label} history, from 0 to {}/s",
-                "磁盘{label}历史，从 0 到 {}/s",
-                bytes(peak)
-            ),
+            &boxcraft_i18n::tf!("Disk {label} history, from 0 to {}/s", "磁盘{label}历史，从 0 到 {}/s", bytes(peak)),
         );
         let values = samples.iter().map(|&rate| format!("{}/s", bytes(rate))).collect::<Vec<_>>().join(" · ");
         caption(
             ui,
-            &boxcraft_i18n::tf!(
-                "{label} samples, oldest first: {values}",
-                "{label}采样（从旧到新）：{values}"
-            ),
+            &boxcraft_i18n::tf!("{label} samples, oldest first: {values}", "{label}采样（从旧到新）：{values}"),
         );
     }
 }

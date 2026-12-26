@@ -287,8 +287,12 @@ fn walk_the_desktop_offscreen() {
             }
             "host" => {
                 let reason = match rest {
-                    "disabled" => "Hyper-V · Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart.",
-                    "denied" => "Hyper-V · Hyper-V needs permission for this account. Add it to the Hyper-V Administrators group, then sign out and back in.",
+                    "disabled" => {
+                        "Hyper-V · Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart."
+                    }
+                    "denied" => {
+                        "Hyper-V · Hyper-V needs permission for this account. Add it to the Hyper-V Administrators group, then sign out and back in."
+                    }
                     _ => "",
                 };
                 if let Some(desktop) = &mut app.borrow_mut().0 {

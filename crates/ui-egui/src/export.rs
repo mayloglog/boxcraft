@@ -114,9 +114,10 @@ impl Target {
             });
         }
         if config.firmware == Firmware::Uefi {
-            left.push(boxcraft_i18n::tr(
-                "the UEFI variables (a copy starts through the fallback loader on the disk only)",
-            ).into());
+            left.push(
+                boxcraft_i18n::tr("the UEFI variables (a copy starts through the fallback loader on the disk only)")
+                    .into(),
+            );
         }
         if config.tpm {
             left.push(boxcraft_i18n::tr("the TPM and its state").into());
@@ -124,11 +125,7 @@ impl Target {
         Ok(boxcraft_i18n::tf!(
             "{kind} exported as {format} to {path}. Not in it: {left}.",
             "{kind}已导出为 {format} 格式，保存至 {path}。不包含：{left}。",
-            kind = if self.kind == Kind::Disk {
-                boxcraft_i18n::tr("Disk")
-            } else {
-                boxcraft_i18n::tr("Appliance")
-            },
+            kind = if self.kind == Kind::Disk { boxcraft_i18n::tr("Disk") } else { boxcraft_i18n::tr("Appliance") },
             format = export.format.to_uppercase(),
             path = export.path.display(),
             left = left.join(", "),

@@ -66,9 +66,15 @@ pub fn export_notes(config: &Definition, data_disks: usize, appliance: bool) -> 
         left.push(boxcraft_i18n::tr("The machine's settings: a disk file records none. Whoever imports it has to name the architecture, the firmware and, for a machine whose devices follow its guest label, the label.").into());
         left.push(boxcraft_i18n::tr("Snapshots.").into());
         if data_disks == 1 {
-            left.push(boxcraft_i18n::tr("1 attached data disk: a bare disk export writes the system disk only.").into());
+            left.push(
+                boxcraft_i18n::tr("1 attached data disk: a bare disk export writes the system disk only.").into(),
+            );
         } else if data_disks > 1 {
-            left.push(boxcraft_i18n::tf!("{data_disks} attached data disks: a bare disk export writes the system disk only.", "{data_disks} 个已附加数据盘：裸磁盘导出仅写入系统盘。", data_disks = data_disks));
+            left.push(boxcraft_i18n::tf!(
+                "{data_disks} attached data disks: a bare disk export writes the system disk only.",
+                "{data_disks} 个已附加数据盘：裸磁盘导出仅写入系统盘。",
+                data_disks = data_disks
+            ));
         }
     }
     if config.firmware == Firmware::Uefi {
@@ -96,7 +102,11 @@ pub fn archive_export_notes(
     } else if data_disks == 1 {
         boxcraft_i18n::tr("The system disk and 1 attached data disk").to_owned()
     } else {
-        boxcraft_i18n::tf!("The system disk and {data_disks} attached data disks", "系统盘和 {data_disks} 个已附加数据盘", data_disks = data_disks)
+        boxcraft_i18n::tf!(
+            "The system disk and {data_disks} attached data disks",
+            "系统盘和 {data_disks} 个已附加数据盘",
+            data_disks = data_disks
+        )
     };
     let mut carried = vec![
         boxcraft_i18n::tf!(
@@ -228,7 +238,10 @@ impl Manager {
 
     #[cfg(not(qemu_host))]
     pub fn export_archive(&self, _: MachineId, _: &Path, _: ArchiveExportOptions) -> Result<Exported, String> {
-        Err(boxcraft_i18n::tr("Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
+        Err(boxcraft_i18n::tr(
+            "Portable archive export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64",
+        )
+        .into())
     }
 
     /// Import a verified `.boxcraft` portable archive into a new powered-off, disconnected machine
@@ -246,7 +259,10 @@ impl Manager {
                 all(target_os = "macos", target_arch = "aarch64")
             ))
         {
-            return Err(boxcraft_i18n::tr("Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac").into());
+            return Err(boxcraft_i18n::tr(
+                "Importing archives with data disks requires Linux x86-64 or an Apple silicon Mac",
+            )
+            .into());
         }
         super::storage::import_profile(summary.architecture, summary.firmware)?;
         let probe = Definition {
@@ -269,7 +285,10 @@ impl Manager {
 
     #[cfg(not(qemu_host))]
     pub fn import_archive(&mut self, _: &Path, _: Option<String>) -> Result<(MachineId, ArchiveSummary), String> {
-        Err(boxcraft_i18n::tr("Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64").into())
+        Err(boxcraft_i18n::tr(
+            "Portable archive import requires QEMU on Linux x86-64, an Apple silicon Mac or Windows x64",
+        )
+        .into())
     }
 
     #[cfg(not(qemu_host))]
@@ -280,12 +299,16 @@ impl Manager {
         _: ApplianceExport,
         _: ExportOptions,
     ) -> Result<Exported, String> {
-        Err(boxcraft_i18n::tr("Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
+        Err(boxcraft_i18n::tr(
+            "Appliance export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64",
+        )
+        .into())
     }
 
     #[cfg(not(qemu_host))]
     pub fn export_disk(&self, _: MachineId, _: &Path, _: ExportOptions) -> Result<Exported, String> {
-        Err(boxcraft_i18n::tr("Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64").into())
+        Err(boxcraft_i18n::tr("Disk export requires a QEMU disk, on Linux x86-64, an Apple silicon Mac or Windows x64")
+            .into())
     }
 }
 
