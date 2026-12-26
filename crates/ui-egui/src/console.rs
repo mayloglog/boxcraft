@@ -1812,27 +1812,27 @@ impl Running {
                     Icon::new(IconId::new("keyboard").into()).show(ui);
                     let release = self.rules.release_shortcut.label();
                     let hint = if self.confirm.is_some() || self.closing || self.transfer.is_some() || self.typing.is_some() {
-                        boxcraft_i18n::tr("Esc to cancel")
+                        boxcraft_i18n::tr("Esc to cancel").into()
                     } else if paused {
-                        boxcraft_i18n::tr("Paused  ·  Ctrl+P to resume")
+                        boxcraft_i18n::tr("Paused  ·  Ctrl+P to resume").into()
                     } else if terminal && !self.serial.connected() {
-                        boxcraft_i18n::tr("The serial terminal is not connected")
+                        boxcraft_i18n::tr("The serial terminal is not connected").into()
                     } else if terminal && self.captured {
                         boxcraft_i18n::tf!("Serial terminal has input  ·  {release} to release", "串口终端有输入 · 按 {release} 释放", release = release)
                     } else if terminal && self.rules.click_captures {
-                        boxcraft_i18n::tr("Click or Ctrl+G to type in the serial terminal")
+                        boxcraft_i18n::tr("Click or Ctrl+G to type in the serial terminal").into()
                     } else if terminal {
-                        boxcraft_i18n::tr("Ctrl+G to type in the serial terminal")
+                        boxcraft_i18n::tr("Ctrl+G to type in the serial terminal").into()
                     } else if self.captured && self.relative() {
                         boxcraft_i18n::tf!("Guest has input and the pointer  ·  {release} to release", "客户机已捕获键盘和鼠标  ·  {release} 释放", release = release)
                     } else if self.captured {
                         boxcraft_i18n::tf!("Guest has input  ·  {release} to release", "客户机已捕获键盘输入  ·  {release} 释放", release = release)
                     } else if !self.rules.click_captures {
-                        boxcraft_i18n::tr("Ctrl+G to send input")
+                        boxcraft_i18n::tr("Ctrl+G to send input").into()
                     } else if view.actual() {
-                        boxcraft_i18n::tr("Click to enter   ·   Middle-drag to pan")
+                        boxcraft_i18n::tr("Click to enter   ·   Middle-drag to pan").into()
                     } else {
-                        boxcraft_i18n::tr("Click or Ctrl+G to send input")
+                        boxcraft_i18n::tr("Click or Ctrl+G to send input").into()
                     };
                     Text::new(commands::host_keys(&hint)).show(ui);
                     if !terminal && let Some(frame) = self.frame.as_ref() {

@@ -612,19 +612,19 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_save_does_not_adopt_the_unsaved_value_and_can_be_retried() {
-        use std::os::unix::fs::PermissionsExt;
-
         let folder = tempfile::tempdir().unwrap();
         let mut store = PreferenceStore::open_at(folder.path());
         let before = store.get().clone();
         let next = before.with_text("new_machines.disk_gib", "64").unwrap();
-        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A directory at config.toml cannot be replaced by a file, even as root or on Windows.
+        let config = file(folder.path());
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
         assert!(store.replace(next.clone()).is_err());
         assert_eq!(*store.get(), before);
-        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir(&config).unwrap();
         store.replace(next).unwrap();
         assert_eq!(store.get().new_machines.disk_gib, 64);
         assert_eq!(PreferenceStore::open_at(folder.path()).get().new_machines.disk_gib, 64);

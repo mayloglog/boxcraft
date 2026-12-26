@@ -562,6 +562,11 @@ impl Editor {
         self.no_remote_display = no_remote_display;
         // 3D diagnostics are formatted for the active locale, so drop the retained report too.
         self.readiness_3d = None;
+        // Rebuild the retained plan's summary without calling suggest_macos, which would overwrite unsaved hardware fields.
+        let summary = self.macos.as_ref().map(|plan| plan.summary());
+        if let Some(summary) = summary {
+            self.hint = summary;
+        }
     }
 
     /// Show the category that owns a setting.

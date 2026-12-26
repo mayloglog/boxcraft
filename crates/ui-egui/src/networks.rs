@@ -342,11 +342,12 @@ impl Page {
                 };
                 match result {
                     Ok(saved) => {
+                        let was_editing = original.is_some();
                         let renamed = original
                             .filter(|prev| !prev.eq_ignore_ascii_case(&saved.name) || prev != &saved.name)
                             .map(|prev| (prev, saved.name.clone()));
                         self.reset_form();
-                        let text = if original.is_some() {
+                        let text = if was_editing {
                             boxcraft_i18n::tf!("Saved virtual network {}.", "已保存虚拟网络 {}。", saved.name)
                         } else {
                             boxcraft_i18n::tf!("Created virtual network {}.", "已创建虚拟网络 {}。", saved.name)

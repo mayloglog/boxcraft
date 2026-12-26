@@ -12,6 +12,8 @@ pub(super) struct Raw {
     saved: String,
     /// The text the engine last checked.
     checked: String,
+    /// The language `draft` was described in.
+    locale: boxcraft_i18n::Locale,
     /// The edited definition in plain words, once the engine accepts it.
     draft: Option<Vec<Setting>>,
     /// Why the engine refuses the edited definition.
@@ -146,6 +148,7 @@ impl Raw {
         Ok(Self {
             text: saved.clone(),
             checked: saved.clone(),
+            locale: boxcraft_i18n::current(),
             saved,
             draft: None,
             refusal: None,
@@ -158,6 +161,11 @@ impl Raw {
 
     /// Ask the engine about the edited JSON, once per edit and never per frame.
     fn check(&mut self, manager: &Manager, id: MachineId) {
+        // Descriptions in `draft` are localized; recheck the retained JSON after a language change.
+        if self.locale != boxcraft_i18n::current() {
+            self.locale = boxcraft_i18n::current();
+            self.checked.clear();
+        }
         if self.text == self.checked {
             return;
         }

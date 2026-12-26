@@ -6,18 +6,21 @@ use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
 use craft_update::updater::{Action, Status, Updater};
 use egui::Ui;
 
-/// BoxCraft as its releases and installers know it.
-pub const UPDATE_APP: craft_update::App =
+/// BoxCraft as its releases and installers know it, in each UI language.
+const UPDATE_APP_EN: craft_update::App =
     craft_update::App::new("boxcraft", "BoxCraft", "Virtual machines on your own hypervisor", "storytold/boxcraft");
+const UPDATE_APP_ZH_HANS: craft_update::App =
+    craft_update::App::new("boxcraft", "BoxCraft", "你自己的虚拟管理器上的虚拟机", "storytold/boxcraft");
+
+/// The locale-independent identity, used by the update helper after the app exits.
+pub const UPDATE_APP: craft_update::App = UPDATE_APP_EN;
 
 /// BoxCraft as its releases and installers know it, in the active UI language.
-pub fn update_app() -> craft_update::App {
-    craft_update::App::new(
-        "boxcraft",
-        "BoxCraft",
-        boxcraft_i18n::tr("Virtual machines on your own hypervisor"),
-        "storytold/boxcraft",
-    )
+pub fn update_app() -> &'static craft_update::App {
+    match boxcraft_i18n::current() {
+        boxcraft_i18n::Locale::ZhHans => &UPDATE_APP_ZH_HANS,
+        _ => &UPDATE_APP_EN,
+    }
 }
 
 /// The version this build reports to the check.
@@ -46,7 +49,7 @@ pub(super) struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        let updater = Updater::new(&update_app(), VERSION);
+        let updater = Updater::new(update_app(), VERSION);
         // A test's check is counted, not sent, and no launcher file of this computer decides it. The
         // offscreen walk keeps the real check, so its captures show what the app shows.
         #[cfg(test)]
@@ -80,7 +83,7 @@ impl Updates {
     /// Isolated update state for a nightly profile: checks and stable pins/paths stay disabled
     /// and any update outcome records are scoped inside `profile_root`.
     pub(super) fn nightly(profile_root: &std::path::Path, version: &str) -> Self {
-        let updater = Updater::new(&update_app(), version)
+        let updater = Updater::new(update_app(), version)
             .with_checks_enabled(false)
             .with_paths(craft_update::Paths::under(profile_root))
             .with_pins_path(profile_root.join("update-pins.json"));
@@ -143,7 +146,7 @@ impl Updates {
                 self.result = Some(id);
             }
             if let Some(dialog) = self.result.and_then(|id| self.dialogs.get_mut_by_id::<UpdateCheckDialog>(id)) {
-                dialog.set_app(&update_app());
+                dialog.set_app(update_app());
                 dialog.set_status(self.updater.status().clone());
             }
         } else if let Some(id) = self.result.take() {

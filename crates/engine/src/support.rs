@@ -297,9 +297,10 @@ impl Manager {
             "library": {"machines": self.machines().len(), "included": machines.len()},
         });
         redactor.value(&mut installation);
-        let readme = README.strip_suffix('\n').unwrap_or(README);
+        // The catalog key is the whole README constant, trailing newline included.
+        let readme = boxcraft_i18n::tr(README);
         let mut files = vec![
-            ("README.txt".to_owned(), format!("{}\n", boxcraft_i18n::tr(readme))),
+            ("README.txt".to_owned(), format!("{}\n", readme.trim_end_matches('\n'))),
             ("installation.json".to_owned(), pretty(&installation)),
         ];
 
